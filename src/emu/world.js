@@ -30,6 +30,15 @@ const GRIP_STEP = { port: 2, pin: 14 }, GRIP_DIR = { port: 0, pin: 2 };
 const GRIP_MM_PER_STEP = 0.00215841 / (20 * 16);
 const GRIP_ENDSTOP = { port: 2, pin: 15, pressed: 0 };
 const GRIP_CLOSED_MM = 0.04; // gripped past this (stock grips with +0.07)
+// The extruder motor on the toolhead board (step PB14, dir PB15; 200 x 16
+// x 6.5:1 per 19.15 mm): it pushes the held tool's filament, whose motion
+// sensor's encoder (heater board PA15, PB13, PB11, PB12, [filament_motion_
+// sensor motion_t0-3]) gives an edge per ENCODER_MM (the real one's
+// resolution is not known)
+const E_STEP = { port: 1, pin: 14 }, E_DIR = { port: 1, pin: 15 };
+const E_MM_PER_STEP = 19.15 / (200 * 16 * 6.5);
+const ENCODER = [[0, 15], [1, 13], [1, 11], [1, 12]].map(([port, p]) => ({ port, pin: p }));
+const ENCODER_MM = 1;
 const AT_DOCK_MM = 1.5;      // the carriage counts as at a dock within this
 const EV_GPIO_LEVEL = 1;
 
@@ -64,6 +73,7 @@ export class C5World {
     // missing: [n...] (those docks are empty)
     this.faults = { noGrip: false, missing: [], ...faults };
     this.grip = { mm: 0, dir: 1 };
+    this.extruder = { mm: 0, dir: 1, encoderAt: 0, level: [0, 0, 0, 0] };
     this.updates = 0;
     this.log = [];
   }
@@ -76,6 +86,9 @@ export class C5World {
       if (port === GRIP_DIR.port && index === GRIP_DIR.pin) this.grip.dir = value ? 1 : -1;
       else if (port === GRIP_STEP.port && index === GRIP_STEP.pin && value) {
         this.grip.mm += this.grip.dir * GRIP_MM_PER_STEP;
+      } else if (port === E_DIR.port && index === E_DIR.pin) this.extruder.dir = value ? 1 : -1;
+      else if (port === E_STEP.port && index === E_STEP.pin && value) {
+        this.extruder.mm += this.extruder.dir * E_MM_PER_STEP;
       }
     }
   }
@@ -134,6 +147,15 @@ export class C5World {
       this._set(`grip${i}`, this.heater, GRIP_SWITCH[i], gripped);
     });
     this._set('gripEnd', this.eboard, GRIP_ENDSTOP, this.grip.mm <= 0);
+    // the held tool's filament moves with the motor: its encoder turns
+    const e = this.extruder, held = this.heldTool();
+    while (Math.abs(e.mm - e.encoderAt) >= ENCODER_MM) {
+      e.encoderAt += Math.sign(e.mm - e.encoderAt) * ENCODER_MM;
+      if (held >= 0) {
+        e.level[held] ^= 1;
+        this.heater.setInput(ENCODER[held].port, ENCODER[held].pin, e.level[held]);
+      }
+    }
   }
 
   /** The tool on the carriage (0-3), or -1 */
