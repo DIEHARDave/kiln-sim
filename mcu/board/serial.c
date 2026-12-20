@@ -19,6 +19,7 @@
 #define QSIZE 8192
 static uint8_t rxq[QSIZE], txq[QSIZE];
 static uint32_t rx_head, rx_tail, tx_head, tx_tail;
+static uint8_t tx_new; // bytes queued since the host last looked
 
 void
 serial_init(void)
@@ -69,6 +70,18 @@ void
 serial_enable_tx_irq(void)
 {
     uint8_t data;
-    while (tx_head - tx_tail < QSIZE && !serial_get_tx_byte(&data))
+    while (tx_head - tx_tail < QSIZE && !serial_get_tx_byte(&data)) {
         txq[tx_head++ % QSIZE] = data;
+        tx_new = 1;
+    }
+}
+
+// New bytes for the host since the last call: the clock parks with them,
+// so the host reads each message at the time it was sent
+int
+wasm_serial_tx_new(void)
+{
+    int n = tx_new;
+    tx_new = 0;
+    return n;
 }

@@ -15,7 +15,9 @@
 #   boards: main eboard heater (default: all). KILN defaults to
 #   ~/workspace/kiln-c5-dl: firmware/builds/klipper-mainline (its patched
 #   Klipper tree, never written to: linked into build/mcu/<board>/tree),
-#   klipper/mcu-configs, klipper/creator5/motor, firmware/builds/creator5.
+#   klipper/mcu-configs, klipper/creator5/motor, firmware/builds/creator5,
+#   firmware/builds/simplefoc (SimpleFOC, pinned: Kiln's
+#   tools/fetch_simplefoc.sh; SIMPLEFOC= for another).
 #   Needs gcc (Klipper's own build makes the command tables and the data
 #   dictionary) and emcc (Emscripten 4.x).
 set -euo pipefail
@@ -23,7 +25,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 KILN=${KILN:-$HOME/workspace/kiln-c5-dl}
 KLIPPER=$KILN/firmware/builds/klipper-mainline
 MOTOR=$KILN/klipper/creator5/motor
-DICTS=$(ls -d "$KILN"/firmware/builds/creator5/v*/ | sort -V | tail -1)
+SIMPLEFOC=${SIMPLEFOC:-$KILN/firmware/builds/simplefoc}
+# The real boards' dictionaries from the same Klipper revision as the tree
+DICTS=$KILN/firmware/builds/creator5/$(git -C "$KLIPPER" describe --tags --always)
+[ -d "$DICTS" ] || { echo "no real build for $(basename "$DICTS") in $(dirname "$DICTS")" >&2; exit 1; }
 DEST=$HERE/../src/mcu/wasm
 BOARDS=("$@")
 [ ${#BOARDS[@]} -gt 0 ] || BOARDS=(main eboard heater)
@@ -73,7 +78,10 @@ build_board() {
         python3 -c "import json,sys; v=json.load(open(sys.argv[1]))['config'].get('PWM_MAX'); v and print('CONFIG_SIM_PWM_MAX=%d' % v)" "$dict"
     } > "$W/.config"
     make -s -C "$W/tree" KCONFIG_CONFIG="$W/.config" OUT="$W/native/" olddefconfig >/dev/null
-    make -s -C "$W/tree" KCONFIG_CONFIG="$W/.config" OUT="$W/native/" -j16 >/dev/null
+    # Klipper's build up to its command tables and dictionary (no link: the
+    # C++ side is linked with emcc below)
+    make -s -C "$W/tree" KCONFIG_CONFIG="$W/.config" OUT="$W/native/" -j16 \
+        "$W/native/compile_time_request.o" >/dev/null
     test -f "$W/native/compile_time_request.c" -a -f "$W/native/klipper.dict"
 
     # The same sources, with emcc
@@ -81,7 +89,7 @@ build_board() {
     grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && \
         extra="-I$W/tree/src/stepglue -DSTEPGLUE_VPIN_BASE=192 -DSTEPGLUE_STAGEC=1"
     local CFLAGS="-std=gnu11 -O2 -Wall -Wno-unused-function -ffunction-sections -fdata-sections
- -fno-delete-null-pointer-checks -I$W/native/ -I$W/tree/src -I$W/native/board-generic/ $extra"
+ -fno-delete-null-pointer-checks -Wno-unknown-attributes -I$W/native/ -I$W/tree/src -I$W/native/board-generic/ $extra"
     mkdir -p "$W/wasm"
     local objs=() o rel src obj
     while read -r o; do
@@ -92,13 +100,38 @@ build_board() {
         emcc $CFLAGS -c "$src" -o "$obj" &
         objs+=("$obj")
     done < <(find "$W/native/src" -name '*.o' | sort)
+    # The main board's C++: Kiln's SimpleFOC side of the step glue, SimpleFOC
+    # itself (pinned and patched, firmware/builds/simplefoc: Kiln's
+    # tools/fetch_simplefoc.sh) with Kiln's Arduino shim, as Kiln's
+    # firmware.mk builds them, and the motor model
+    if grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config"; then
+        local FOC=$SIMPLEFOC/Arduino-FOC/src DRV=$SIMPLEFOC/Arduino-FOC-drivers/src
+        local CXXFLAGS="-std=c++17 -O2 -fno-exceptions -fno-rtti -fno-threadsafe-statics
+ -DSIMPLEFOC_DISABLE_DEBUG -I$MOTOR/shim -I$FOC -I$DRV -I$MOTOR/stepglue -I$MOTOR/stagec
+ -I$MOTOR/sim -I$HERE/board"
+        for src in "$FOC"/common/base_classes/FOCMotor.cpp "$FOC"/common/base_classes/CurrentSense.cpp \
+                   "$FOC"/common/base_classes/Sensor.cpp "$FOC"/common/foc_utils.cpp \
+                   "$FOC"/common/lowpass_filter.cpp "$FOC"/common/pid.cpp "$FOC"/common/time_utils.cpp \
+                   "$FOC"/communication/SimpleFOCDebug.cpp "$FOC"/StepperMotor.cpp \
+                   "$FOC"/drivers/StepperDriver4PWM.cpp "$FOC"/current_sense/GenericCurrentSense.cpp \
+                   "$FOC"/sensors/GenericSensor.cpp \
+                   "$DRV"/encoders/MXLEMMING_observer/MXLEMMINGObserverSensor.cpp \
+                   "$MOTOR"/shim/arduino_shim.cpp "$MOTOR"/stepglue/stepglue_foc.cpp \
+                   "$MOTOR"/stagec/stagec_foc.cpp "$MOTOR"/sim/hybrid_stepper.cpp \
+                   "$HERE"/board/sim_plant.cpp; do
+            obj=$W/wasm/cxx_$(basename "${src%.cpp}").o
+            # shellcheck disable=SC2086
+            em++ $CXXFLAGS -c "$src" -o "$obj" &
+            objs+=("$obj")
+        done
+    fi
     wait
     # shellcheck disable=SC2086
     emcc $CFLAGS -c "$W/native/compile_time_request.c" -o "$W/wasm/ctr.o"
     local exports=_wasm_main,_wasm_grant,_wasm_now,_wasm_rx,_wasm_tx,_wasm_events,_wasm_events_lost,_wasm_set_input,_wasm_set_adc,_wasm_get_output,_malloc,_free
-    grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && exports+=,_wasm_motor_position,_wasm_motor_on
+    grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && exports+=,_wasm_motor_position,_wasm_motor_on,_wasm_motor_angle
     grep -q '^CONFIG_SIM_FREQCOUNT=y' "$W/.config" && exports+=,_wasm_set_freq
-    emcc -O2 "${objs[@]}" "$W/wasm/ctr.o" \
+    em++ -O2 "${objs[@]}" "$W/wasm/ctr.o" \
         -sASYNCIFY -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKlipperMcu \
         -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=262144 \
         -sEXPORTED_FUNCTIONS=$exports \
@@ -113,6 +146,11 @@ for b in "${BOARDS[@]}"; do
     echo "== $b"
     build_board "$b"
 done
-mv "$DEST/BUILD.txt.new" "$DEST/BUILD.txt"
+# the boards not rebuilt keep their lines
+for b in main eboard heater; do
+    grep -q "^$b: " "$DEST/BUILD.txt.new" || grep "^$b: " "$DEST/BUILD.txt" >> "$DEST/BUILD.txt.new" 2>/dev/null || true
+done
+sort -o "$DEST/BUILD.txt" "$DEST/BUILD.txt.new"
+rm -f "$DEST/BUILD.txt.new"
 python3 "$HERE/check_dicts.py" "$DICTS" "$DEST" "${BOARDS[@]}"
 ls -la "$DEST"

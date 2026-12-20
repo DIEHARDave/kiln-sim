@@ -4,4 +4,5 @@
 uint64_t wasm_clock64(void);
 void wasm_serial_poll(void);
 int wasm_serial_pending(void);
+int wasm_serial_tx_new(void);
 #endif

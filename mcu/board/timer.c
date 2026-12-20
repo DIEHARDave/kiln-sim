@@ -3,10 +3,9 @@
 // Event-driven: when nothing is due, the clock jumps to the next timer, so
 // every timer runs on its scheduled tick. Code takes a little time too:
 // reading the clock advances it (below), which also ends Klipper's busy
-// waits. The
-// clock never passes the limit the host granted (the host keeps it at
-// wall time when a real klippy is connected); there the firmware yields
-// to JavaScript until the host grants more.
+// waits. The clock never passes the limit the host granted; there the
+// firmware yields to JavaScript until the host grants more. It yields
+// too after it queues bytes for the host, at their time.
 //
 // Copyright (C) 2026  Hunter Laux
 // This file may be distributed under the terms of the GNU GPLv3 license.
@@ -96,7 +95,10 @@ irq_poll(void)
 void
 irq_wait(void)
 {
-    if (!wasm_serial_pending()) {
+    if (wasm_serial_tx_new()) {
+        // bytes out: yield here, at their time, for the host to read them
+        js_wait();
+    } else if (!wasm_serial_pending()) {
         int32_t until_next = (int32_t)(next_wake_time - (uint32_t)now64);
         uint64_t target = now64 + (until_next > 0 ? (uint32_t)until_next : 0);
         if (target <= limit64) {
