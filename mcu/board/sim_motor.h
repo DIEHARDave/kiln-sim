@@ -13,6 +13,7 @@ void sim_plant_step(uint8_t ch, float va, float vb, float dt, int on);
 // The phase currents (A) and the rotor's mechanical angle (rad, unwrapped)
 void sim_plant_currents(uint8_t ch, float *ia, float *ib);
 double sim_plant_angle(uint8_t ch);
+void sim_plant_set_model(int on);
 #ifdef __cplusplus
 }
 #endif

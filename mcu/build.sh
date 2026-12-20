@@ -129,9 +129,9 @@ build_board() {
     # shellcheck disable=SC2086
     emcc $CFLAGS -c "$W/native/compile_time_request.c" -o "$W/wasm/ctr.o"
     local exports=_wasm_main,_wasm_grant,_wasm_now,_wasm_rx,_wasm_tx,_wasm_events,_wasm_events_lost,_wasm_set_input,_wasm_set_adc,_wasm_get_output,_malloc,_free
-    grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && exports+=,_wasm_motor_position,_wasm_motor_on,_wasm_motor_angle
+    grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && exports+=,_wasm_motor_position,_wasm_motor_on,_wasm_motor_angle,_wasm_plant_model
     grep -q '^CONFIG_SIM_FREQCOUNT=y' "$W/.config" && exports+=,_wasm_set_freq
-    em++ -O2 "${objs[@]}" "$W/wasm/ctr.o" \
+    em++ -O2 ${MCU_LDFLAGS:-} "${objs[@]}" "$W/wasm/ctr.o" \
         -sASYNCIFY -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKlipperMcu \
         -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=262144 \
         -sEXPORTED_FUNCTIONS=$exports \

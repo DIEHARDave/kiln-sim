@@ -254,3 +254,10 @@ wasm_motor_angle(int ch)
 {
     return ch >= 0 && ch < 3 ? sim_plant_angle(ch) : 0;
 }
+
+// The motors' plant: 1 Kiln's model (for tests), 0 the fast one (sim_plant.cpp)
+EXPORT void
+wasm_plant_model(int on)
+{
+    sim_plant_set_model(on);
+}

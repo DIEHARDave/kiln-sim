@@ -28,7 +28,11 @@ const ok = (r) => last(r).startsWith('ok');
 const head = () => p.world.position();
 
 let shutdown = '';
+// --model: the motors on Kiln's own model instead of the fast plant
+const useModel = process.argv.includes('--model');
+console.log(`motors: ${useModel ? "Kiln's model" : 'the fast plant'}`);
 p = await startPrinter({
+  model: useModel,
   log: process.env.VERBOSE ? (s) => console.log(s) : () => {},
   onResponse: (s) => { if (/MCU '.*' shutdown/.test(s) && !shutdown) shutdown = s; },
 });

@@ -249,6 +249,9 @@ if (klipperEngine && emu && klippy) {
   ksession = startKlipperSession({
     pyodide: new URL(`${import.meta.env.BASE_URL}pyodide/`, location.href).href,
     realTime: speed === 1,
+    // &plant=model: the motors on Kiln's own motor model (slow, for
+    // debugging motor control); else the fast plant
+    plantModel: params.get('plant') === 'model',
     onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
     onLog: log,
     onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),

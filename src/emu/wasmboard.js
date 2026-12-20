@@ -71,6 +71,7 @@ export class WasmBoard {
       if (v.analog) M._wasm_set_adc(pin, v.value);
       else M._wasm_set_input(pin, v.value);
     }
+    if (this.plantModel) M._wasm_plant_model?.(1);
     M._wasm_main(); // runs to its first park
   }
 
@@ -197,6 +198,12 @@ export class WasmBoard {
   }
 
   /** The main board's motor angles (rad): its motor model's rotors */
+  /** The motors' plant: Kiln's model (true, for tests) or the fast one (false, the default) */
+  setPlantModel(on) {
+    this.plantModel = !!on;
+    this.M._wasm_plant_model?.(on ? 1 : 0);
+  }
+
   motorAngles() {
     const M = this.M;
     return M._wasm_motor_angle ? [0, 1, 2].map((c) => M._wasm_motor_angle(c)) : [0, 0, 0];

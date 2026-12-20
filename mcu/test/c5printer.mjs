@@ -24,8 +24,9 @@ const W = path.join(SIM, 'src/mcu/wasm');
  * @param {object} [o]
  * @param {(s: string) => void} [o.log]  klippy's and the boards' output
  * @param {(s: string) => void} [o.onResponse]  every G-code response line
+ * @param {boolean} [o.model]  the motors on Kiln's own model (slow) instead of the fast plant
  */
-export async function startPrinter({ log = () => {}, onResponse = () => {} } = {}) {
+export async function startPrinter({ log = () => {}, onResponse = () => {}, model = false } = {}) {
   const board = async (name) => WasmBoard.create({
     name,
     factory: (await import(path.join(W, `${name}.mjs`))).default,
@@ -34,6 +35,7 @@ export async function startPrinter({ log = () => {}, onResponse = () => {} } = {
     log: (s) => log(`[${name}] ${s}`),
   });
   const main = await board('main'), eboard = await board('eboard'), heater = await board('heater');
+  main.setPlantModel(model);
   const py = await loadPyodide({ stdout: (s) => !s.startsWith('Stats') && log(`[klippy] ${s}`) });
   await py.loadPackage(['cffi', 'jinja2']);
   py.unpackArchive(new Uint8Array(fs.readFileSync(path.join(SIM, 'src/kiln/klippy.zip'))), 'zip', { extractDir: '/' });
