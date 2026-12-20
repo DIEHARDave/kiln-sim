@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Creator 5 Pro in Node: Klipper's own MCU code in WebAssembly (the
 // three boards, src/mcu/wasm/ from mcu/build.sh) under Kiln OS's klippy
-// and config (Pyodide, public/kiln/klippy.zip from py/stage_kiln.sh), in
+// and config (Pyodide, src/kiln/klippy.zip from py/stage_kiln.sh), in
 // lockstep, with the world (motion, switches, probe) and the heaters.
 // Node only (it reads the files from disk); needs --experimental-wasm-jspi.
 //
@@ -36,7 +36,7 @@ export async function startPrinter({ log = () => {}, onResponse = () => {} } = {
   const main = await board('main'), eboard = await board('eboard'), heater = await board('heater');
   const py = await loadPyodide({ stdout: (s) => !s.startsWith('Stats') && log(`[klippy] ${s}`) });
   await py.loadPackage(['cffi', 'jinja2']);
-  py.unpackArchive(new Uint8Array(fs.readFileSync(path.join(SIM, 'public/kiln/klippy.zip'))), 'zip', { extractDir: '/' });
+  py.unpackArchive(new Uint8Array(fs.readFileSync(path.join(SIM, 'src/kiln/klippy.zip'))), 'zip', { extractDir: '/' });
   const thermal = new C5Thermal({ heater, main });
   const world = new C5World({ main, eboard, heater, thermal, probe: true });
 

@@ -25,4 +25,5 @@ for p in "$KILN"/buildroot/patches/shared/klipper/*.patch "$KILN"/buildroot/patc
 done
 cp "$KILN"/klipper/common/extras/*.py "$T/klippy/extras/"
 cp "$KILN"/klipper/creator5/extras/*.py "$T/klippy/extras/"
-echo "Klipper ${REV:0:9} + $(ls "$KILN"/buildroot/patches/{shared,creator5}/klipper/*.patch | wc -l) Kiln patches (Kiln $(git -C "$KILN" rev-parse --short HEAD)): $T/klippy" | tee "$T/BUILD.txt"
+echo "Klipper ${REV:0:9} + $(ls "$KILN"/buildroot/patches/{shared,creator5}/klipper/*.patch | wc -l) Kiln patches (Kiln $(git -C "$KILN" rev-parse --short HEAD)), the Creator 5 extras" > "$T/BUILD.txt"
+cat "$T/BUILD.txt"

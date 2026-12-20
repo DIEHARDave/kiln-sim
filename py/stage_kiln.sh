@@ -3,7 +3,7 @@
 # The Creator 5 Pro on Kiln OS for the page's WebAssembly boards (mcu/):
 # Kiln's klippy (py/kiln_klippy.sh), its chelper for Pyodide, and Kiln's
 # Klipper config laid out as the Creator 5 image has it, as one zip that
-# unpacks at / in Pyodide (public/kiln/klippy.zip):
+# unpacks at / in Pyodide (src/kiln/klippy.zip):
 #
 #   /usr/share/kiln/klipper/creator5/  klipper/creator5/*.cfg, read-only
 #                                      in the image (all but printer.cfg
@@ -32,7 +32,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SIM=$(cd "$HERE/.." && pwd)
 KILN=${KILN:-$HOME/workspace/kiln-c5-dl}
 KL=$KILN/klipper
-OUT=$SIM/public/kiln
+OUT=$SIM/src/kiln
 "$HERE/kiln_klippy.sh"
 KLIPPY=$SIM/build/klippy-kiln/klippy
 mkdir -p "$OUT"
@@ -51,6 +51,11 @@ for f in "$KL"/creator5/*.cfg; do
     case ${f##*/} in printer.cfg|unit.cfg) ;; *) cp "$f" "$C5/" ;; esac
 done
 cp "$KL/common/kiln.cfg" "$KL/common/kiln-macros.cfg" "$T/usr/share/kiln/klipper/"
+# the printer's device description, as the image's build makes it from
+# board/creator5/device.toml (Kiln's extras read its capabilities)
+mkdir -p "$T/etc/kiln"
+python3 "$KILN/buildroot/board/common/kiln_device.py" json "$KILN/buildroot/board/creator5/device.toml" \
+    > "$T/etc/kiln/device.json"
 cp "$KL/common/kiln-macros.cfg" "$KL/common/kiln-print.cfg" "$KL/common/kiln-tools.cfg" "$T/usr/share/ad5x/config/"
 printf '# kiln-model: enclosure (model)\n[include /usr/share/kiln/klipper/creator5/creator5-pro.cfg]\n' \
     > "$T/run/kiln/klipper/enclosure.cfg"

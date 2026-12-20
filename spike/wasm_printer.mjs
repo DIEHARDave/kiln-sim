@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Creator 5 Pro in Node on Klipper's own MCU code in WebAssembly (the
 // three boards, src/mcu/wasm/) and Kiln OS's klippy and config (Pyodide,
-// public/kiln/klippy.zip from py/stage_kiln.sh), in lockstep.
+// src/kiln/klippy.zip from py/stage_kiln.sh), in lockstep.
 // usage: node --experimental-wasm-jspi spike/wasm_printer.mjs [printer s]
 //   GCODE='G28|...' sent once klippy is ready, one line after another
 //   (each when the previous one has answered "ok" or "!!"), from 2 s of
@@ -31,7 +31,7 @@ console.log(`[${wall()}] three boards up`);
 
 const py = await loadPyodide({ stdout: (s) => !s.startsWith('Stats') && console.log('[klippy]', s) });
 await py.loadPackage(['cffi', 'jinja2']);
-py.unpackArchive(new Uint8Array(fs.readFileSync(path.join(SIM, 'public/kiln/klippy.zip'))), 'zip', { extractDir: '/' });
+py.unpackArchive(new Uint8Array(fs.readFileSync(path.join(SIM, 'src/kiln/klippy.zip'))), 'zip', { extractDir: '/' });
 const thermal = new C5Thermal({ heater, main });
 const world = new C5World({ main, eboard, heater, thermal, probe: true });
 const GCODE = (process.env.GCODE ?? '').split('|').filter(Boolean);
