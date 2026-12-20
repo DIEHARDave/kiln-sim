@@ -7,10 +7,13 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:site": "tsc --noEmit && vite build -c vite.site.config.ts",
     "test": "vitest run",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/noto-sans": "^5.3.1",
     "three": "^0.170.0"
   },
   "devDependencies": {

@@ -36,6 +36,16 @@ body {
 .printer-name {
   color: var(--accent);
 }
+.site-home {
+  color: var(--ink-2);
+  font-size: 14px;
+  text-decoration: none;
+}
+.site-home:hover,
+.site-home:focus-visible {
+  color: var(--ink);
+  text-decoration: underline;
+}
 .hint {
   margin-left: auto;
   color: var(--ink-2);

@@ -4,6 +4,12 @@
 // Copyright (C) 2026  Hunter Laux
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
+// the fonts ship with the page: no requests to a font service
+import '@fontsource/noto-sans/latin-400.css';
+import '@fontsource/noto-sans/latin-600.css';
+import '@fontsource/noto-sans/latin-700.css';
+import '@fontsource/jetbrains-mono/latin-400.css';
+import '@fontsource/jetbrains-mono/latin-600.css';
 import './style.css';
 import './panel/panel.css';
 import { Panel } from './panel/panel';
@@ -32,7 +38,18 @@ function makePrinter(profile: PrinterProfile): SimPrinter {
 const params = new URLSearchParams(location.search);
 // ?engine=emulated: the Creator 5 Pro's real firmware (stage B, motor
 // control) on the emulated board, with klippy in lockstep (src/emu/)
-const emulated = params.get('engine') === 'emulated';
+// The kilnos.org build (vite.site.config.ts) has only the simulated
+// printer: none of the emulator's files are there
+const SITE = import.meta.env.VITE_SITE === '1';
+const emulated = !SITE && params.get('engine') === 'emulated';
+if (SITE) {
+  // a way back to the site
+  const home = document.createElement('a');
+  home.href = '/';
+  home.className = 'site-home';
+  home.textContent = 'kilnos.org';
+  document.querySelector('header.top')?.prepend(home);
+}
 let profile = emulated
   ? PROFILES.find((p) => p.id === 'creator5pro')!
   : PROFILES.find((p) => p.id === params.get('printer')) ?? PROFILES[0];
