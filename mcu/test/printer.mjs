@@ -28,13 +28,19 @@ const ok = (r) => last(r).startsWith('ok');
 const head = () => p.world.position();
 
 let shutdown = '';
+let readies = 0;
+const responses = [];
 // --model: the motors on Kiln's own model instead of the fast plant
 const useModel = process.argv.includes('--model');
 console.log(`motors: ${useModel ? "Kiln's model" : 'the fast plant'}`);
 p = await startPrinter({
   model: useModel,
   log: process.env.VERBOSE ? (s) => console.log(s) : () => {},
-  onResponse: (s) => { if (/MCU '.*' shutdown/.test(s) && !shutdown) shutdown = s; },
+  onResponse: (s) => {
+    if (/MCU '.*' shutdown/.test(s) && !shutdown) shutdown = s;
+    if (s.includes('Klipper state: Ready')) readies++;
+    responses.push(s);
+  },
 });
 check(true, `klippy ready on the three boards (printer time ${p.now().toFixed(1)} s)`);
 
@@ -98,6 +104,25 @@ const model = p.thermal.temps().hotends[0];
 check(near(temp, 200, 1) && near(model, 200, 2),
   `T0 to 200 C in ${(p.now() - start).toFixed(0)} s: klippy reads ${temp}, the model ${model.toFixed(1)}`);
 await gcode('M104 S0');
+
+// An emergency stop (each board's shutdown: a longjmp out of its timer
+// code), then FIRMWARE_RESTART (each board's reset): klippy ready again,
+// and the boards read the held tool again
+const before = readies;
+responses.length = 0;
+p.host.gcode('M112');
+const t = performance.now();
+const isDown = (s) => s.includes('Klipper state: Shutdown');
+while (performance.now() - t < 20000 && !responses.some(isDown)) await new Promise((r) => setTimeout(r, 50));
+check(responses.some(isDown), `M112: ${responses.some(isDown) ? 'shut down' : responses.slice(-3).join(' / ')}`);
+p.host.gcode('FIRMWARE_RESTART');
+while (performance.now() - t < 120000 && readies === before) await new Promise((r) => setTimeout(r, 50));
+check(readies > before, 'FIRMWARE_RESTART: klippy ready again');
+// (the tool switches report about a second after a restart)
+await p.wait(2);
+r = await gcode('G28');
+check(last(r).startsWith('!!') && last(r).includes('T0 is on the carriage'),
+  `after the restart, the boards read T0 on the carriage again: ${last(r).slice(0, 90)}`);
 
 console.log(`${wall()} ${failed ? `${failed} FAILED` : 'all passed'} (printer time ${p.now().toFixed(0)} s)`);
 process.exit(failed ? 1 : 0);

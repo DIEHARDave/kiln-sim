@@ -96,8 +96,13 @@ build_board() {
         rel=${o#"$W/native/"}
         src=$W/tree/${rel%.o}.c
         obj=$W/wasm/$(echo "$rel" | tr / _)
+        # sched.c: run_tasks kept out of sched_main, whose setjmp makes
+        # Emscripten send every call in it through JS (invoke_*): the
+        # scheduler's loop then calls irq_wait and irq_poll directly
+        local fl=""
+        [ "$rel" = src/sched.o ] && fl=-fno-inline
         # shellcheck disable=SC2086
-        emcc $CFLAGS -c "$src" -o "$obj" &
+        emcc $CFLAGS $fl -c "$src" -o "$obj" &
         objs+=("$obj")
     done < <(find "$W/native/src" -name '*.o' | sort)
     # The main board's C++: Kiln's SimpleFOC side of the step glue, SimpleFOC
@@ -131,8 +136,13 @@ build_board() {
     local exports=_wasm_main,_wasm_grant,_wasm_now,_wasm_rx,_wasm_tx,_wasm_events,_wasm_events_lost,_wasm_set_input,_wasm_set_adc,_wasm_get_output,_malloc,_free
     grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && exports+=,_wasm_motor_position,_wasm_motor_on,_wasm_motor_angle,_wasm_plant_model
     grep -q '^CONFIG_SIM_FREQCOUNT=y' "$W/.config" && exports+=,_wasm_set_freq
+    # Asyncify: only the scheduler's path to irq_wait (the one place a board
+    # waits for the host) and command_reset unwind; the timer code (the
+    # motor control at 20 kHz) needs no instrumentation
+    local noasync="['irq_poll','timer_dispatch_many','sched_timer_dispatch','*_event','FOCMotor::*','StepperMotor::*','Sensor::*','GenericSensor::*','MXLEMMINGObserverSensor::*','GenericCurrentSense::*','StepperDriver4PWM::*','stagec_*','stepglue_*','trsync_*','trigger_analog_update']"
+    # shellcheck disable=SC2086
     em++ -O2 ${MCU_LDFLAGS:-} "${objs[@]}" "$W/wasm/ctr.o" \
-        -sASYNCIFY -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKlipperMcu \
+        -sASYNCIFY "-sASYNCIFY_REMOVE=$noasync" -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKlipperMcu \
         -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=262144 \
         -sEXPORTED_FUNCTIONS=$exports \
         -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF64,ccall \
