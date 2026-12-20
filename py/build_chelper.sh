@@ -10,7 +10,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SIM=$(cd "$HERE/.." && pwd)
 KLIPPY=$(cd "${1:-$SIM/build/klippy/klippy}" && pwd)
-OUT=$SIM/public/klippy
+OUT=${CHELPER_OUT:-$SIM/public/klippy}
 mkdir -p "$OUT"
 # Every C file of this klippy's chelper but the serial queue and the poll
 # reactor (lockstep replaces both): the list changes with Klipper's
