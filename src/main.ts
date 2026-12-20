@@ -12,7 +12,7 @@ import '@fontsource/jetbrains-mono/latin-400.css';
 import '@fontsource/jetbrains-mono/latin-600.css';
 import './style.css';
 import './panel/panel.css';
-import { Panel } from './panel/panel';
+import { Panel, fmtSpeed } from './panel/panel';
 import { SimMoonraker } from './sim/moonraker';
 import { SimPrinter } from './sim/printer';
 import { PROFILES, PrinterProfile } from './sim/profiles';
@@ -113,8 +113,9 @@ const panel = new Panel(screenHost, transport, {
   },
   onSpeed(s) {
     speed = s;
-    session?.setRealTime(s === 1);
-    ksession?.setRealTime(s === 1);
+    session?.setSpeed(s);
+    ksession?.setSpeed(s);
+    rate.reset();
   },
   onFilamentColor(c) {
     scene.setFilamentColor(parseInt(c.slice(1), 16));
@@ -130,9 +131,33 @@ function updateTitle(): void {
 }
 updateTitle();
 
+// The speed the printer actually runs at: printer time over wall time in
+// the last 3 s (the selector's speed is what it aims for)
+const rate = (() => {
+  let samples: { wall: number; t: number }[] = [];
+  return {
+    reset() { samples = []; },
+    sample(wall: number, t: number): number | null {
+      if (samples.length && t < samples[samples.length - 1].t) samples = []; // a restart
+      samples.push({ wall, t });
+      while (samples.length > 2 && wall - samples[0].wall > 3000) samples.shift();
+      const a = samples[0], b = samples[samples.length - 1];
+      return b.wall - a.wall < 900 ? null : ((b.t - a.t) * 1000) / (b.wall - a.wall);
+    },
+  };
+})();
+let actual: number | null = null;
+function speedText(): string {
+  if (actual === null) return `aiming for ${speed}×`;
+  return actual < speed * 0.9 ? `${fmtSpeed(actual)} (of ${speed}×)` : `${fmtSpeed(actual)} real time`;
+}
+
 // Readout over the 3D view: speed, the CoreXY motors, the clock
 const readout = document.getElementById('readout') as HTMLElement;
 function updateReadout(): void {
+  // (not while the engine starts: its clock isn't running yet)
+  actual = emu && emuStage ? (rate.reset(), null) : rate.sample(performance.now(), emu ? emu.time : printer.time);
+  panel.speedNow(actual, speed);
   if (emu) return updateEmuReadout(emu);
   const vel = printer.liveVelocity();
   const v = vel.v;
@@ -150,7 +175,7 @@ function updateReadout(): void {
     <div><span>Motor A</span><b>${a.toFixed(2)} rev/s</b><small>${((Math.abs(a) * stepsPerRev) / 1000).toFixed(1)} kHz</small></div>
     <div><span>Motor B</span><b>${b.toFixed(2)} rev/s</b><small>${((Math.abs(b) * stepsPerRev) / 1000).toFixed(1)} kHz</small></div>
     ${cap > 0 ? `<div class="${over ? 'over' : ''}"><span>Belt, fastest motor</span><b>${motorMax.toFixed(0)} mm/s</b><small>open-loop cap ${cap}</small></div>` : ''}
-    <div><span>Printer time</span><b>${printer.time.toFixed(1)} s</b><small>${speed}× real time</small></div>`;
+    <div><span>Printer time</span><b>${printer.time.toFixed(1)} s</b><small>${speedText()}</small></div>`;
 }
 
 // The emulated printer's readout: the motors as the emulated chip drives
@@ -164,7 +189,7 @@ function updateEmuReadout(e: EmulatedPrinter): void {
     <div><span>Motor A</span><b>${turns[0].toFixed(3)} rev</b></div>
     <div><span>Motor B</span><b>${turns[1].toFixed(3)} rev</b></div>
     <div><span>Motor Z</span><b>${turns[2].toFixed(3)} rev</b></div>
-    <div><span>Printer time</span><b>${e.time.toFixed(1)} s</b><small>${speed === 1 ? 'real time' : 'as fast as it goes'}</small></div>`;
+    <div><span>Printer time</span><b>${e.time.toFixed(1)} s</b><small>${speedText()}</small></div>`;
 }
 
 // Drop G-code anywhere on the page. dragleave also fires when the pointer
@@ -248,7 +273,7 @@ if (klipperEngine && emu && klippy) {
   const log = (s: string) => console.log('[klippy]', s);
   ksession = startKlipperSession({
     pyodide: new URL(`${import.meta.env.BASE_URL}pyodide/`, location.href).href,
-    realTime: speed === 1,
+    speed,
     // &plant=model: the motors on Kiln's own motor model (slow, for
     // debugging motor control); else the fast plant
     plantModel: params.get('plant') === 'model',
@@ -290,7 +315,7 @@ if (emulated && !klipperEngine && emu && klippy) {
     // ?config=kiln: Kiln OS's own Creator 5 config, the tool changer on
     // (home with G28 X Y; Z can't home without a probe on Kiln's firmware)
     config: params.get('config') === 'kiln' ? '/config/c5-kiln-toolchange-live.cfg' : '/config/c5-stage-b.cfg',
-    realTime: speed === 1,
+    speed,
     onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
     onLog: log,
     onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),

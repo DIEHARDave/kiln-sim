@@ -11,7 +11,7 @@ import type { Status } from '../sim/moonraker';
 
 export interface KlipperSessionOptions {
   pyodide: string;             // where Pyodide is served (URL, ending in /)
-  realTime: boolean;           // hold the printer to wall time (else as fast as it goes)
+  speed: number;               // printer seconds per wall second, at most (as fast as it goes when it can't)
   plantModel?: boolean;        // the motors on Kiln's own model instead of the fast plant
   onStage?: (s: string) => void;
   onLog?: (s: string) => void;
@@ -24,7 +24,7 @@ export interface KlipperSessionOptions {
 export interface KlipperSession {
   gcode(line: string): void;
   addFile(name: string, text: string): void;  // into klippy's virtual_sdcard
-  setRealTime(on: boolean): void;
+  setSpeed(speed: number): void;
 }
 
 /** Can this browser run it? (klippy needs JSPI: WebAssembly.Suspending) */
@@ -45,10 +45,10 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
     else if (m.kind === 'world') o.onWorld?.(m);
   };
   worker.onerror = (e) => o.onExit?.(`could not start: ${e.message}`);
-  send({ kind: 'start', pyodide: o.pyodide, realTime: o.realTime, plantModel: !!o.plantModel });
+  send({ kind: 'start', pyodide: o.pyodide, speed: o.speed, plantModel: !!o.plantModel });
   return {
     gcode: (line) => send({ kind: 'gcode', line }),
     addFile: (name, text) => send({ kind: 'file', name, text }),
-    setRealTime: (on) => send({ kind: 'realTime', on }),
+    setSpeed: (speed) => send({ kind: 'speed', speed }),
   };
 }

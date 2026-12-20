@@ -22,10 +22,10 @@ import eboardDict from '../mcu/wasm/eboard.dict?raw';
 import heaterDict from '../mcu/wasm/heater.dict?raw';
 
 export type ToKlipper =
-  | { kind: 'start'; pyodide: string; realTime: boolean; plantModel?: boolean }
+  | { kind: 'start'; pyodide: string; speed: number; plantModel?: boolean }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
-  | { kind: 'realTime'; on: boolean };
+  | { kind: 'speed'; speed: number };
 
 export type FromKlipper =
   | { kind: 'stage'; text: string }
@@ -46,7 +46,7 @@ const GCODES = '/home/klipper/printer_data/gcodes';
 const post = (m: FromKlipper) => (self as unknown as Worker).postMessage(m);
 let host: { gcode(l: string): void; run(c: string): Promise<unknown> } | null = null;
 const pending: string[] = [];
-let realTime = true;
+let speed = 1; // printer seconds per wall second, at most
 let base = { wall: 0, emu: 0 };
 let main: WasmBoard | null = null;
 let pyFS: { mkdirTree(p: string): void; writeFile(p: string, d: string): void } | null = null;
@@ -64,7 +64,7 @@ const BOARDS = [
 ];
 
 async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
-  realTime = m.realTime;
+  speed = m.speed;
   const log = (text: string) => post({ kind: 'log', text });
   post({ kind: 'stage', text: 'Starting the three boards…' });
   const boards = await Promise.all(BOARDS.map(async (b) => ({
@@ -102,25 +102,30 @@ async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
   setInterval(() => { if (performance.now() - posted >= 40) postWorld(); }, 50);
 
   base = { wall: performance.now(), emu: mb.parkTime() / 1e9 };
-  // As fast as it goes: the run never waits on a timer, so the world posts
-  // (setInterval above) and the page's messages (G-code, speed) would wait
-  // for the next real-time stretch. About every frame: the world posted
-  // from here, and a yield (a MessageChannel: no setTimeout clamp) for the
-  // page's messages
+  // The printer at speed x wall time when it can keep up. Behind (it
+  // can't go that fast), the run never waits on a timer, so the world posts
+  // (setInterval above) and the page's messages (G-code, speed) would wait:
+  // about every frame, the world posted from here and a yield (a
+  // MessageChannel: no setTimeout clamp) for the page's messages
   const tick = new MessageChannel();
   let yielded = performance.now();
   const yieldNow = () => new Promise<void>((r) => { tick.port1.onmessage = () => r(); tick.port2.postMessage(0); });
   const pace = async (to: number) => {
-    if (!realTime) {
-      if (performance.now() - yielded >= 16) {
-        if (performance.now() - posted >= 50) postWorld();
-        await yieldNow();
-        yielded = performance.now();
-      }
+    const now = performance.now();
+    const wait = base.wall + ((to - base.emu) * 1000) / speed - now;
+    if (wait > 1) {
+      await new Promise((r) => setTimeout(r, Math.min(wait, 1000)));
+      yielded = performance.now();
       return;
     }
-    const wait = base.wall + (to - base.emu) * 1000 - performance.now();
-    if (wait > 1) await new Promise((r) => setTimeout(r, Math.min(wait, 1000)));
+    // behind: don't bank the lost time (the printer would then run above
+    // speed to catch up)
+    if (wait < -250) base = { wall: now, emu: to };
+    if (now - yielded >= 16) {
+      if (now - posted >= 50) postWorld();
+      await yieldNow();
+      yielded = performance.now();
+    }
   };
   host = await setupKlippyHost({
     py, boards, files: {}, pace, world,
@@ -142,8 +147,8 @@ self.onmessage = (e: MessageEvent<ToKlipper>) => {
     else pending.push(m.line);
   } else if (m.kind === 'file') {
     writeFile(m.name, m.text);
-  } else if (m.kind === 'realTime') {
-    realTime = m.on;
+  } else if (m.kind === 'speed') {
+    speed = m.speed;
     if (main) base = { wall: performance.now(), emu: main.parkTime() / 1e9 };
   }
 };

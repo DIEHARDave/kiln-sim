@@ -511,6 +511,13 @@
   gap: 8px;
   color: var(--muted);
 }
+.hx-speed-now {
+  min-height: 1.2em;
+  font-size: 14px;
+}
+.hx-speed-now.behind {
+  color: #ebcb8b;
+}
 .hx-field select {
   min-height: 48px;
   padding: 0 12px;

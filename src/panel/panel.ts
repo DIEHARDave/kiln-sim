@@ -229,6 +229,17 @@ export class Panel {
     this.refreshFiles();
   }
 
+  /** The speed the printer runs at, measured (printer s per wall s), under the speed setting */
+  speedNow(actual: number | null, target: number): void {
+    const n = this.refs.speedNow;
+    if (!n) return;
+    const text = actual === null ? '' : actual < target * 0.9
+      ? `Running at ${fmtSpeed(actual)}: as fast as this computer goes`
+      : `Running at ${fmtSpeed(actual)}`;
+    if (n.textContent !== text) n.textContent = text;
+    n.classList.toggle('behind', actual !== null && actual < target * 0.9);
+  }
+
   /** A short message on the screen */
   notify(text: string): void {
     this.toast(text);
@@ -428,6 +439,9 @@ export class Panel {
       seg.appendChild(b);
     }
     speed.appendChild(seg);
+    this.refs.speedNow = el('small', 'hx-speed-now');
+    this.refs.speedNow.setAttribute('aria-live', 'polite');
+    speed.appendChild(this.refs.speedNow);
     card.appendChild(speed);
     const color = el('label', 'hx-field', '<span>Filament color</span>');
     const ci = el('input');
@@ -572,4 +586,9 @@ export class Panel {
     clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => t.classList.remove('on'), 2600);
   }
+}
+
+/** A speed factor for people: 0.8×, 12×, 140× */
+export function fmtSpeed(x: number): string {
+  return `${x < 10 ? x.toFixed(1) : x.toFixed(0)}×`;
 }

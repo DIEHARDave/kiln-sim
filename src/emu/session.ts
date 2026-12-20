@@ -14,7 +14,7 @@ export interface SessionOptions {
   image: string;               // the main board's firmware image (URL)
   boards?: { machine: string; image: string; path: string }[]; // the printer's other MCUs
   config: string;              // klippy's config, a path in the bundle
-  realTime: boolean;           // hold the printer to wall time (else as fast as it goes)
+  speed: number;               // printer seconds per wall second, at most (as fast as it goes when it can't)
   onStage?: (s: string) => void;
   onLog?: (s: string) => void;
   onResponse?: (s: string) => void;
@@ -30,7 +30,7 @@ export interface Session {
   gcode(line: string): void;
   addFile(name: string, text: string): void;  // into klippy's virtual_sdcard
   time(): number;              // the printer's time (s)
-  setRealTime(on: boolean): void;
+  setSpeed(speed: number): void;
 }
 
 export async function startSession(o: SessionOptions): Promise<Session> {
@@ -65,13 +65,13 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'world') o.onWorld?.(m);
   };
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
-         config: o.config, realTime: o.realTime, origin: location.origin });
+         config: o.config, speed: o.speed, origin: location.origin });
   return {
     board,
     boards: Object.fromEntries(specs.map((sp, i) => [sp.machine, all[i].board])),
     gcode: (line) => send({ kind: 'gcode', line }),
     addFile: (name, text) => send({ kind: 'file', name, text }),
     time: () => board.parkTime() / 1e9,
-    setRealTime: (on) => send({ kind: 'realTime', on }),
+    setSpeed: (speed) => send({ kind: 'speed', speed }),
   };
 }
