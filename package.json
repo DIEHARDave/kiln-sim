@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "build:site": "tsc --noEmit && vite build -c vite.site.config.ts",
     "test": "vitest run",
+    "test:mcu": "node --experimental-wasm-jspi mcu/test/printer.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
