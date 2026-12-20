@@ -22,7 +22,7 @@ import eboardDict from '../mcu/wasm/eboard.dict?raw';
 import heaterDict from '../mcu/wasm/heater.dict?raw';
 
 export type ToKlipper =
-  | { kind: 'start'; pyodide: string; realTime: boolean }
+  | { kind: 'start'; pyodide: string; realTime: boolean; plantModel?: boolean }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'realTime'; on: boolean };
@@ -79,6 +79,7 @@ async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
   })));
   const [mb, eboard, heater] = boards.map((b) => b.board);
   main = mb;
+  mb.setPlantModel(!!m.plantModel);
 
   post({ kind: 'stage', text: 'Loading Python and klippy…' });
   const { loadPyodide } = await import(/* @vite-ignore */ m.pyodide + 'pyodide.mjs');
@@ -90,14 +91,34 @@ async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
 
   const thermal = new C5Thermal({ heater, main: mb });
   const world = new C5World({ main: mb, eboard, heater, thermal, probe: true, forward: true });
-  setInterval(() => post({
-    kind: 'world', time: mb.parkTime() / 1e9, position: world.position(), angles: mb.motorAngles(),
-    events: world.takeEboardEvents(), tool: world.heldTool(), log: world.log.splice(0),
-  }), 50);
+  let posted = 0;
+  const postWorld = () => {
+    posted = performance.now();
+    post({
+      kind: 'world', time: mb.parkTime() / 1e9, position: world.position(), angles: mb.motorAngles(),
+      events: world.takeEboardEvents(), tool: world.heldTool(), log: world.log.splice(0),
+    });
+  };
+  setInterval(() => { if (performance.now() - posted >= 40) postWorld(); }, 50);
 
   base = { wall: performance.now(), emu: mb.parkTime() / 1e9 };
+  // As fast as it goes: the run never waits on a timer, so the world posts
+  // (setInterval above) and the page's messages (G-code, speed) would wait
+  // for the next real-time stretch. About every frame: the world posted
+  // from here, and a yield (a MessageChannel: no setTimeout clamp) for the
+  // page's messages
+  const tick = new MessageChannel();
+  let yielded = performance.now();
+  const yieldNow = () => new Promise<void>((r) => { tick.port1.onmessage = () => r(); tick.port2.postMessage(0); });
   const pace = async (to: number) => {
-    if (!realTime) return;
+    if (!realTime) {
+      if (performance.now() - yielded >= 16) {
+        if (performance.now() - posted >= 50) postWorld();
+        await yieldNow();
+        yielded = performance.now();
+      }
+      return;
+    }
     const wait = base.wall + (to - base.emu) * 1000 - performance.now();
     if (wait > 1) await new Promise((r) => setTimeout(r, Math.min(wait, 1000)));
   };
