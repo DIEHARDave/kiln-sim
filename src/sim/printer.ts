@@ -629,17 +629,44 @@ export class SimPrinter {
     const want: ('x' | 'y' | 'z')[] = [];
     for (const a of ['X', 'Y', 'Z'] as const) if (p[a] !== undefined) want.push(a.toLowerCase() as 'x' | 'y' | 'z');
     const axes = want.length ? want : (['x', 'y', 'z'] as const).slice();
-    const idx = { x: 0, y: 1, z: 2 };
-    for (const a of axes) {
-      const i = idx[a];
-      const target = [...this.commanded] as Vec4;
-      target[i] = this.profile.endstop[i];
-      if (Math.abs(target[i] - this.commanded[i]) > 1e-6)
-        this.queueMove(this.commanded, target, this.profile.homingSpeed[i], false);
-      this.homed.add(a);
-    }
+    const safe = this.profile.safeZHome;
+    if (safe && axes.includes('z')) this.safeZHome(axes, safe);
+    else for (const a of axes) this.homeAxis(a);
     // Klipper's homing waits for the moves before it reports
     this.planner.flushAll();
+  }
+
+  private homeAxis(a: 'x' | 'y' | 'z'): void {
+    const i = { x: 0, y: 1, z: 2 }[a];
+    const target = [...this.commanded] as Vec4;
+    target[i] = this.profile.endstop[i];
+    if (Math.abs(target[i] - this.commanded[i]) > 1e-6)
+      this.queueMove(this.commanded, target, this.profile.homingSpeed[i], false);
+    this.homed.add(a);
+  }
+
+  private moveTo(target: Vec4, speed: number): void {
+    if (target.some((v, i) => Math.abs(v - this.commanded[i]) > 1e-6)) this.queueMove(this.commanded, target, speed, false);
+  }
+
+  // Klipper's safe_z_home (klippy/extras/safe_z_home.py, move_to_previous
+  // off): the bed down z_hop, X/Y homed as asked, the nozzle to xy, Z
+  // homed there, the bed down z_hop again
+  private safeZHome(axes: ('x' | 'y' | 'z')[], safe: NonNullable<PrinterProfile['safeZHome']>): void {
+    const hop = [...this.commanded] as Vec4;
+    // unhomed, Klipper takes Z as 0 and moves up z_hop from there
+    if (!this.homed.has('z')) hop[2] = Math.min(this.commanded[2] + safe.zHop, this.profile.max[2]);
+    else if (hop[2] < safe.zHop) hop[2] = safe.zHop;
+    this.moveTo(hop, safe.zHopSpeed);
+    for (const a of axes) if (a !== 'z') this.homeAxis(a);
+    if (!this.homed.has('x') || !this.homed.has('y')) {
+      // X/Y not homed: Klipper stops here, and Z stays unhomed
+      this.homed.delete('z');
+      throw new Error('Must home X and Y axes first');
+    }
+    this.moveTo([safe.xy[0], safe.xy[1], this.commanded[2], this.commanded[3]], safe.speed);
+    this.homeAxis('z');
+    this.moveTo([this.commanded[0], this.commanded[1], safe.zHop, this.commanded[3]], safe.zHopSpeed);
   }
 
   /****************************************************************

@@ -109,6 +109,35 @@ describe('printer', () => {
     expect(pos[2]).toBeCloseTo(10, 6);
   });
 
+  it('homes Z in the middle of the bed on the Creator 5, as its safe_z_home', () => {
+    const p = new SimPrinter(PROFILES.find((q) => q.id === 'creator5pro')!);
+    p.runScript('G28');
+    let low = Infinity;
+    let xyAtLow: number[] = [];
+    for (let t = 0; t < 120; t += 0.05) {
+      p.tick(0.05);
+      const pos = p.livePosition();
+      if (pos[2] < low) { low = pos[2]; xyAtLow = [pos[0], pos[1]]; }
+    }
+    // Z met its endstop (sampled every 50 ms) with the nozzle at home_xy_position
+    expect(low).toBeLessThan(0.3);
+    expect(xyAtLow[0]).toBeCloseTo(130, 6);
+    expect(xyAtLow[1]).toBeCloseTo(130, 6);
+    // and the bed is down z_hop after
+    const end = p.livePosition();
+    expect([end[0], end[1], end[2]].map((v) => +v.toFixed(6))).toEqual([130, 130, 10]);
+  });
+
+  it('refuses G28 Z with X and Y unhomed when safe_z_home is on', () => {
+    const p = new SimPrinter(PROFILES.find((q) => q.id === 'creator5pro')!);
+    p.runScript('G28 Z');
+    run(p, 10);
+    expect(p.console.some((l) => /Must home X and Y axes first/.test(l.message))).toBe(true);
+    p.runScript('G1 Z5');
+    run(p, 1);
+    expect(p.console.some((l) => /Must home axis first/.test(l.message))).toBe(true);
+  });
+
   it('prints a cube to completion, heating first', () => {
     const prof = PROFILES[1];
     const p = new SimPrinter(prof);

@@ -18,6 +18,8 @@ export interface PrinterProfile {
   homingSpeed: [number, number, number];
   // where each axis homes to (its endstop's position)
   endstop: [number, number, number];
+  // Klipper's [safe_z_home]: Z homes with the nozzle at xy (mm/s speeds)
+  safeZHome?: { xy: [number, number]; speed: number; zHop: number; zHopSpeed: number };
   // Z moves the bed (both printers: the bed drops as the print grows)
   extruder: HeaterModel;
   bed: HeaterModel;
@@ -56,6 +58,8 @@ export const PROFILES: PrinterProfile[] = [
     },
     homingSpeed: [40, 40, 5],
     endstop: [0, 0, 0],
+    // klipper/creator5/probe-common.cfg: Z homes on the toolhead's probe pin
+    safeZHome: { xy: [130, 130], speed: 100, zHop: 10, zHopSpeed: 3 },
     extruder: nozzle(310, { kp: 24.142, ki: 4.299, kd: 33.895 }),
     bed: {
       name: 'heater_bed',
