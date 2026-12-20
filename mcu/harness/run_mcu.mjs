@@ -8,12 +8,17 @@
 //
 // Copyright (C) 2026  Hunter Laux
 // This file may be distributed under the terms of the GNU GPLv3 license.
-import createKlipperMcu from '../../src/mcu/wasm/klipper_mcu.mjs';
+import { readFileSync } from 'node:fs';
 
-const FREQ = 20e6; // CONFIG_CLOCK_FREQ of the simulator target
+// BOARD=main|eboard|heater (default main)
+const BOARD = process.env.BOARD || 'main';
+const WASM = new URL('../../src/mcu/wasm/', import.meta.url);
+const createKlipperMcu = (await import(new URL(`${BOARD}.mjs`, WASM))).default;
+const FREQ = JSON.parse(readFileSync(new URL(`${BOARD}.dict`, WASM))).config.CLOCK_FREQ;
 let wake = null;
 const M = await createKlipperMcu({
   wasmWait: () => new Promise((r) => (wake = r)),
+  wasmReset: () => process.exit(0),
   print: (s) => process.stderr.write(`[mcu] ${s}\n`),
   printErr: (s) => process.stderr.write(`[mcu] ${s}\n`),
 });
@@ -51,11 +56,11 @@ function drain() {
   for (;;) {
     const n = M._wasm_events(evbuf, 4096);
     if (!n) break;
-    const ev = M.HEAPF64.subarray(evbuf >> 3, (evbuf >> 3) + 4 * n);
+    const ev = M.HEAPF64.subarray(evbuf >> 3, (evbuf >> 3) + 3 * n);
     for (let i = 0; i < n; i++) {
-      const pin = ev[4 * i + 1];
+      const pin = ev[3 * i + 1]; // clock, pin, value
       toggles.set(pin, (toggles.get(pin) || 0) + 1);
-      levels.set(pin, ev[4 * i + 2]);
+      levels.set(pin, ev[3 * i + 2]);
       const dir = stepDir.get(pin);
       if (dir !== undefined) steps.set(pin, (steps.get(pin) || 0) + (levels.get(dir) ? 1 : -1));
     }

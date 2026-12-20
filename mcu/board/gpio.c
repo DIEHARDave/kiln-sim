@@ -1,16 +1,22 @@
-// Klipper's MCU code in WebAssembly: pins. STM32-style names (PA0-PK15),
-// so a printer's own config resolves. Output changes are events with their
-// clock, for the host's models (steppers, heaters, fans); inputs and ADC
-// readings are what the host sets.
+// Klipper's MCU code in WebAssembly: pins. The real board's pin names and
+// numbers (board_dict.c, from its dictionary), so a printer's own config
+// resolves. Output changes are events with their clock, for the host's
+// models (steppers, heaters, fans); inputs and ADC readings are what the
+// host sets (an input the host never set reads its pull-up).
 //
 // Copyright (C) 2026  Hunter Laux
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 #include <stdint.h>
+#include "autoconf.h" // CONFIG_SIM_C5_MOTORS
 #include "board/gpio.h" // gpio_out_write
-#include "command.h" // DECL_ENUMERATION_RANGE
+#include "command.h" // DECL_CONSTANT
+#include "i2ccmds.h" // I2C_BUS_SUCCESS
 #include "sched.h" // sched_shutdown
 #include "wasm_board.h"
+#if CONFIG_SIM_C5_MOTORS
+#include "stepglue_klipper.h" // stepglue_vpin_write
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -19,32 +25,34 @@
 #define EXPORT
 #endif
 
-#define GPIO(PORT, NUM) (((PORT)-'A') * 16 + (NUM))
-#define NPINS (11 * 16)
+#define NPINS 256
+#if CONFIG_SIM_C5_MOTORS
+#define IS_VPIN(p) ((p) >= STEPGLUE_VPIN_BASE && (p) < STEPGLUE_VPIN_BASE + 9)
+#else
+#define IS_VPIN(p) 0
+#endif
 
-DECL_ENUMERATION_RANGE("pin", "PA0", GPIO('A', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PB0", GPIO('B', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PC0", GPIO('C', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PD0", GPIO('D', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PE0", GPIO('E', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PF0", GPIO('F', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PG0", GPIO('G', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PH0", GPIO('H', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PI0", GPIO('I', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PJ0", GPIO('J', 0), 16);
-DECL_ENUMERATION_RANGE("pin", "PK0", GPIO('K', 0), 16);
-DECL_CONSTANT("ADC_MAX", 4095);
+DECL_CONSTANT_STR("MCU", CONFIG_MCU);
+#if CONFIG_SIM_PWM_MAX
+DECL_CONSTANT("PWM_MAX", CONFIG_SIM_PWM_MAX);
+#endif
 
-static uint8_t out_level[NPINS], in_level[NPINS];
+static uint8_t out_level[NPINS], in_level[NPINS], in_set[NPINS], pull[NPINS];
+#if CONFIG_SIM_C5_MOTORS
+// Each motor's steps as the glue counts them (its dir pin: 1 forward)
+static int32_t motor_pos[3];
+EXPORT int wasm_motor_position(int ch) { return ch >= 0 && ch < 3 ? motor_pos[ch] : 0; }
+#endif
 static uint16_t adc_value[NPINS];
 
-// Output events: clock (64 bit), pin, value; the host drains them
+// Output events: clock (64 bit), pin, value (0/1; hardware PWM: the duty
+// with bit 31 set); the host drains them
 #define EVQ 65536
-static struct { uint64_t clock; uint16_t pin; uint16_t value; } evq[EVQ];
+static struct { uint64_t clock; uint32_t value; uint16_t pin; } evq[EVQ];
 static uint32_t ev_head, ev_tail, ev_lost;
 
 static void
-event(uint8_t pin, uint16_t value)
+event(uint8_t pin, uint32_t value)
 {
     if (ev_head - ev_tail >= EVQ) {
         ev_lost++;
@@ -56,16 +64,15 @@ event(uint8_t pin, uint16_t value)
     ev_head++;
 }
 
-// Copies out up to max events as 4 doubles each: clock, pin, value, 0
+// Copies out up to max events as 3 doubles each: clock, pin, value
 EXPORT int
 wasm_events(double *out, int max)
 {
     int n = 0;
     while (n < max && ev_tail != ev_head) {
-        out[4 * n] = (double)evq[ev_tail % EVQ].clock;
-        out[4 * n + 1] = evq[ev_tail % EVQ].pin;
-        out[4 * n + 2] = evq[ev_tail % EVQ].value;
-        out[4 * n + 3] = 0;
+        out[3 * n] = (double)evq[ev_tail % EVQ].clock;
+        out[3 * n + 1] = evq[ev_tail % EVQ].pin;
+        out[3 * n + 2] = evq[ev_tail % EVQ].value;
         ev_tail++;
         n++;
     }
@@ -73,14 +80,20 @@ wasm_events(double *out, int max)
 }
 
 EXPORT int wasm_events_lost(void) { return ev_lost; }
-EXPORT void wasm_set_input(int pin, int v) { if (pin >= 0 && pin < NPINS) in_level[pin] = !!v; }
+EXPORT void
+wasm_set_input(int pin, int v)
+{
+    if (pin >= 0 && pin < NPINS) {
+        in_level[pin] = !!v;
+        in_set[pin] = 1;
+    }
+}
 EXPORT void wasm_set_adc(int pin, int v) { if (pin >= 0 && pin < NPINS) adc_value[pin] = v; }
+EXPORT int wasm_get_output(int pin) { return pin >= 0 && pin < NPINS ? out_level[pin] : 0; }
 
 struct gpio_out
 gpio_out_setup(uint8_t pin, uint8_t val)
 {
-    if (pin >= NPINS)
-        shutdown("Not a valid pin");
     struct gpio_out g = { .pin = pin };
     gpio_out_write(g, val);
     return g;
@@ -94,6 +107,13 @@ void
 gpio_out_write(struct gpio_out g, uint8_t val)
 {
     val = !!val;
+#if CONFIG_SIM_C5_MOTORS
+    if (IS_VPIN(g.pin)) {
+        out_level[g.pin] = val;
+        stepglue_vpin_write(g.pin, val);
+        return;
+    }
+#endif
     if (out_level[g.pin] != val) {
         out_level[g.pin] = val;
         event(g.pin, val);
@@ -102,6 +122,16 @@ gpio_out_write(struct gpio_out g, uint8_t val)
 void
 gpio_out_toggle_noirq(struct gpio_out g)
 {
+#if CONFIG_SIM_C5_MOTORS
+    if (IS_VPIN(g.pin)) {
+        uint32_t n = g.pin - STEPGLUE_VPIN_BASE;
+        out_level[g.pin] = !out_level[g.pin];
+        if (n % 3 == 0)
+            motor_pos[n / 3] += out_level[g.pin - n % 3 + 1] ? 1 : -1;
+        stepglue_vpin_toggle(g.pin);
+        return;
+    }
+#endif
     gpio_out_write(g, !out_level[g.pin]);
 }
 void
@@ -113,47 +143,50 @@ gpio_out_toggle(struct gpio_out g)
 struct gpio_in
 gpio_in_setup(uint8_t pin, int8_t pull_up)
 {
-    if (pin >= NPINS)
+    if (IS_VPIN(pin))
         shutdown("Not a valid pin");
-    (void)pull_up;
+    pull[pin] = pull_up > 0;
     return (struct gpio_in){ .pin = pin };
 }
-void gpio_in_reset(struct gpio_in g, int8_t pull_up) { (void)g; (void)pull_up; }
-uint8_t gpio_in_read(struct gpio_in g) { return in_level[g.pin]; }
+void gpio_in_reset(struct gpio_in g, int8_t pull_up) { pull[g.pin] = pull_up > 0; }
+uint8_t
+gpio_in_read(struct gpio_in g)
+{
+    return in_set[g.pin] ? in_level[g.pin] : pull[g.pin];
+}
 
-// Hardware PWM: one event per duty change (0-255)
+// Hardware PWM: one event per duty change (0 to PWM_MAX)
 struct gpio_pwm
-gpio_pwm_setup(uint8_t pin, uint32_t cycle_time, uint8_t val)
+gpio_pwm_setup(uint8_t pin, uint32_t cycle_time, uint32_t val)
 {
     (void)cycle_time;
-    if (pin >= NPINS)
-        shutdown("Not a valid pin");
     struct gpio_pwm g = { .pin = pin };
     gpio_pwm_write(g, val);
     return g;
 }
 void
-gpio_pwm_write(struct gpio_pwm g, uint8_t val)
+gpio_pwm_write(struct gpio_pwm g, uint32_t val)
 {
-    event(g.pin, 0x100 | val);
+    event(g.pin, 0x80000000u | val);
 }
 
 struct gpio_adc
 gpio_adc_setup(uint8_t pin)
 {
-    if (pin >= NPINS)
-        shutdown("Not a valid pin");
+    if (IS_VPIN(pin))
+        shutdown("Not a valid ADC pin");
     return (struct gpio_adc){ .pin = pin };
 }
 uint32_t gpio_adc_sample(struct gpio_adc g) { (void)g; return 0; }
 uint16_t gpio_adc_read(struct gpio_adc g) { return adc_value[g.pin]; }
 void gpio_adc_cancel_sample(struct gpio_adc g) { (void)g; }
 
+// SPI and I2C: no devices yet; reads return zeros
 struct spi_config
 spi_setup(uint32_t bus, uint8_t mode, uint32_t rate)
 {
-    (void)bus; (void)mode; (void)rate;
-    return (struct spi_config){ };
+    (void)rate;
+    return (struct spi_config){ .bus = bus, .mode = mode };
 }
 void spi_prepare(struct spi_config config) { (void)config; }
 void
@@ -163,4 +196,26 @@ spi_transfer(struct spi_config config, uint8_t receive_data, uint8_t len, uint8_
     if (receive_data)
         for (int i = 0; i < len; i++)
             data[i] = 0;
+}
+
+struct i2c_config
+i2c_setup(uint32_t bus, uint32_t rate, uint8_t addr)
+{
+    (void)rate;
+    return (struct i2c_config){ .bus = bus, .addr = addr };
+}
+int
+i2c_write(struct i2c_config config, uint8_t write_len, uint8_t *write)
+{
+    (void)config; (void)write_len; (void)write;
+    return I2C_BUS_SUCCESS;
+}
+int
+i2c_read(struct i2c_config config, uint8_t reg_len, uint8_t *reg
+         , uint8_t read_len, uint8_t *read)
+{
+    (void)config; (void)reg_len; (void)reg;
+    for (int i = 0; i < read_len; i++)
+        read[i] = 0;
+    return I2C_BUS_SUCCESS;
 }

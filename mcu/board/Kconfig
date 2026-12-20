@@ -1,0 +1,65 @@
+# Klipper's MCU code in WebAssembly (kiln-sim mcu/board/): replaces
+# src/simulator/Kconfig in the build tree. A board is the simulator target
+# plus what the real board's dictionary has: its clock, MCU name, edge
+# optimization, hardware PWM, and Kiln's Creator 5 parts (the main board's
+# step glue, the toolhead's frequency counter), from mcu/boards/*.config.
+
+if MACH_SIMU
+
+config BOARD_DIRECTORY
+    string
+    default "simulator"
+
+config SIMULATOR_SELECT
+    bool
+    default y
+    select HAVE_GPIO
+    select HAVE_GPIO_ADC
+    select HAVE_GPIO_SPI if SIM_SPI_I2C
+    select HAVE_GPIO_I2C if SIM_SPI_I2C
+    select HAVE_GPIO_HARD_PWM if SIM_PWM_MAX != 0
+    select HAVE_STRICT_TIMING
+
+config MCU
+    string "MCU name (the real board's)"
+    default "simulator"
+
+config SERIAL
+    default y
+
+config CLOCK_FREQ
+    int "Clock frequency (the real board's)"
+    default 20000000
+
+config SIM_OPTIMIZED_EDGE
+    bool "Stepper edge optimization (as the real board's build)"
+    select HAVE_STEPPER_OPTIMIZED_BOTH_EDGE
+
+config SIM_OPTIONAL_FEATURES
+    bool "Optional features menu (as the real chip's build)"
+    select HAVE_OPTIONAL_FEATURES
+
+config SIM_SPI_I2C
+    bool "Hardware SPI and I2C (as the real chip's build)"
+
+config SIM_PWM_MAX
+    int "Hardware PWM's PWM_MAX (0: none)"
+    default 0
+
+config SIM_C5_MOTORS
+    bool "Creator 5 main board: Kiln's step glue on simulated power stages"
+    select GD32H7_CREATOR5_MOTORS
+
+# The real board's symbol, which generic code tests (src/stepper.c)
+config GD32H7_CREATOR5_MOTORS
+    bool
+
+config SIM_FREQCOUNT
+    bool "Creator 5 toolhead: Kiln's frequency counter on a simulated input"
+    select STM32_FREQCOUNT
+
+# The real board's symbol, which src/Kconfig tests (sensor bulk support)
+config STM32_FREQCOUNT
+    bool
+
+endif
