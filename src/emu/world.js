@@ -33,17 +33,23 @@ const GRIP_STEP = { port: 2, pin: 14 }, GRIP_DIR = { port: 0, pin: 2 };
 const GRIP_MM_PER_STEP = 0.00215841 / (20 * 16);
 const GRIP_ENDSTOP = { port: 2, pin: 15, pressed: 0 };
 const GRIP_CLOSED_MM = 0.04; // gripped past this (stock grips with +0.07)
-// The extruder motor on the toolhead board (step PB14, dir PB15; 200 x 16
-// x 6.5:1 per 19.15 mm): it pushes the held tool's filament, whose motion
-// sensor's encoder (heater board PA15, PB13, PB11, PB12, [filament_motion_
-// sensor motion_t0-3]) gives an edge per ENCODER_MM (the real one's
-// resolution is not known)
+// The extruder motor on the toolhead board (step PB14, dir PB15; Kiln OS's
+// creator5.cfg: 200 x 16 x 6.5:1 per 34.94 mm): it pushes the held tool's
+// filament, whose motion sensor's encoder (heater board PA15, PB13, PB11,
+// PB12, [filament_motion_sensor motion_t0-3]) gives an edge per ENCODER_MM
+// (the real one's resolution is not known)
 const E_STEP = { port: 1, pin: 14 }, E_DIR = { port: 1, pin: 15 };
-const E_MM_PER_STEP = 19.15 / (200 * 16 * 6.5);
+export const E_MM_PER_STEP = 34.94 / (200 * 16 * 6.5);
 const ENCODER = [[0, 15], [1, 13], [1, 11], [1, 12]].map(([port, p]) => ({ port, pin: p }));
 const ENCODER_MM = 1;
 // The docks as bodies the carriage can hit: c5docks.js
 const EV_GPIO_LEVEL = 1;
+// The probe pin's oscillator on the toolhead board's frequency counter
+// (creator5_pin_probe.py, the tested unit): about 1.582 MHz at rest, the
+// frequency rising with the push, up to +28 kHz under a firm one; Kiln's
+// trigger is at rest + 2 kHz. Here it rises 40 kHz per mm the bed pushes
+// the pin in (assumed), from where the bed meets the pin (world Z 0)
+const PROBE_REST_HZ = 1.582e6, PROBE_HZ_PER_MM = 40000, PROBE_MAX_HZ = 28000;
 
 export class C5World {
   /**
@@ -57,9 +63,13 @@ export class C5World {
    * @param {number[][]} [o.docks]  the carriage's X, Y at each tool's dock
    * @param {{noGrip?: boolean, missing?: number[]}} [o.faults]  faults to test with
    * @param {boolean} [o.forward]  keep the toolhead board's events for takeEboardEvents()
+   * @param {{ update(): void }} [o.thermal]  the heaters, for boards that don't model them (thermal.js)
+   * @param {boolean} [o.probe]  drive the toolhead's probe frequency (boards with Kiln's frequency counter)
    */
   constructor({ main, eboard, heater, origin = [155, 130, 10], rd = { a: 40.318, b: 40.484, z: 8 / 2.4 },
-                docks = DOCKS.map((d) => [...d]), faults = {}, forward = false }) {
+                docks = DOCKS.map((d) => [...d]), faults = {}, forward = false, thermal, probe = false }) {
+    this.thermal = thermal;
+    this.probe = probe;
     this.forward = forward;
     this.forwarded = [];
     this.main = main;
@@ -222,6 +232,12 @@ export class C5World {
     const [x, y] = this.position();
     this._set('x', this.main, X_SWITCH, x <= 0);
     this._set('y', this.eboard, Y_SWITCH, y <= 0);
+    if (this.probe) {
+      // the pin pushed in by the bed above world Z 0
+      const push = Math.max(0, -this.position()[2]);
+      this.eboard.setFrequency(PROBE_REST_HZ + Math.min(PROBE_MAX_HZ, push * PROBE_HZ_PER_MM));
+    }
+    this.thermal?.update();
     this._toolChanger(x, y);
     if (this.heater) this._checkCollisions(x, y);
   }
