@@ -73,9 +73,13 @@ class Node2 {
 // Ki 4.299, Kd 33.895): a 10.6 s relay period; Kiln's PID reaches 199 C
 // from 25 C in about 27 s, 4.5 C over, within 1 C from about 40 s
 const HOTEND = { watts: 76.8, c1: 5.33, c2: 2.43, coupling: 0.526, loss: 0.189 };
-// The bed: an aluminum plate of about 1.2 kg on a 400 W mains heater
-// (assumed: not measured), its thermistor under the plate
-const BED = { watts: 400, c1: 1100, c2: 4, coupling: 0.8, loss: 2.2 };
+// The bed, fit to the Creator 5 Pro's own klippy logs (heater_bed's
+// temperature and PWM each second, two heat-ups to 85 C, 2026-12-16/18):
+// 23.6 to 84 C in 142 s at full power, about 0.5 C/s at first; the fit
+// is within about 1 C (rms) of both. Only the ratios are known: 400 W is
+// a stand-in for the heater's power, c1 and loss scale with it. The
+// thermistor follows the plate within about 0.5 s
+const BED = { watts: 400, c1: 860, c2: 1.5, coupling: 3.0, loss: 1.15 };
 
 const pin = (name) => ({ port: name.charCodeAt(1) - 65, pin: +name.slice(2) });
 
