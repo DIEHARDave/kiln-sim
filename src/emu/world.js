@@ -7,13 +7,16 @@
 //
 // Copyright (C) 2026  Hunter Laux
 
+import { AT_DOCK_MM, DOCKS, SWEEP_MM, collision } from './c5docks.js';
+
 const TAU = Math.PI * 2;
 
-// Kiln OS creator5.cfg: the X switch on the main board's PA15 (high when
-// pressed), the Y switch on the toolhead board's PA15 (low when pressed,
-// "!eboard:PA15"); both at position 0
+// Kiln OS creator5.cfg: the X switch on the main board's PA15 (low when
+// pressed, "!PA15", as stock's [hd_home X] and the bench reading), the Y
+// switch on the toolhead board's PA15 (low when pressed, "!eboard:PA15");
+// both at position 0
 const PORT_A = 0;
-const X_SWITCH = { port: PORT_A, pin: 15, pressed: 1 };
+const X_SWITCH = { port: PORT_A, pin: 15, pressed: 0 };
 const Y_SWITCH = { port: PORT_A, pin: 15, pressed: 0 };
 
 // The tool changer (Kiln OS creator5.cfg, toolchanger.cfg). On the heater
@@ -39,7 +42,7 @@ const E_STEP = { port: 1, pin: 14 }, E_DIR = { port: 1, pin: 15 };
 const E_MM_PER_STEP = 19.15 / (200 * 16 * 6.5);
 const ENCODER = [[0, 15], [1, 13], [1, 11], [1, 12]].map(([port, p]) => ({ port, pin: p }));
 const ENCODER_MM = 1;
-const AT_DOCK_MM = 1.5;      // the carriage counts as at a dock within this
+// The docks as bodies the carriage can hit: c5docks.js
 const EV_GPIO_LEVEL = 1;
 
 export class C5World {
@@ -56,7 +59,7 @@ export class C5World {
    * @param {boolean} [o.forward]  keep the toolhead board's events for takeEboardEvents()
    */
   constructor({ main, eboard, heater, origin = [155, 130, 10], rd = { a: 40.318, b: 40.484, z: 8 / 2.4 },
-                docks = [[297, 56], [297, 105], [297, 155], [297, 205]], faults = {}, forward = false }) {
+                docks = DOCKS.map((d) => [...d]), faults = {}, forward = false }) {
     this.forward = forward;
     this.forwarded = [];
     this.main = main;
@@ -76,6 +79,37 @@ export class C5World {
     this.extruder = { mm: 0, dir: 1, encoderAt: 0, level: [0, 0, 0, 0] };
     this.updates = 0;
     this.log = [];
+    this.collisions = [];
+    this._last = null;
+    this._colliding = null;
+  }
+
+  // What the carriage at (x, y) hits now, or null (c5docks.js)
+  _collision(x, y) {
+    return collision(x, y, {
+      held: this.heldTool(),
+      docked: this.tools.map((t, i) => !t.held && !this.faults.missing.includes(i)),
+      docks: this.docks,
+    });
+  }
+
+  // Check the path from the last sampled position, so a fast move can't
+  // skip over a dock between two samples
+  _checkCollisions(x, y) {
+    const last = this._last || [x, y];
+    this._last = [x, y];
+    const steps = Math.max(1, Math.ceil(Math.hypot(x - last[0], y - last[1]) / SWEEP_MM));
+    for (let k = 1; k <= steps; k++) {
+      const px = last[0] + ((x - last[0]) * k) / steps, py = last[1] + ((y - last[1]) * k) / steps;
+      const what = this._collision(px, py);
+      if (what && what !== this._colliding) {
+        const msg = `COLLISION at X ${px.toFixed(1)} Y ${py.toFixed(1)}: ${what}`;
+        this.collisions.push(msg);
+        this.log.push(msg);
+      }
+      this._colliding = what;
+      if (what) break;
+    }
   }
 
   // The toolhead board's outputs since the last update: the grip motor's
@@ -189,5 +223,6 @@ export class C5World {
     this._set('x', this.main, X_SWITCH, x <= 0);
     this._set('y', this.eboard, Y_SWITCH, y <= 0);
     this._toolChanger(x, y);
+    if (this.heater) this._checkCollisions(x, y);
   }
 }
