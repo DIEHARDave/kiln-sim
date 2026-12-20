@@ -52,18 +52,17 @@ export const DIM = Object.freeze({
   toolWidth: 36,
   carriageWidth: 36,
   lever: 4,
-  // The carriage behind its plate (motor, blower, belts' clamps): the bulk
-  // of it is on the -X side, past the beam (the owner, 12-19; a photo from
-  // below: the beam crosses it about halfway between the fork's tip and
-  // its back), so its back is about 100 mm behind the nozzle. Behind the
-  // plate it is a rectangular block about bodyWidth wide (the owner, 12-19:
-  // rectangular, not tapered; the same photo: "a lot wider"). Both
-  // estimated from that
-  // photo's proportions; they only matter away from the docks (the plate's
-  // own width is the tool's: a wider one would hit the next docked tool at
-  // every pick-up). This replaces a guessed 45 mm overhang toward +Y.
-  carriageDepth: 82,
-  bodyWidth: 56,
+  // The carriage behind its plate (motor, blower, belts' clamps): a
+  // rectangular block (the owner, 12-19: not tapered) hanging under the
+  // beam's rail, the beam crossing it near its front. Measured with a ruler
+  // (the owner's photos, 12-20): 60 mm wide (58.6-61.6 in four photos), its
+  // back face 74 mm behind the nozzle (29.3 past the beam's back edge;
+  // range -70 to -78). They only matter away from the docks (the plate's
+  // own width here is the tool's: a wider one would hit the next docked
+  // tool at every pick-up; the drawn plate and fork are wider, but under the
+  // docked tools' shells, where this flat model doesn't reach).
+  carriageDepth: 56,
+  bodyWidth: 60,
   // The shelf along the left wall (-X; the top of the shroud over the Z
   // columns), the box with a lens at its door end: about 34 mm of gap past
   // the sheet's -X edge, then about 42 mm deep (photos with a ruler, 12-19;
