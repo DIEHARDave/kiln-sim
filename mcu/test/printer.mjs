@@ -34,6 +34,25 @@ p = await startPrinter({
 });
 check(true, `klippy ready on the three boards (printer time ${p.now().toFixed(1)} s)`);
 
+// The lockstep reactor's pause to exactly now waits 1 us (kiln_lockstep.py):
+// Klipper's probing moves pause to now + a wait under the clock's resolution,
+// which once stopped a bed mesh at 1376.348996 s for good
+const paused = p.py.runPython(`
+import reactor, kiln_lockstep
+seen = []
+orig = reactor.PollReactor.pause
+reactor.PollReactor.pause = lambda self, w: seen.append(w)
+class _At:
+    def monotonic(self): return 1376.348996
+try:
+    for w in (1376.348996, 1376.348996 + 1e-14, 0., 1377.):
+        kiln_lockstep.LockstepReactor.pause(_At(), w)
+finally:
+    reactor.PollReactor.pause = orig
+seen`).toJs();
+check(paused[0] > 1376.348996 && paused[1] > 1376.348996 && paused[2] === 0 && paused[3] === 1377,
+  `a pause to exactly now moves on: ${paused.map((w) => w.toFixed(7)).join(', ')}`);
+
 let r = await gcode('G28');
 await gcode('M400');
 let h = head();

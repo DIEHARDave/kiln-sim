@@ -56,7 +56,7 @@ export async function startPrinter({ log = () => {}, onResponse = () => {} } = {
   const now = () => main.parkTime() / 1e9;
   const until = (t) => new Promise((r) => { const i = setInterval(() => { if (now() >= t) { clearInterval(i); r(); } }, 5); });
   const printer = {
-    host, world, thermal, boards: { main, eboard, heater },
+    host, world, thermal, boards: { main, eboard, heater }, py,
     /** printer time, s */
     now,
     /** wait for `s` seconds of printer time */

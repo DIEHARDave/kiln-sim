@@ -113,9 +113,41 @@ class LockstepReactor(reactor.PollReactor):
     def _advance(self, waketime):
         t = run_sync(js.kilnHost.advance(waketime))
         self._set_time(t)
+    def _spin_check(self, res):
+        # Klippy's clock only moves when it pauses here; a loop that never
+        # pauses (a timer always due, an fd always ready) stops the printer.
+        # Say what keeps it busy, once per stall.
+        now = self.monotonic()
+        if now != getattr(self, '_spin_t', None):
+            self._spin_t, self._spin_n = now, 0
+            return
+        self._spin_n += 1
+        if self._spin_n != 20000:
+            return
+        due = ["%s @%.6f" % (getattr(t.underlying_callback, '__qualname__',
+                                     t.underlying_callback), t.waketime)
+               for t in self._timers if t.waketime <= now]
+        msg = ("lockstep: klippy busy at %.6f without pausing: fds %s,"
+               " due timers %s, next_timer %.6f"
+               % (now, res, due, self._next_timer))
+        logging.warning(msg)
+        print(msg)
+    def pause(self, waketime):
+        # A pause to exactly now waits 1 us, standing in for the time a pass
+        # through klippy's loop takes on a real host. Klipper's probing
+        # moves (motion_queuing.drip_update_time) pause to now + wait_time
+        # while wait_time > 0; a wait_time under the clock's resolution
+        # (2e-13 s near 1400 s) gives exactly now, and with a clock that
+        # only moves when klippy pauses that loop never ended (a bed mesh
+        # stopped at 1376.348996 s every run).
+        if waketime == self.monotonic():
+            waketime += 0.000001
+        return reactor.PollReactor.pause(self, waketime)
     def _check_fd_activity(self, timeout):
         sq_next = self._pump()
         res = reactor.PollReactor._check_fd_activity(self, 0.)
+        if timeout <= 0.:
+            self._spin_check(res)
         if res or timeout <= 0.:
             return res
         now = self.monotonic()
