@@ -12,6 +12,8 @@ const isolation = {
 export default defineConfig({
   server: { headers: isolation },
   preview: { headers: isolation },
+  // the workers import modules (the boards, Pyodide) at run time
+  worker: { format: 'es' },
   build: {
     rollupOptions: {
       input: {

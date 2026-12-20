@@ -20,8 +20,9 @@ import { calibrationCube, spiralVase } from './sim/samples';
 import { MotorLab } from './motor/motorlab';
 import { PrinterScene } from './view/scene';
 import type { Transport } from './sim/moonraker';
-import { EmulatedPrinter, KlippyTransport } from './emu/emuprinter';
+import { EmulatedPrinter, KlippyTransport, withActiveExtruder } from './emu/emuprinter';
 import { startSession, type Session } from './emu/session';
+import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
 
 const SPEEDS = [1, 5, 20, 100];
 
@@ -41,7 +42,13 @@ const params = new URLSearchParams(location.search);
 // The kilnos.org build (vite.site.config.ts) has only the simulated
 // printer: none of the emulator's files are there
 const SITE = import.meta.env.VITE_SITE === '1';
-const emulated = !SITE && params.get('engine') === 'emulated';
+// ?engine=klipper: the Creator 5 Pro on Klipper's own MCU code (its three
+// boards in WebAssembly) under Kiln OS's klippy and config, in a worker
+// (src/emu/klipper.worker.ts); on any page, in a browser with JSPI. Its
+// files (Pyodide, about 4 MB compressed) load only then
+const wantKlipper = params.get('engine') === 'klipper';
+const klipperEngine = wantKlipper && klipperSupported();
+const emulated = klipperEngine || (!SITE && params.get('engine') === 'emulated');
 if (SITE) {
   // a way back to the site
   const home = document.createElement('a');
@@ -60,6 +67,7 @@ const emu = emulated ? new EmulatedPrinter(profile) : null;
 const klippy = emulated ? new KlippyTransport() : null;
 const transport: Transport = klippy ?? moon;
 let session: Session | null = null;
+let ksession: KlipperSession | null = null;
 let emuStage = '';
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
@@ -106,6 +114,7 @@ const panel = new Panel(screenHost, transport, {
   onSpeed(s) {
     speed = s;
     session?.setRealTime(s === 1);
+    ksession?.setRealTime(s === 1);
   },
   onFilamentColor(c) {
     scene.setFilamentColor(parseInt(c.slice(1), 16));
@@ -116,7 +125,8 @@ new MotorLab(document.querySelector('.screen-col') as HTMLElement, () => printer
 
 const title = document.getElementById('printer-name') as HTMLElement;
 function updateTitle(): void {
-  title.textContent = emulated ? `${profile.name}: emulated firmware` : profile.name;
+  title.textContent = klipperEngine ? `${profile.name}: Kiln OS's Klipper`
+    : emulated ? `${profile.name}: emulated firmware` : profile.name;
 }
 updateTitle();
 
@@ -150,7 +160,7 @@ function updateEmuReadout(e: EmulatedPrinter): void {
   const state = emuStage || String(st?.state ?? 'starting');
   const turns = e.angles.map((a) => a / (Math.PI * 2));
   readout.innerHTML = `
-    <div><span>Firmware</span><b>3 MCUs, emulated</b><small>${state}</small></div>
+    <div><span>Firmware</span><b>${klipperEngine ? "3 MCUs, Klipper's code" : '3 MCUs, emulated'}</b><small>${state}</small></div>
     <div><span>Motor A</span><b>${turns[0].toFixed(3)} rev</b></div>
     <div><span>Motor B</span><b>${turns[1].toFixed(3)} rev</b></div>
     <div><span>Motor Z</span><b>${turns[2].toFixed(3)} rev</b></div>
@@ -233,8 +243,40 @@ requestAnimationFrame(frame);
 // for the console and tests
 Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, klippy } });
 
+// Kiln OS's Klipper: the boards, klippy and the printer in a worker
+if (klipperEngine && emu && klippy) {
+  const log = (s: string) => console.log('[klippy]', s);
+  ksession = startKlipperSession({
+    pyodide: new URL(`${import.meta.env.BASE_URL}pyodide/`, location.href).href,
+    realTime: speed === 1,
+    onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
+    onLog: log,
+    onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),
+    onStatus: (st) => { emuStage = ''; const s = withActiveExtruder(st); klippy.push(s); emu.applyStatus(s); },
+    onExit: (r) => { emuStage = `klippy exited (${String(r)})`; },
+    onWorld: (w) => {
+      emu.angles = w.angles;
+      emu.setWorld(w.time, w.position);
+      emu.ingestEboard(w.events);
+      emu.activeTool = w.tool;
+      for (const l of w.log) klippy.console(`world: ${l}`, 'response');
+    },
+  });
+  const cx = (Math.max(0, profile.min[0]) + profile.max[0]) / 2;
+  const cy = (Math.max(0, profile.min[1]) + profile.max[1]) / 2;
+  let printTime = 0;
+  klippy.time = () => (printTime = Math.max(printTime, emu.time));
+  klippy.connect(ksession.gcode, ksession.addFile);
+  for (const [name, text] of [['quick_cube_10mm.gcode', calibrationCube(cx, cy, 10, 3)],
+                              ['calibration_cube_20mm.gcode', calibrationCube(cx, cy, 20, 20)]] as const)
+    void klippy.call('server.files.upload', { filename: name, text });
+} else if (wantKlipper) {
+  // no JSPI here: the simulated printer, and why
+  panel.notify("This browser can't run Kiln OS's Klipper here (it needs WebAssembly JSPI: Chrome 137 or later). Showing the simulated printer.");
+}
+
 // The emulated printer: boot the board and klippy
-if (emulated && emu && klippy) {
+if (emulated && !klipperEngine && emu && klippy) {
   const log = (s: string) => console.log('[klippy]', s);
   startSession({
     image: '/fw/mainboard-stageb.bin',

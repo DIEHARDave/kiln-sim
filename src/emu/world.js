@@ -54,11 +54,11 @@ const PROBE_REST_HZ = 1.582e6, PROBE_HZ_PER_MM = 40000, PROBE_MAX_HZ = 28000;
 export class C5World {
   /**
    * @param {object} o
-   * @param {import('./kilnboard.js').KilnBoard} o.main  the main board (motors, X switch)
-   * @param {import('./kilnboard.js').KilnBoard} o.eboard  the toolhead board (Y switch)
+   * @param {import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard} o.main  the main board (motors, X switch)
+   * @param {import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard} o.eboard  the toolhead board (Y switch)
    * @param {number[]} [o.origin]  where the head is at power-on (mm): the firmware can't know
    * @param {{a: number, b: number, z: number}} [o.rd]  mm per motor turn (creator5.cfg)
-   * @param {import('./kilnboard.js').KilnBoard} [o.heater]  the heater board (dock and grip switches):
+   * @param {import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard} [o.heater]  the heater board (dock and grip switches):
    *   without it, no tool changer
    * @param {number[][]} [o.docks]  the carriage's X, Y at each tool's dock
    * @param {{noGrip?: boolean, missing?: number[]}} [o.faults]  faults to test with

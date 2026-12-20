@@ -1,4 +1,4 @@
-// Klippy (Pyodide) in lockstep with the emulated board (KilnBoard): the
+// Klippy (Pyodide) in lockstep with the boards (KilnBoard, WasmBoard): the
 // devices klippy talks through and the clock it runs on. Plain JS, for
 // the page and for Node.
 //
@@ -19,8 +19,8 @@ const QUANTUM = 0.002;
  * Set up Pyodide for lockstep klippy on `board`.
  * @param {object} o
  * @param {any} o.py  a loaded Pyodide (cffi and jinja2 loaded)
- * @param {import('./kilnboard.js').KilnBoard} [o.board]  one board, on /dev/kiln
- * @param {{ board: import('./kilnboard.js').KilnBoard, path: string }[]} [o.boards]  several, each
+ * @param {import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard} [o.board]  one board, on /dev/kiln
+ * @param {{ board: import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard, path: string }[]} [o.boards]  several, each
  *   on its device (the printer's MCUs); they run in lockstep together, a quantum at a time
  * @param {Record<string, Uint8Array>} o.files  path -> contents: the klippy tree under /klippy,
  *   /klippy/chelper/c_helper.so, /home/pyodide/greenlet.py, /home/pyodide/kiln_lockstep.py, the config

@@ -1,5 +1,6 @@
-// The emulated printer for the page: the board (QEMU, the real firmware)
-// with klippy in lockstep. EmulatedPrinter is what the 3D view reads: the
+// The emulated printer for the page: the boards (QEMU and the real
+// firmware, or Klipper's own MCU code in WebAssembly) with klippy in
+// lockstep. EmulatedPrinter is what the 3D view reads: the
 // toolhead where the emulated motors put it. KlippyTransport is what the
 // touchscreen talks to: klippy's G-code terminal and its objects' status,
 // behind the same Moonraker-shaped interface as the simulated printer.
@@ -10,22 +11,32 @@
 import type { ConsoleLine } from '../sim/printer';
 import type { FileInfo, Status, Transport } from '../sim/moonraker';
 import type { PrinterProfile } from '../sim/profiles';
+import { E_MM_PER_STEP } from './world.js';
 
 type Vec4 = [number, number, number, number];
 type Vec3 = [number, number, number];
 const TAU = Math.PI * 2;
 const EV_GPIO_LEVEL = 1;
 const EV_ANGLE = 5;
-// The extruder (on the toolhead board, Kiln OS creator5.cfg): step PB14,
-// dir PB15; 200 full steps x 16 microsteps x 6.5:1 gearing per 19.15 mm
-// of filament. The sim's config has no tmc2209 section for it, so klippy
-// steps it with whole pulses: a step is a rising edge
+// The extruder (on the toolhead board): step PB14, dir PB15, as the world
+// has it (world.js: Kiln OS's creator5.cfg). Klippy steps it with whole
+// pulses (no step_both_edge): a step is a rising edge
 const E_STEP = { port: 1, pin: 14 }, E_DIR = { port: 1, pin: 15 };
-const E_STEPS_PER_MM = (200 * 16 * 6.5) / 19.15;
+const E_STEPS_PER_MM = 1 / E_MM_PER_STEP;
 // a line is laid when the filament has advanced and the head moved this far
 const LAY_MIN_E_MM = 0.002, LAY_MIN_XY_MM = 0.25;
 // what the 3D view reads of a deposit: when it ends, where it goes
 type EmuDeposit = { from: Vec3; to: Vec3; move: { printTime: number; endTime: number; positionAt: () => { pos: Vec4 } } };
+
+/**
+ * The status with `extruder` as the tool on the carriage's (the toolhead's
+ * active extruder: extruder1 for T1...), as the printer's screen shows
+ * the nozzle; the others stay under their own names
+ */
+export function withActiveExtruder(st: Status): Status {
+  const name = String(st.toolhead?.extruder ?? 'extruder');
+  return name !== 'extruder' && st[name] ? { ...st, extruder: st[name] } : st;
+}
 
 export class EmulatedPrinter {
   profile: PrinterProfile;
@@ -44,6 +55,9 @@ export class EmulatedPrinter {
   // motor angles (rad), as the emulated motors report them
   angles = [0, 0, 0];
   private origin: Vec4;
+  // where the world puts the head (setWorld), for boards that report no
+  // motor angles of their own
+  private worldPos: Vec4 | null = null;
   private prev = { t: 0, pos: [0, 0, 0, 0] as Vec4 };
   private vel = { v: 0, dir: [1, 0, 0, 0] as Vec4 };
 
@@ -66,6 +80,11 @@ export class EmulatedPrinter {
         if (t > this.time) this.time = Math.max(t, 1e-6);
       }
     }
+    this.track();
+  }
+
+  // the velocity, from the position over at least 20 ms
+  private track(): void {
     this.lay();
     const pos = this.livePosition();
     const dt = this.time - this.prev.t;
@@ -75,6 +94,13 @@ export class EmulatedPrinter {
       this.vel = { v: len / dt, dir: len > 1e-9 ? (d.map((v) => v / len) as Vec4) : [1, 0, 0, 0] };
       this.prev = { t: this.time, pos };
     }
+  }
+
+  /** The printer at `time` (s), its head where the world has it (X, Y, Z) */
+  setWorld(time: number, position: number[]): void {
+    this.worldPos = [position[0], position[1], position[2], 0];
+    if (time > this.time) this.time = time;
+    this.track();
   }
 
   /** The toolhead board's event records: the extruder's steps */
@@ -125,6 +151,7 @@ export class EmulatedPrinter {
   // positive a; B negative for a positive b (stepper_y's dir_pin is
   // inverted in the config, !motor1_dir); Z positive for up
   livePosition(): Vec4 {
+    if (this.worldPos) return [...this.worldPos];
     const rd = this.profile.rotationDistance;
     const a = (this.angles[0] / TAU) * rd.ab;
     const b = (-this.angles[1] / TAU) * rd.ab;
