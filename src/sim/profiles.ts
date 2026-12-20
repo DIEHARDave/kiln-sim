@@ -18,6 +18,9 @@ export interface PrinterProfile {
   homingSpeed: [number, number, number];
   // where each axis homes to (its endstop's position)
   endstop: [number, number, number];
+  // The held tool's G-code offset (Klipper's homing_origin, as Kiln sets it
+  // with SET_GCODE_OFFSET when a tool is picked up): G-code Z = machine Z - z
+  toolOffset?: [number, number, number];
   // Klipper's [safe_z_home]: Z homes with the nozzle at xy (mm/s speeds)
   safeZHome?: { xy: [number, number]; speed: number; zHop: number; zHopSpeed: number };
   // Z moves the bed (both printers: the bed drops as the print grows)
@@ -60,6 +63,10 @@ export const PROFILES: PrinterProfile[] = [
     endstop: [0, 0, 0],
     // klipper/creator5/probe-common.cfg: Z homes on the toolhead's probe pin
     safeZHome: { xy: [130, 130], speed: 100, zHop: 10, zHopSpeed: 3 },
+    // Z 0 is the probe pin; a tool's nozzle hangs its drop below it (DIM.drop
+    // in src/emu/c5docks.js, the view's number), so Kiln's tool offset puts
+    // G-code Z 0 at the nozzle: the simulation holds T0 throughout
+    toolOffset: [0, 0, 3],
     extruder: nozzle(310, { kp: 24.142, ki: 4.299, kd: 33.895 }),
     bed: {
       name: 'heater_bed',

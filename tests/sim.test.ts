@@ -106,7 +106,8 @@ describe('printer', () => {
     const pos = p.livePosition();
     expect(pos[0]).toBeCloseTo(100, 6);
     expect(pos[1]).toBeCloseTo(80, 6);
-    expect(pos[2]).toBeCloseTo(10, 6);
+    // the machine Z: the G-code's plus the held tool's offset (Creator 5)
+    expect(pos[2]).toBeCloseTo(10 + (PROFILES[0].toolOffset?.[2] ?? 0), 6);
   });
 
   it('homes Z in the middle of the bed on the Creator 5, as its safe_z_home', () => {
@@ -126,6 +127,23 @@ describe('printer', () => {
     // and the bed is down z_hop after
     const end = p.livePosition();
     expect([end[0], end[1], end[2]].map((v) => +v.toFixed(6))).toEqual([130, 130, 10]);
+  });
+
+  it('prints at the nozzle on the Creator 5: the tool offset puts G-code Z 0 at its drop', () => {
+    const prof = PROFILES.find((q) => q.id === 'creator5pro')!;
+    const p = new SimPrinter(prof);
+    p.runScript('G28\nG1 X100 Y80 Z0.2 F6000\nG1 X120 E1 F1200\nGET_POSITION');
+    run(p, 120);
+    // the machine (the pin) is the drop higher than the G-code Z
+    expect(p.livePosition()[2]).toBeCloseTo(0.2 + prof.toolOffset![2], 6);
+    expect(p.console.some((l) => /gcode: X:120\.000000 Y:80\.000000 Z:0\.200000/.test(l.message))).toBe(true);
+    // the line is laid there (the view draws it the drop lower: at the nozzle)
+    expect(p.deposits.at(-1)!.from[2]).toBeCloseTo(3.2, 6);
+    // SET_GCODE_OFFSET Z_ADJUST moves the nozzle with MOVE=1, keeping the G-code Z
+    p.runScript('SET_GCODE_OFFSET Z_ADJUST=-0.1 MOVE=1\nGET_POSITION');
+    run(p, 5);
+    expect(p.livePosition()[2]).toBeCloseTo(3.1, 6);
+    expect(p.console.at(-1)!.message).toMatch(/Z:0\.200000/);
   });
 
   it('refuses G28 Z with X and Y unhomed when safe_z_home is on', () => {

@@ -77,6 +77,8 @@ export class SimMoonraker implements Transport {
         absolute_coordinates: p.absolute,
         absolute_extrude: p.absoluteE,
         speed: round(p.speed * 60, 0),
+        homing_origin: [...p.homingOrigin, 0].map((v) => round(v)),
+        gcode_position: p.gcodePosition().map((v) => round(v)),
       },
       extruder: {
         temperature: round(p.extruder.temperature, 1),

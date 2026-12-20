@@ -500,8 +500,9 @@ export class Panel {
             ? 'Cancelled'
             : 'Pick a file to start';
     this.renderJobActions(st);
-    // position
-    const pos = (s.motion_report?.live_position as number[]) || [0, 0, 0];
+    // position: the G-code position, the tool offset applied (HelixScreen
+    // and Mainsail show gcode_move.gcode_position)
+    const pos = (s.gcode_move?.gcode_position as number[]) || (s.motion_report?.live_position as number[]) || [0, 0, 0];
     this.refs.pos.querySelectorAll('b[data-a]').forEach((b) => {
       const i = Number((b as HTMLElement).dataset.a);
       b.textContent = pos[i].toFixed(2);

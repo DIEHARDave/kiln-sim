@@ -59,6 +59,8 @@ export class SimPrinter {
   extrudeFactor = 1;
   private commanded: Vec4; // toolhead position in printer coordinates
   private offset: Vec4 = [0, 0, 0, 0]; // G92 offsets (gcode = printer + offset... see gcodePosition)
+  // Klipper's gcode_move homing_origin (SET_GCODE_OFFSET): machine = gcode + origin
+  homingOrigin: [number, number, number];
   // input
   private scriptQueue: string[] = [];
   private job: FileJob | null = null;
@@ -86,6 +88,7 @@ export class SimPrinter {
     const mx = (profile.min[0] + profile.max[0]) / 2;
     const my = (profile.min[1] + profile.max[1]) / 2;
     this.commanded = [mx, my, profile.max[2] * 0.5, 0];
+    this.homingOrigin = [...(profile.toolOffset ?? [0, 0, 0])];
   }
 
   /****************************************************************
@@ -166,6 +169,7 @@ export class SimPrinter {
     this.speed = 25;
     this.speedFactor = this.extrudeFactor = 1;
     this.offset = [0, 0, 0, 0];
+    this.homingOrigin = [...(this.profile.toolOffset ?? [0, 0, 0])];
     this.scriptQueue = [];
     this.wait = null;
     this.job = null;
@@ -348,7 +352,23 @@ export class SimPrinter {
           }
         }
         if (!any) g[0] = g[1] = g[2] = g[3] = 0;
-        for (let i = 0; i < 4; i++) this.offset[i] = g[i] - this.commanded[i];
+        for (let i = 0; i < 4; i++) this.offset[i] = g[i] - this.commanded[i] + (this.homingOrigin[i] ?? 0);
+        return;
+      }
+      case 'SET_GCODE_OFFSET': {
+        // Klipper's: X/Y/Z set, X_ADJUST/Y_ADJUST/Z_ADJUST add; MOVE=1 moves
+        // the toolhead by the change so the G-code position stays
+        const before = [...this.homingOrigin];
+        ['X', 'Y', 'Z'].forEach((k, i) => {
+          if (p[k] !== undefined) this.homingOrigin[i] = num(p, k);
+          if (p[`${k}_ADJUST`] !== undefined) this.homingOrigin[i] += num(p, `${k}_ADJUST`);
+        });
+        if (num(p, 'MOVE', 0)) {
+          const target = [...this.commanded] as Vec4;
+          for (let i = 0; i < 3; i++) target[i] += this.homingOrigin[i] - before[i];
+          const f = p.MOVE_SPEED !== undefined ? num(p, 'MOVE_SPEED') : this.speed;
+          this.moveTo(target, f);
+        }
         return;
       }
       case 'M104':
@@ -494,7 +514,7 @@ export class SimPrinter {
         return;
       }
       case 'HELP':
-        this.log('response', 'Simulated: G0 G1 G2 G3 G4 G17 G21 G28 G90 G91 G92 M82 M83 M84 M104 M106 M107 M109 M112 M117 M140 M190 M204 M220 M221 M400 SET_HEATER_TEMPERATURE SET_FAN_SPEED SET_VELOCITY_LIMIT TURN_OFF_HEATERS SET_PRESSURE_ADVANCE PRINT_START PRINT_END PAUSE RESUME CANCEL_PRINT FIRMWARE_RESTART GET_POSITION STATUS');
+        this.log('response', 'Simulated: G0 G1 G2 G3 G4 G17 G21 G28 G90 G91 G92 M82 M83 M84 M104 M106 M107 M109 M112 M117 M140 M190 M204 M220 M221 M400 SET_GCODE_OFFSET SET_HEATER_TEMPERATURE SET_FAN_SPEED SET_VELOCITY_LIMIT TURN_OFF_HEATERS SET_PRESSURE_ADVANCE PRINT_START PRINT_END PAUSE RESUME CANCEL_PRINT FIRMWARE_RESTART GET_POSITION STATUS');
         return;
       default:
         if (/^T\d+$/.test(c.cmd)) return; // tool change: one tool in the simulation
@@ -530,10 +550,11 @@ export class SimPrinter {
     return this.wait ? this.wait.label : null;
   }
 
-  private gcodePosition(): Vec4 {
+  gcodePosition(): Vec4 {
     const c = this.commanded;
     const o = this.offset;
-    return [c[0] + o[0], c[1] + o[1], c[2] + o[2], c[3] + o[3]];
+    const h = this.homingOrigin;
+    return [c[0] + o[0] - h[0], c[1] + o[1] - h[1], c[2] + o[2] - h[2], c[3] + o[3]];
   }
 
   // G2 (clockwise) / G3: an arc in the XY plane around the start + (I, J),
@@ -593,7 +614,8 @@ export class SimPrinter {
       if (f <= 0) throw new Error(`Invalid speed in '${p.F}'`);
       this.speed = f / 60;
     }
-    const target: Vec4 = [g[0] - this.offset[0], g[1] - this.offset[1], g[2] - this.offset[2], g[3] - this.offset[3]];
+    const h = this.homingOrigin;
+    const target: Vec4 = [g[0] - this.offset[0] + h[0], g[1] - this.offset[1] + h[1], g[2] - this.offset[2] + h[2], g[3] - this.offset[3]];
     const start = this.commanded;
     const moved = [0, 1, 2].filter((i) => Math.abs(target[i] - start[i]) > 1e-9);
     if (moved.length) {
