@@ -47,6 +47,26 @@ let emuStage = '';
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const scene = new PrinterScene(canvas);
+if (params.has('debug')) (window as unknown as { kilnScene: PrinterScene }).kilnScene = scene; // ?debug: the 3D scene from the console
+// ?debug: the printer's 3D model as binary glTF (base64), for a static viewer
+if (params.has('debug'))
+  (window as unknown as { kilnExportGLB: () => Promise<string> }).kilnExportGLB = async () => {
+    const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
+    const model = (scene as unknown as { model: { root: import('three').Object3D } | null }).model;
+    const root = model ? model.root : scene.scene;
+    // an InstancedMesh with no instances exports null accessors: leave it out
+    const hidden: import('three').Object3D[] = [];
+    root.traverse((o) => {
+      const im = o as import('three').InstancedMesh;
+      if (im.isInstancedMesh && im.count === 0 && o.visible) { o.visible = false; hidden.push(o); }
+    });
+    const buf = (await new GLTFExporter().parseAsync(root, { binary: true })) as ArrayBuffer;
+    for (const o of hidden) o.visible = true;
+    let s = '';
+    const u = new Uint8Array(buf);
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
 scene.setPrinter(emu ? (emu as unknown as SimPrinter) : printer);
 printer.onReset = () => scene.resetPart();
 
