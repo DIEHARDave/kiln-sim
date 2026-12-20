@@ -32,6 +32,11 @@ KILN, OUT = sys.argv[1], sys.argv[2]
 SRC = os.path.join(KILN, 'klipper', 'creator5')
 FILES = ('creator5.cfg', 'creator5-pro.cfg', 'toolchanger.cfg', 'unit.cfg',
          'z-no-probe.cfg', 'probe-stock.cfg')
+# What creator5.cfg includes when the tree has them (print start and end,
+# the setup wizard), and the shared configs print.cfg includes from where
+# the image installs them (/usr/share/ad5x/config/): next to them here
+OPTIONAL = ('print.cfg', 'setup.cfg', 'probe-common.cfg')
+COMMON = ('kiln-tools.cfg', 'kiln-print.cfg', 'kiln-macros.cfg')
 
 
 def mclib_to_motor(text):
@@ -83,6 +88,17 @@ for f in FILES:
     text = open(os.path.join(SRC, f)).read()
     if f == 'creator5.cfg':
         text = stock_pins_to_kiln(mclib_to_motor(text))
+        # the page boots the main board's stage B image (open loop): a
+        # [creator5_motor] in hybrid mode (stage C) runs open loop here
+        text = re.sub(r'^mode:\s*hybrid\s*$',
+                      '# simulator: hybrid needs stage C; the emulated board'
+                      ' runs stage B\nmode: open_loop', text, flags=re.M)
+        # ... and its hybrid-only options go with it (creator5_motor reads
+        # them only in hybrid mode; Klipper refuses an unread option)
+        text = re.sub(r'^((?:crossover_speed|crossover_down|stall_angle|'
+                      r'stall_time|stall_min_speed|stall_shutdown|'
+                      r'primed_time|dead_time_loss):.*)$',
+                      r'# simulator, hybrid only: \1', text, flags=re.M)
         text = drop_sections(text, ('output_pin step_inhibit_1',
                                     'output_pin step_inhibit_2'))
         assert 'PH2' not in re.sub(r'#.*', '', text), 'step inhibit left'
@@ -91,6 +107,22 @@ for f in FILES:
         assert not re.search(r'^\[creator5_mclib', text, re.M), \
             'a creator5_mclib section left'
     open(os.path.join(OUT, 'kiln', f), 'w').write(text)
+
+def local_includes(text):
+    return text.replace('[include /usr/share/ad5x/config/', '[include ')
+
+
+for f in OPTIONAL:
+    if os.path.exists(os.path.join(SRC, f)):
+        text = local_includes(open(os.path.join(SRC, f)).read())
+        open(os.path.join(OUT, 'kiln', f), 'w').write(text)
+macros = False
+for f in COMMON:
+    src = os.path.join(KILN, 'klipper', 'common', f)
+    if os.path.exists(src):
+        text = local_includes(open(src).read())
+        open(os.path.join(OUT, 'kiln', f), 'w').write(text)
+        macros = macros or f == 'kiln-macros.cfg'
 
 open(os.path.join(OUT, 'c5-kiln.cfg'), 'w').write('''\
 # The Creator 5 Pro on Kiln OS's printer config (py/kiln_c5_config.py
@@ -101,6 +133,11 @@ open(os.path.join(OUT, 'c5-kiln.cfg'), 'w').write('''\
 [include kiln/z-no-probe.cfg]
 [include kiln/toolchanger.cfg]
 [include kiln/unit.cfg]
+''' + ('''
+# Kiln's core macros (printer.cfg has them through kiln.cfg): _KILN_DOOR
+# for the Pro's door switches, the pause-at-layer helper
+[include kiln/kiln-macros.cfg]
+''' if macros else '') + '''
 
 # Kiln's creator5.cfg sets max_velocity 230 for the cap at 1.8 A on a 24 V
 # bus (238.9 mm/s); creator5_motor computes it on the board's 22.08 V:

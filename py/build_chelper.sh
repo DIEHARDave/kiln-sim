@@ -12,11 +12,10 @@ SIM=$(cd "$HERE/.." && pwd)
 KLIPPY=$(cd "${1:-$SIM/build/klippy/klippy}" && pwd)
 OUT=$SIM/public/klippy
 mkdir -p "$OUT"
-SRC="pyhelper.c stepcompress.c steppersync.c itersolve.c trapq.c msgblock.c
- trdispatch.c kin_cartesian.c kin_corexy.c kin_corexz.c kin_delta.c
- kin_deltesian.c kin_polar.c kin_rotary_delta.c kin_winch.c kin_extruder.c
- kin_shaper.c kin_idex.c kin_generic.c"
-SRC=$(echo $SRC)
+# Every C file of this klippy's chelper but the serial queue and the poll
+# reactor (lockstep replaces both): the list changes with Klipper's
+# version (v0.14 dropped kin_corexy.c and others)
+SRC=$(cd "$KLIPPY/chelper" && ls *.c | grep -v -x -e serialqueue.c -e pollreactor.c | tr '\n' ' ')
 docker run --rm -u "$(id -u):$(id -g)" -v "$KLIPPY/chelper:/src:ro" \
     -v "$HERE:/py:ro" -v "$OUT:/out" -w /tmp emscripten/emsdk:5.0.3 bash -c "
     set -e

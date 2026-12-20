@@ -18,6 +18,10 @@ cp "$SIM"/node_modules/pyodide/{pyodide.mjs,pyodide.asm.mjs,pyodide.asm.wasm,pyt
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/klippy" "$T/home/pyodide" "$T/config"
+# the printer's data folders Kiln's config names ([virtual_sdcard],
+# [save_variables]); the zip keeps a folder only with a file in it
+mkdir -p "$T/home/klipper/printer_data/config" "$T/home/klipper/printer_data/gcodes"
+touch "$T/home/klipper/printer_data/gcodes/.keep" "$T/home/klipper/printer_data/config/.keep"
 (cd "$KLIPPY" && find . -name __pycache__ -prune -o \( -name '*.py' -o -name '*.cfg' \) -print | cpio -pdm --quiet "$T/klippy")
 cp "$SIM/public/klippy/c_helper.so" "$T/klippy/chelper/"
 cp "$HERE/greenlet.py" "$HERE/kiln_lockstep.py" "$T/home/pyodide/"
