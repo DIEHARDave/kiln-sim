@@ -69,6 +69,8 @@ export class SimPrinter {
   printDuration = 0;
   totalDuration = 0;
   filamentUsed = 0;
+  /** print_stats.info: SET_PRINT_STATS_INFO's layer counts (null: not given) */
+  printInfo: { total_layer: number | null; current_layer: number | null } = { total_layer: null, current_layer: null };
   private pauseRequested = false;
   private wait: { until: () => boolean; label: string } | null = null;
   files = new Map<string, string>();
@@ -119,6 +121,7 @@ export class SimPrinter {
     this.printDuration = 0;
     this.totalDuration = 0;
     this.filamentUsed = 0;
+    this.printInfo = { total_layer: null, current_layer: null };
     this.pauseRequested = false;
     this.deposits = [];
     this.lastFilename = name;
@@ -460,6 +463,14 @@ export class SimPrinter {
       case 'M118':
         this.printMessage = c.raw.replace(/^\s*M11[78]\s*/i, '');
         return;
+      case 'SET_PRINT_STATS_INFO': {
+        // Klipper's print_stats: the slicer's layer counts
+        const total = p.TOTAL_LAYER === undefined ? undefined : Number(p.TOTAL_LAYER);
+        const current = p.CURRENT_LAYER === undefined ? undefined : Number(p.CURRENT_LAYER);
+        if (total !== undefined) this.printInfo = { total_layer: total, current_layer: 0 };
+        if (current !== undefined) this.printInfo.current_layer = current;
+        return;
+      }
       case 'M73':
       case 'M105':
       case 'M115':

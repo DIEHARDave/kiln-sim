@@ -99,6 +99,7 @@ export class SimMoonraker implements Transport {
         filament_used: round(p.filamentUsed, 1),
         message: p.printMessage,
         waiting_for: p.waiting,
+        info: { ...p.printInfo },
       },
       virtual_sdcard: {
         progress: round(p.progress, 4),
