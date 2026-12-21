@@ -145,6 +145,9 @@ const rate = (() => {
     reset() { samples = []; },
     sample(wall: number, t: number): number | null {
       if (samples.length && t < samples[samples.length - 1].t) samples = []; // a restart
+      // a gap (the tab hidden: no frames, the default printer's clock
+      // stood still) starts over
+      if (samples.length && wall - samples[samples.length - 1].wall > 1000) samples = [];
       samples.push({ wall, t });
       while (samples.length > 2 && wall - samples[0].wall > 3000) samples.shift();
       const a = samples[0], b = samples[samples.length - 1];
@@ -282,7 +285,9 @@ if (klipperEngine && emu && klippy) {
     speed,
     motors: motorsMode,
     plantModel: params.get('plant') === 'model',
-    onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
+    // (the stage stays up until klippy's first status: its start-up, the
+    // boards parked meanwhile, isn't the printer's speed)
+    onStage: (s) => { if (s) { emuStage = s; klippy.console(s, 'response'); } },
     onLog: log,
     onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),
     onStatus: (st) => { emuStage = ''; const s = withActiveExtruder(st); klippy.push(s); emu.applyStatus(s); },
@@ -333,6 +338,7 @@ if (emulated && !klipperEngine && emu && klippy) {
     },
   }).then((s) => {
     session = s;
+    s.setSpeed(speed); // a speed picked while the boards booted
     klippy.time = s.time;
     klippy.connect(s.gcode, s.addFile);
   }, (e) => { emuStage = `could not start: ${e}`; });

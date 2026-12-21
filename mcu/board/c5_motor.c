@@ -108,7 +108,9 @@ control_event(struct timer *t)
     if (probe.state == PROBE_RUN) {
         probe.count += BOARD_PER_CONTROL;
         if (probe.count > probe.settle) {
-            probe.used += BOARD_PER_CONTROL;
+            // the board's periods past the settle time, as the board counts
+            uint32_t used = probe.count - probe.settle;
+            probe.used = used < probe.periods ? used : probe.periods;
             if (probe.count >= (uint32_t)probe.settle + probe.periods)
                 probe_finish(PROBE_OK);
         }
