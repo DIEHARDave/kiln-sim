@@ -11,7 +11,9 @@ import type { Limits } from './planner';
 export interface PrinterProfile {
   id: string;
   name: string;
-  kinematics: 'corexy';
+  kinematics: 'corexy' | 'delta';
+  // a delta's geometry (Klipper's [printer] and [stepper_*] values)
+  delta?: DeltaGeometry;
   min: [number, number, number];
   max: [number, number, number];
   limits: Limits;
@@ -33,6 +35,14 @@ export interface PrinterProfile {
   // Open-loop speed cap of Kiln's motor control (docs/creator5/klipper.md); 0 = none
   speedCap: number;
   screen: { w: number; h: number };
+}
+
+export interface DeltaGeometry {
+  radius: number;        // delta_radius
+  arm: number;           // arm_length
+  angles: [number, number, number]; // the towers' angles (deg), A B C
+  endstopZ: number;      // position_endstop: the nozzle's Z with the carriages at the top
+  printRadius: number;
 }
 
 const nozzle = (maxTemp: number, pid: HeaterModel['pid']): HeaterModel => ({
@@ -114,3 +124,45 @@ export const PROFILES: PrinterProfile[] = [
     screen: { w: 800, h: 480 },
   },
 ];
+
+// The FLSun T1 (a delta), for the emulated firmware only (the simulated
+// printer moves a CoreXY with a bed in Z): FLSun's stock printer.cfg and
+// factory calibration, as the kiln-flsun-t1 machine builds it
+export const FLSUN_T1: PrinterProfile = {
+  id: 'flsunt1',
+  name: 'FLSun T1',
+  kinematics: 'delta',
+  delta: {
+    radius: 171.220345,
+    arm: 335,
+    angles: [210.820379, 329.328325, 90],
+    endstopZ: 332,
+    printRadius: 133,
+  },
+  min: [-133, -133, -5],
+  max: [133, 133, 332],
+  limits: {
+    maxVelocity: 1000,
+    maxAccel: 30000,
+    squareCornerVelocity: 5,
+    maxZVelocity: 1000,
+    maxZAccel: 30000,
+  },
+  homingSpeed: [40, 40, 40],
+  endstop: [0, 0, 332],
+  extruder: nozzle(320, { kp: 20, ki: 2, kd: 80 }),
+  bed: {
+    name: 'heater_bed',
+    ambient: 25,
+    heatRate: 0.9,
+    lossRate: 0.006,
+    maxTemp: 130,
+    pid: { kp: 60, ki: 1, kd: 700 },
+  },
+  // the towers (the "ab" the CoreXY readout uses is unused on a delta)
+  rotationDistance: { ab: 60, z: 60 },
+  fullSteps: 200,
+  microsteps: 32,
+  speedCap: 0,
+  screen: { w: 800, h: 480 },
+};
