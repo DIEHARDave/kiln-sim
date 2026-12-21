@@ -44,7 +44,7 @@ export type FromKlipper =
   // the printer, every 50 ms of wall time: the head (world X, Y, Z), the
   // main board's motor angles (rad), the printer's time, the toolhead
   // board's events, the tool held, its log
-  | { kind: 'world'; time: number; position: number[]; angles: number[]; events: number[][]; tool: number; log: string[] }
+  | { kind: 'world'; time: number; position: number[]; angles: number[]; events: number[][]; path: number[][]; tool: number; log: string[] }
   // Moonraker's side of a HelixScreen client: 'o' open, 'm' a frame, 'c' closed
   | { kind: 'moon'; client: number; ev: 'o' | 'm' | 'c'; text?: string }
   // its answer
@@ -201,13 +201,13 @@ async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
   for (const f of pendingFiles.splice(0)) writeFile(f.name, f.text);
 
   const thermal = new C5Thermal({ heater, main: mb });
-  const world = new C5World({ main: mb, eboard, heater, thermal, probe: true, forward: true });
+  const world = new C5World({ main: mb, eboard, heater, thermal, probe: true, forward: true, path: true });
   let posted = 0;
   const postWorld = () => {
     posted = performance.now();
     post({
       kind: 'world', time: mb.parkTime() / 1e9, position: world.position(), angles: mb.motorAngles(),
-      events: world.takeEboardEvents(), tool: world.heldTool(), log: world.log.splice(0),
+      events: world.takeEboardEvents(), path: world.takePath(), tool: world.heldTool(), log: world.log.splice(0),
     });
   };
   setInterval(() => { if (performance.now() - posted >= 40) postWorld(); }, 50);

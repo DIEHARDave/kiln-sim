@@ -328,6 +328,7 @@ if (klipperEngine && emu && klippy && !reloading) {
     onExit: (r) => { emuStage = `klippy exited (${String(r)})`; },
     onWorld: (w) => {
       emu.angles = w.angles;
+      emu.ingestPath(w.path);
       emu.setWorld(w.time, w.position);
       emu.ingestEboard(w.events);
       emu.activeTool = w.tool;

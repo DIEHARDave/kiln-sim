@@ -8,6 +8,7 @@
 // Copyright (C) 2026  Hunter Laux
 
 import { AT_DOCK_MM, DOCKS, SWEEP_MM, collision } from './c5docks.js';
+import { HeadPath } from './headpath.js';
 
 const TAU = Math.PI * 2;
 
@@ -78,13 +79,16 @@ export class C5World {
    * @param {boolean} [o.forward]  keep the toolhead board's events for takeEboardEvents()
    * @param {{ update(): void }} [o.thermal]  the heaters, for boards that don't model them (thermal.js)
    * @param {boolean} [o.probe]  drive the toolhead's probe frequency (boards with Kiln's frequency counter)
+   * @param {boolean} [o.path]  keep the head's path and filament for takePath() (needs the heater board:
+   *   the extruder's steps are counted with the tool changer's)
    */
   constructor({ main, eboard, heater, origin = [155, 130, 10], rd = { a: 40.318, b: 40.484, z: 8 / 2.4 },
-                docks = DOCKS.map((d) => [...d]), faults = {}, forward = false, thermal, probe = false }) {
+                docks = DOCKS.map((d) => [...d]), faults = {}, forward = false, thermal, probe = false, path = false }) {
     this.thermal = thermal;
     this.probe = probe;
     this.forward = forward;
     this.forwarded = [];
+    this.path = path ? new HeadPath() : null;
     this.main = main;
     this.eboard = eboard;
     this.heater = heater;
@@ -254,5 +258,14 @@ export class C5World {
     this.thermal?.update();
     this._toolChanger(x, y);
     if (this.heater) this._checkCollisions(x, y);
+    if (this.path) {
+      const [, , z] = this.position();
+      this.path.add(this.main.parkTime() / 1e9, x, y, z, this.extruder.mm);
+    }
+  }
+
+  /** The head's path since the last call (path: true): [t s, x, y, z, filament mm] corners */
+  takePath() {
+    return this.path ? this.path.take() : [];
   }
 }

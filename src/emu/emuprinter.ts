@@ -47,6 +47,9 @@ export class EmulatedPrinter {
   private eDir = 1;
   private layFrom: Vec4 | null = null;
   private layE = 0;
+  // the world sends the head's path (ingestPath): lines are laid from it,
+  // not from the head's position when a message comes
+  private fromPath = false;
   fanSpeed = 0;
   /**
    * The chamber light, 0..1 (Kiln's [led chamber_led]: its white channel,
@@ -90,7 +93,7 @@ export class EmulatedPrinter {
 
   // the velocity, from the position over at least 20 ms
   private track(): void {
-    this.lay();
+    if (!this.fromPath) this.lay();
     const pos = this.livePosition();
     const dt = this.time - this.prev.t;
     if (dt >= 0.02) {
@@ -115,18 +118,34 @@ export class EmulatedPrinter {
       if (index === E_DIR.pin) this.eDir = value ? 1 : -1;
       else if (index === E_STEP.pin && value) this.filament += this.eDir / E_STEPS_PER_MM;
     }
-    this.lay();
+    if (!this.fromPath) this.lay();
+  }
+
+  /**
+   * The head's path from the world: its corners, [t s, x, y, z, filament
+   * mm] (world.js takePath). Lines are laid along it, the filament as the
+   * world counted it at each corner
+   */
+  ingestPath(points: number[][]): void {
+    if (!points.length) return;
+    if (!this.fromPath) {
+      this.fromPath = true;
+      this.layFrom = null;
+    }
+    for (const [t, x, y, z, e] of points) {
+      if (t > this.time) this.time = t;
+      this.lay([x, y, z, 0], e);
+    }
   }
 
   // Lines where filament went in while the head moved
-  private lay(): void {
-    const pos = this.livePosition();
+  private lay(pos: Vec4 = this.livePosition(), filament = this.filament): void {
     if (!this.layFrom) {
       this.layFrom = pos;
-      this.layE = this.filament;
+      this.layE = filament;
       return;
     }
-    const de = this.filament - this.layE;
+    const de = filament - this.layE;
     const dxy = Math.hypot(pos[0] - this.layFrom[0], pos[1] - this.layFrom[1]);
     if (dxy < LAY_MIN_XY_MM && Math.abs(pos[2] - this.layFrom[2]) < 0.05) return;
     if (de > LAY_MIN_E_MM) {
@@ -139,7 +158,7 @@ export class EmulatedPrinter {
       });
     }
     this.layFrom = pos;
-    this.layE = this.filament;
+    this.layE = filament;
   }
 
   /** Klippy's objects (temperatures for the view) */
