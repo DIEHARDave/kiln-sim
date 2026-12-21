@@ -296,6 +296,11 @@ export class Creator5Model {
   private docked: THREE.Group[] = [];
   private dockTubes: THREE.Mesh[] = [];
   private chamberFans: THREE.Group[] = [];
+  // the chamber light (Kiln's [led chamber_led]): its bar's glow and the
+  // light it throws, as bright as klippy has the LED
+  private lightBar!: THREE.MeshStandardMaterial;
+  private lamp!: THREE.PointLight;
+  private lightLevel = -1;
   private pulleys: THREE.Group[] = [];
   private belts: THREE.Mesh[] = [];
   private chain!: THREE.InstancedMesh;
@@ -681,6 +686,7 @@ export class Creator5Model {
     // the chamber light: a long LED bar along the top of the left wall,
     // front to back, the side opposite the docks (the owner, photos)
     const light = mat(0xffffff, { emissive: new THREE.Color(0xeaf2ff), emissiveIntensity: 1.2 });
+    this.lightBar = light as THREE.MeshStandardMaterial;
     // It rides above the tools, in the corner where the frame's top meets
     // the wall, its face turned 45 degrees down into the chamber (the owner);
     // between the gantry's two idlers in the left corners (Y +-22 of yl, yr)
@@ -768,6 +774,7 @@ export class Creator5Model {
     const lamp = new THREE.PointLight(0xf2f6ff, 0.55, 0, 0);
     lamp.position.set(X0 + 40, LOW - 50, -(Yf + Yb) / 2); // by the light bar
     this.root.add(lamp);
+    this.lamp = lamp;
   }
 
   private buildBed(): void {
@@ -1608,7 +1615,7 @@ export class Creator5Model {
     if (map) map.repeat.set(len / 2, 1);
   }
 
-  update(pos: ArrayLike<number>, dt: number, printer: { profile: PrinterProfile; printState?: string; activeTool?: unknown }): void {
+  update(pos: ArrayLike<number>, dt: number, printer: { profile: PrinterProfile; printState?: string; activeTool?: unknown; chamberLight?: number | null }): void {
     const x = pos[0];
     const y = pos[1];
     this.head.position.set(x, this.nozzleY, -y);
@@ -1653,5 +1660,13 @@ export class Creator5Model {
     const spin = printer.printState === 'printing' ? 1 : 0.15;
     // at most 0.35 rad a frame: faster reads as spinning backward (7 blades)
     for (const r of this.chamberFans) r.rotation.y += Math.min(dt * spin * 30, 0.35);
+    // the chamber light: lit where nothing reports it (the plain sim)
+    const level = printer.chamberLight ?? 1;
+    if (level !== this.lightLevel) {
+      this.lightLevel = level;
+      this.lightBar.emissiveIntensity = 1.2 * level;
+      this.lightBar.color.setScalar(0.55 + 0.45 * level); // off: a grey diffuser
+      this.lamp.intensity = 0.55 * level;
+    }
   }
 }

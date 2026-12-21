@@ -315,6 +315,17 @@ export class Panel {
       return b;
     };
     row.append(btn('Home all', 'G28', 'primary'), btn('Motors off', 'M84'));
+    // the chamber light (Kiln's [led chamber_led], white only): shown once
+    // klippy reports it (the plain sim has none)
+    const light = el('button', 'hx-btn hx-light', 'Light');
+    light.hidden = true;
+    light.setAttribute('aria-pressed', 'false');
+    light.addEventListener('click', () => {
+      const on = light.getAttribute('aria-pressed') !== 'true';
+      this.gcode(`SET_LED LED=chamber_led WHITE=${on ? 1 : 0} SYNC=0 TRANSMIT=1`);
+    });
+    this.refs.light = light;
+    row.append(light);
     side.appendChild(row);
     const ext = el('div', 'hx-row');
     ext.append(btn('Extrude 10', 'M83\nG1 E10 F300\nM82'), btn('Retract 10', 'M83\nG1 E-10 F1800\nM82'));
@@ -529,6 +540,13 @@ export class Panel {
     if (document.activeElement !== this.refs.fanRange) {
       (this.refs.fanRange as HTMLInputElement).value = String(Math.round(fan * 100));
       ((this.refs.fanRange.parentElement as HTMLElement).querySelector('b') as HTMLElement).textContent = `${Math.round(fan * 100)}%`;
+    }
+    const led = (s['led chamber_led'] as { color_data?: number[][] } | undefined)?.color_data?.[0];
+    if (led) {
+      const on = Number(led[3] ?? 0) > 0;
+      this.refs.light.hidden = false;
+      this.refs.light.setAttribute('aria-pressed', String(on));
+      this.refs.light.textContent = on ? 'Light on' : 'Light off';
     }
     // shutdown overlay
     const sh = this.refs.shutdown;

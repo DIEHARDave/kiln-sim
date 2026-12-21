@@ -272,7 +272,7 @@ serialhdl.SerialReader.disconnect = _disconnect
 STATUS_OBJECTS = ('webhooks', 'toolhead', 'gcode_move', 'print_stats',
                   'virtual_sdcard', 'extruder', 'heater_bed', 'fan',
                   'motion_report', 'idle_timeout', 'temperature_sensor ',
-                  'output_pin ', 'creator5_motor ')
+                  'output_pin ', 'creator5_motor ', 'led ')
 STATUS_PERIOD = 0.25
 
 def _publish_status(printer):

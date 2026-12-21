@@ -48,6 +48,11 @@ export class EmulatedPrinter {
   private layFrom: Vec4 | null = null;
   private layE = 0;
   fanSpeed = 0;
+  /**
+   * The chamber light, 0..1 (Kiln's [led chamber_led]: its white channel,
+   * the one wired to the pin), null before klippy reports it
+   */
+  chamberLight: number | null = null;
   // the tool on the carriage (0-3), -1 for none (the world's tool changer)
   activeTool = -1;
   bed = { temperature: 0, target: 0 };
@@ -144,6 +149,9 @@ export class EmulatedPrinter {
     if (bed) this.bed.temperature = temp(bed);
     if (st.extruder) this.extruder.temperature = temp(st.extruder);
     if (st.fan) this.fanSpeed = Number(st.fan.speed ?? 0);
+    const led = st['led chamber_led'] as { color_data?: number[][] } | undefined;
+    const c = led?.color_data?.[0];
+    if (c) this.chamberLight = Math.max(0, Math.min(1, Number(c[3] ?? 0)));
   }
 
   // CoreXY: stepper_x is motor A (a = x + y), stepper_y motor B

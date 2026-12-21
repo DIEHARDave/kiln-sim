@@ -187,6 +187,10 @@
   background: var(--primary);
   color: #1d2129;
 }
+.hx-btn.hx-light[aria-pressed='true'] {
+  background: #f1f4ff;
+  color: #1d2129;
+}
 .hx-btn.danger {
   background: var(--danger);
   color: #fff;
