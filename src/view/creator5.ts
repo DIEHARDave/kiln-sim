@@ -1016,14 +1016,15 @@ export class Creator5Model {
     b.box(M.wall, WALL, X1, Yf, Yb, h0, h1);
     // each end step, two pieces (photos with a ruler, 12-19): a textured
     // lower piece, the bay's face carried on up from the nozzle shelf to a
-    // seam about 58 mm over it, from the end wall to the step's rounded
+    // seam about 55 mm over it (tape on the step's tip, 12-21; 58 read
+    // from the 12-19 photos), from the end wall to the step's rounded
     // edge; on it a smooth upper block up to the top plate, only about 35 mm
     // wide beside the dock (toward the end wall the corner stays open for
     // the gantry rod's end and its pulley). Both follow the plate's outline
     // (tip rounded, fillet at the wall). The sim's collision boxes have no
     // height, so this is drawing only
     const sf = this.BASE + 2 + 300 - 3; // the nozzle shelf's underside (below)
-    const seam = sf + 3 + 58;
+    const seam = sf + 3 + 55;
     const upperW = 35;
     // the dark top plate over the wall and the steps: an L at each end of
     // the row, its corners rounded (photos of the tool change corners)
@@ -1495,7 +1496,8 @@ export class Creator5Model {
   // - the hanger: a 3 mm plate 100 mm along Y, flush with the back glass,
   //   on two hooks 58 mm apart in height, an 18 mm ledge resting on the
   //   nozzle shelf at its dock end and a 10 mm hook over the back end
-  //   step's lower piece (its top 58 mm over the shelf) at the top of a
+  //   step's lower piece (its top 55 mm over the shelf, so the hook rests
+  //   3 mm over it) at the top of a
   //   17.5 mm leg at its back end (overall sizes and hook positions only,
   //   from an owner's hanger and photo, 12-21). Flush with the glass, its
   //   ledge reaches about 10 mm into T3's ooze clip, which the owner's photo
