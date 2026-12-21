@@ -175,10 +175,14 @@ document.getElementById('clear-bed')?.addEventListener('click', () => {
 const recordedMotion: MotionSource = {
   when: 'last',
   motion: async (seconds) => {
-    if (!ksession) return 'The printer is still starting.';
-    const points = await ksession.recentMotion(seconds);
+    const points = ksession ? await ksession.recentMotion(seconds) : null;
+    if (!points) {
+      if (emuStage.startsWith('klippy exited')) return `The printer isn’t running: ${emuStage}.`;
+      return emuStage ? `The printer is still starting (${emuStage}).` : 'The printer didn’t answer.';
+    }
     if (points.length < 2 || points[points.length - 1][0] - points[0][0] < 0.2) {
-      return 'The printer hasn’t run long enough yet. Start a print or jog it, or run the test move.';
+      if (emuStage) return `The printer is still starting (${emuStage}).`;
+      return 'The printer hasn’t run long enough yet (or just restarted). Start a print or jog it, or run the test move.';
     }
     const accel = Number(klippy?.statusOf('toolhead')?.max_accel) || 10000;
     return { from: points[0][0], to: points[points.length - 1][0], xy: (t) => pointAt(points, t), accel };

@@ -79,6 +79,14 @@ async function keepConfig(FS: any, settings: string): Promise<(() => void) | nul
     FS.writeFile(`${CONFIG}/settings.json`, settings);
     FS.writeFile(mark, String(rev));
   }
+  // HelixScreen counts its starts in the config folder and clears the
+  // count when it shuts down; three in two minutes and it starts in safe
+  // mode (no plugins, the default home). A page reload never shuts it
+  // down and nothing restarts it after a crash here, so every start is a
+  // first one
+  for (const f of ['.crash_restart_count', 'safe_mode.flag']) {
+    try { FS.unlink(`${CONFIG}/${f}`); } catch { /* not there */ }
+  }
   if (!kept) return null;
   let busy = false;
   return () => {

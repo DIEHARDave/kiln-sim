@@ -51,8 +51,8 @@ export type FromKlipper =
   | { kind: 'moon'; client: number; ev: 'o' | 'm' | 'c'; text?: string }
   // its answer
   | { kind: 'http'; id: number; status: number; type: string; body: Uint8Array }
-  // the head's last seconds, every lockstep step: [t s, x, y] (none before the world runs)
-  | { kind: 'motion'; id: number; points: number[][] };
+  // the head's last seconds, every lockstep step: [t s, x, y] (null before the world runs)
+  | { kind: 'motion'; id: number; points: number[][] | null };
 
 // the config as the image has it (py/stage_kiln.sh)
 const CONFIG = '/home/klipper/printer_data/config/printer.cfg';
@@ -62,7 +62,7 @@ const GCODES = '/home/klipper/printer_data/gcodes';
 const post = (m: FromKlipper) => (self as unknown as Worker).postMessage(m);
 let host: { gcode(l: string): void; run(c: string): Promise<unknown>; api(m: unknown): void } | null = null;
 const pending: string[] = [];
-let recentMotion: (seconds: number) => number[][] = () => [];
+let recentMotion: ((seconds: number) => number[][]) | null = null;
 let speed = 1; // printer seconds per wall second, at most
 let base = { wall: 0, emu: 0 };
 let main: WasmBoard | null = null;
@@ -270,7 +270,7 @@ self.onmessage = (e: MessageEvent<ToKlipper>) => {
   } else if (m.kind === 'file') {
     writeFile(m.name, m.text);
   } else if (m.kind === 'motion') {
-    post({ kind: 'motion', id: m.id, points: recentMotion(m.seconds) });
+    post({ kind: 'motion', id: m.id, points: recentMotion ? recentMotion(m.seconds) : null });
   } else if (m.kind === 'speed') {
     speed = m.speed;
     if (main) base = { wall: performance.now(), emu: main.parkTime() / 1e9 };

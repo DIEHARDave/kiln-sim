@@ -70,6 +70,10 @@ export class HeadPath {
 // how much of the head's recent motion is kept (RecentMotion): points, a
 // lockstep step each (2 ms of printer time): 12 s
 const RECENT_POINTS = 6000;
+// a step longer than this (mm) between two points is no move: the main
+// board was reset (FIRMWARE_RESTART: its motors back at their power-on
+// angles, the head where the world starts it). What came before is dropped
+const JUMP_MM = 5;
 
 /**
  * The head's last few seconds, every lockstep step, as the world saw it
@@ -88,7 +92,11 @@ export class RecentMotion {
 
   /** The head at `t` (s): x, y (mm) */
   add(t, x, y) {
-    if (this.n && t <= this.t[(this.next + this.size - 1) % this.size]) return;
+    if (this.n) {
+      const prev = (this.next + this.size - 1) % this.size;
+      if (t <= this.t[prev]) return;
+      if (Math.hypot(x - this.x[prev], y - this.y[prev]) > JUMP_MM) this.n = 0;
+    }
     this.t[this.next] = t;
     this.x[this.next] = x;
     this.y[this.next] = y;

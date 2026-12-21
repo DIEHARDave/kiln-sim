@@ -87,6 +87,15 @@ describe('head path deposits', () => {
     expect(new RecentMotion().last(1)).toEqual([]);
   });
 
+  it('drops what came before a jump (a main board reset)', () => {
+    const r = new RecentMotion();
+    for (let i = 0; i < 100; i++) r.add(i * 0.002, 40 + i * 1.2, 200); // 600 mm/s: kept
+    expect(r.last(10).length).toBe(100);
+    r.add(0.2, 155, 130); // back where the world starts the head
+    r.add(0.202, 155, 130);
+    expect(r.last(10)).toEqual([[0.2, 155, 130], [0.202, 155, 130]]);
+  });
+
   it('puts the head between points, linearly, and holds it past the ends', () => {
     const pts = [[0, 0, 0], [1, 10, 20], [3, 10, 0]];
     expect(pointAt(pts, 0.5)).toEqual([5, 10]);

@@ -35,8 +35,11 @@ export interface KlipperSession {
   onMoon: ((e: MoonEvent) => void) | null;
   /** One of HelixScreen's HTTP requests to Moonraker */
   http(method: string, url: string, contentType: string, body: Uint8Array): Promise<{ status: number; type: string; body: Uint8Array }>;
-  /** The head's last `seconds`, every lockstep step (2 ms of printer time): [t s, x, y] */
-  recentMotion(seconds: number): Promise<number[][]>;
+  /**
+   * The head's last `seconds`, every lockstep step (2 ms of printer time):
+   * [t s, x, y]; null while the printer starts, or when it doesn't answer
+   */
+  recentMotion(seconds: number): Promise<number[][] | null>;
 }
 
 /** Can this browser run it? (klippy needs JSPI: WebAssembly.Suspending) */
@@ -50,7 +53,7 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
   let session: KlipperSession;
   const httpWaiting = new Map<number, (r: { status: number; type: string; body: Uint8Array }) => void>();
   let httpId = 1;
-  const motionWaiting = new Map<number, (points: number[][]) => void>();
+  const motionWaiting = new Map<number, (points: number[][] | null) => void>();
   let motionId = 1;
   worker.onmessage = (e: MessageEvent<FromKlipper>) => {
     const m = e.data;
@@ -81,6 +84,8 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
       const id = motionId++;
       motionWaiting.set(id, resolve);
       send({ kind: 'motion', id, seconds });
+      // a worker that never started (or is stuck) doesn't answer
+      setTimeout(() => { if (motionWaiting.delete(id)) resolve(null); }, 5000);
     }),
   };
   return session;
