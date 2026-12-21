@@ -19,9 +19,14 @@
  * The board's world: the hotend (heater PA5, Generic 3950 on PA4 with a
  * 510 Ohm pullup) and the bed (heater PA2, Generic 3950 on PA1 with
  * Klipper's default 4.7 kOhm pullup) as first-order thermal models; the
- * tower endstops (^PD4, ^PD14, ^PE10) open, the probe (!PA3) open, the
- * filament sensor (!PE7) "filament present". The temperatures go out as
- * events (type 7: unit 0 hotend, 1 bed, value centi-C).
+ * delta: the step pulses move the three carriages and the extruder, the
+ * tower endstops (^PD4, ^PD14, ^PE10) close at the top, and the probe
+ * (!PA3) closes when the effector reaches the bed (the effector from the
+ * carriages, as Klipper's delta kinematics); the filament sensor (!PE7)
+ * "filament present". The temperatures go out as events (type 7: unit 0
+ * hotend, 1 bed, value centi-C), the carriages' heights and the filament
+ * moved (mm) in the bridge's motor_angle[0-3]; the switches' changes are
+ * logged (-D) with the effector's position.
  *
  * Pins from FLSun's stock T1 printer.cfg;
  * register layouts from Klipper's lib/stm32f1. Built on the Creator 5
@@ -248,6 +253,11 @@ static int pin_level(int port, int pin)
 }
 
 static void heaters_advance(void);
+static void motion_gpio(int port, uint32_t old_odr);
+
+/* Pins whose level changes don't go out as events (the step pins: the
+ * motion's positions go to the host instead) */
+static uint32_t quiet_pins[NPORTS];
 
 static void gpio_changed(int port, uint32_t old_odr, uint32_t old_cr[2])
 {
@@ -258,7 +268,7 @@ static void gpio_changed(int port, uint32_t old_odr, uint32_t old_cr[2])
             kiln_event(EV_GPIO_MODE, port, pin, pin_mode(port, pin));
         }
         if (((old_odr ^ g->odr) >> pin) & 1 || was != pin_cfg(port, pin)) {
-            if (pin_mode(port, pin) == 1) {
+            if (pin_mode(port, pin) == 1 && !((quiet_pins[port] >> pin) & 1)) {
                 int level = (g->odr >> pin) & 1;
                 kiln_event(EV_GPIO_LEVEL, port, pin, level);
             }
@@ -308,6 +318,7 @@ static void gpio_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
     default:
         return;
     }
+    motion_gpio(port, old_odr);
     gpio_changed(port, old_odr, old_cr);
 }
 
@@ -604,20 +615,188 @@ static void thermal_report(void *opaque)
     timer_mod(thermal_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 100000000);
 }
 
-/* The switches as at rest (the host can change them: IN_GPIO_LEVEL) */
+/****************************************************************
+ * The delta: three carriages, the effector, the endstops, the probe
+ ****************************************************************/
+
+/*
+ * The printer as built: the geometry of FLSun's factory calibration
+ * (delta_radius 171.220345, arm_length 335, tower angles 210.820379,
+ * 329.328325 and 90, position_endstop 332), the towers' drives
+ * (rotation_distance 60, 32 microsteps, 200 full steps). A carriage's
+ * height is measured as Klipper's delta measures it: with all three
+ * carriages at height h, the nozzle (over the bed's center) is at
+ * h - sqrt(arm^2 - radius^2). The endstops sit at the top of the towers,
+ * where the carriages are with the nozzle at position_endstop. The bed is
+ * flat at z 0; the probe (a switch under the bed) triggers 0.18 mm into
+ * it (FLSun's z_offset -0.18).
+ */
+#define DELTA_RADIUS     171.220345
+#define DELTA_ARM        335.0
+#define DELTA_ENDSTOP_Z  332.0
+#define TOWER_MM_PER_STEP (60.0 / (200 * 32))
+#define EXTRUDER_MM_PER_STEP (4.5 / (200 * 16))
+#define PROBE_TRIGGER_Z  (-0.18)
+#define START_BELOW_TOP  50.0   /* the carriages at power on: 50 mm down */
+static const double tower_angle[3] = { 210.820379, 329.328325, 90.0 };
+
+typedef struct {
+    char name;
+    int step_port, step_pin, dir_port, dir_pin, en_port, en_pin;
+    int up_level;     /* the dir pin's level that moves it up (forward) */
+    double mm_per_step;
+    double pos;       /* carriage height, or the filament moved (mm) */
+    uint64_t steps;   /* step pulses taken (for the log) */
+} Axis;
+/* stepper_a: step PE5, dir !PD7, enable !PE1; stepper_b: PB9, !PC7, !PD3;
+ * stepper_c: PB8, !PE15, !PD13; extruder: PD15, !PB0, !PB1 (a "!" dir
+ * pin: Klipper drives it low to move forward) */
+enum { AX_A, AX_B, AX_C, AX_E, AXES };
+static Axis axes[AXES] = {
+    { 'a', 4, 5, 3, 7, 4, 1, 0, TOWER_MM_PER_STEP },
+    { 'b', 1, 9, 2, 7, 3, 3, 0, TOWER_MM_PER_STEP },
+    { 'c', 1, 8, 4, 15, 3, 13, 0, TOWER_MM_PER_STEP },
+    { 'e', 3, 15, 1, 0, 1, 1, 0, EXTRUDER_MM_PER_STEP },
+};
+/* the endstops ^PD4 ^PD14 ^PE10 (closed: high); the probe !PA3 (closed: low) */
+static const int endstop_pin[3][2] = { { 3, 4 }, { 3, 14 }, { 4, 10 } };
+#define PROBE_PORT 0
+#define PROBE_PIN  3
+static bool endstop_closed[3], probe_closed;
+static double tower_xy[3][2];
+static double endstop_height;   /* a carriage's height at its endstop */
+
+static double v3dot(const double *a, const double *b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/*
+ * The effector's position from the carriages' heights: where three spheres
+ * of the arms' length around the carriages meet, the lower point (as
+ * Klipper's mathutil.trilateration). False when the arms can't reach.
+ */
+static bool delta_effector(double out[3])
+{
+    double p[3][3];
+    for (int i = 0; i < 3; i++) {
+        p[i][0] = tower_xy[i][0];
+        p[i][1] = tower_xy[i][1];
+        p[i][2] = axes[i].pos;
+    }
+    double s21[3], s31[3], ex[3], ey[3], ez[3];
+    for (int k = 0; k < 3; k++) {
+        s21[k] = p[1][k] - p[0][k];
+        s31[k] = p[2][k] - p[0][k];
+    }
+    double d = sqrt(v3dot(s21, s21));
+    for (int k = 0; k < 3; k++) {
+        ex[k] = s21[k] / d;
+    }
+    double i = v3dot(ex, s31);
+    for (int k = 0; k < 3; k++) {
+        ey[k] = s31[k] - i * ex[k];
+    }
+    double ny = sqrt(v3dot(ey, ey));
+    for (int k = 0; k < 3; k++) {
+        ey[k] /= ny;
+    }
+    ez[0] = ex[1] * ey[2] - ex[2] * ey[1];
+    ez[1] = ex[2] * ey[0] - ex[0] * ey[2];
+    ez[2] = ex[0] * ey[1] - ex[1] * ey[0];
+    double j = v3dot(ey, s31);
+    double x = d / 2;   /* equal arms */
+    double y = (i * i + j * j) / (2 * j) - i * x / j;
+    double z2 = DELTA_ARM * DELTA_ARM - x * x - y * y;
+    if (z2 < 0) {
+        return false;
+    }
+    double z = sqrt(z2);
+    if (ez[2] > 0) {
+        z = -z;   /* the effector hangs below the carriages */
+    }
+    for (int k = 0; k < 3; k++) {
+        out[k] = p[0][k] + x * ex[k] + y * ey[k] + z * ez[k];
+    }
+    return true;
+}
+
+/* The switches on the carriages' and the effector's positions now */
+static void motion_inputs(void)
+{
+    double e[3];
+    bool reach = delta_effector(e);
+    for (int t = 0; t < 3; t++) {
+        bool closed = axes[t].pos >= endstop_height;
+        if (closed != endstop_closed[t]) {
+            endstop_closed[t] = closed;
+            qemu_log("kiln-t1: endstop %c %s at %.4f (effector %.3f %.3f %.3f)\n",
+                     axes[t].name, closed ? "closed" : "open",
+                     axes[t].pos - endstop_height, e[0], e[1], e[2]);
+        }
+        gpio_set_input(endstop_pin[t][0], endstop_pin[t][1], closed);
+    }
+    bool pclosed = reach && e[2] <= PROBE_TRIGGER_Z;
+    if (pclosed != probe_closed) {
+        probe_closed = pclosed;
+        qemu_log("kiln-t1: probe %s at effector %.4f %.4f %.4f\n",
+                 pclosed ? "closed" : "open", e[0], e[1], e[2]);
+    }
+    gpio_set_input(PROBE_PORT, PROBE_PIN, !pclosed);
+    for (int a = 0; a < AXES; a++) {
+        kiln_publish_angle(a, axes[a].pos);   /* mm, not rad, on this board */
+    }
+}
+
+/* A write changed a port's outputs: a step pin's rising edge, with its
+ * driver enabled (enable pin low), moves the axis a step */
+static void motion_gpio(int port, uint32_t old_odr)
+{
+    uint32_t rose = ~old_odr & gpio[port].odr;
+    bool moved = false;
+    if (!(rose & quiet_pins[port])) {
+        return;
+    }
+    for (int a = 0; a < AXES; a++) {
+        Axis *x = &axes[a];
+        if (x->step_port != port || !((rose >> x->step_pin) & 1)
+            || pin_mode(x->step_port, x->step_pin) != 1
+            || pin_level(x->en_port, x->en_pin)) {
+            continue;
+        }
+        int dir = pin_level(x->dir_port, x->dir_pin);
+        x->pos += dir == x->up_level ? x->mm_per_step : -x->mm_per_step;
+        x->steps++;
+        moved = true;
+    }
+    if (moved) {
+        motion_inputs();
+    }
+}
+
+static void motion_init(void)
+{
+    endstop_height = DELTA_ENDSTOP_Z
+        + sqrt(DELTA_ARM * DELTA_ARM - DELTA_RADIUS * DELTA_RADIUS);
+    for (int t = 0; t < 3; t++) {
+        double a = tower_angle[t] * M_PI / 180.0;
+        tower_xy[t][0] = cos(a) * DELTA_RADIUS;
+        tower_xy[t][1] = sin(a) * DELTA_RADIUS;
+        axes[t].pos = endstop_height - START_BELOW_TOP;
+    }
+    for (int a = 0; a < AXES; a++) {
+        quiet_pins[axes[a].step_port] |= 1u << axes[a].step_pin;
+    }
+}
+
+/* The switches as at rest (the host can change them: IN_GPIO_LEVEL); the
+ * endstops and the probe follow the motion (the carriages keep their
+ * places over a reset, as on the printer) */
 static void board_inputs(void)
 {
-    static const struct { int port, pin, level; } in[] = {
-        /* tower endstops ^PD4 ^PD14 ^PE10: open (triggered reads high) */
-        { 3, 4, 0 }, { 3, 14, 0 }, { 4, 10, 0 },
-        /* the probe !PA3: open */
-        { 0, 3, 1 },
-        /* filament_switch_sensor !PE7: filament present */
-        { 4, 7, 0 },
-    };
-    for (unsigned i = 0; i < ARRAY_SIZE(in); i++) {
-        gpio_set_input(in[i].port, in[i].pin, in[i].level);
-    }
+    /* filament_switch_sensor !PE7: filament present */
+    gpio_set_input(4, 7, 0);
+    motion_inputs();
 }
 
 /****************************************************************
@@ -795,6 +974,7 @@ static void kiln_t1_init(MachineState *machine)
     }
     thermal_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, thermal_report, NULL);
     timer_mod(thermal_timer, 100000000);
+    motion_init();
 
     static const KilnHostHooks hooks = { .level = gpio_set_input, .analog = analog_set };
     kiln_common_init(&hooks);
