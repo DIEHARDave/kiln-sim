@@ -238,8 +238,17 @@ G1 E10 moves the filament 10 mm, and DUMP_TMC reads the driver back.
 Natively (`KILN_VCLOCK`), the drivers' first enable, a burst of
 synchronous SPI round trips, stalls klippy long enough to starve the
 homing move ("Timer too close"); enabling the steppers before G28 avoids
-it. Next: the page (the delta in the 3D view, the T1 as a printer to
-pick).
+it.
+
+In the page: `/?engine=emulated&printer=flsunt1` runs the T1 with klippy
+in lockstep (`public/fw/t1-flash.bin`, `/config/t1-stage-b.cfg`). The 3D
+view has a delta (`src/view/deltaview.ts`): three towers, a carriage on
+each at the height the board reports, the arm pairs, the effector, and a
+fixed round bed. The nozzle is found from the carriages
+(`src/sim/delta.ts`, as Klipper's delta kinematics), and the filament the
+board counts lays the lines. The touchscreen runs on klippy's objects as
+for the Creator 5. G28 homes to Z332, and a square at Z40 prints on the
+bed.
 
 ### In the browser
 

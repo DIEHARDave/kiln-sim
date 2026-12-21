@@ -9,12 +9,13 @@ import './panel/panel.css';
 import { Panel } from './panel/panel';
 import { SimMoonraker } from './sim/moonraker';
 import { SimPrinter } from './sim/printer';
-import { PROFILES, PrinterProfile } from './sim/profiles';
+import { FLSUN_T1, PROFILES, PrinterProfile } from './sim/profiles';
 import { calibrationCube, spiralVase } from './sim/samples';
 import { MotorLab } from './motor/motorlab';
 import { PrinterScene } from './view/scene';
 import type { Transport } from './sim/moonraker';
 import { EmulatedPrinter, KlippyTransport } from './emu/emuprinter';
+import { EmulatedDelta } from './emu/emudelta';
 import { startSession, type Session } from './emu/session';
 
 const SPEEDS = [1, 5, 20, 100];
@@ -31,15 +32,18 @@ function makePrinter(profile: PrinterProfile): SimPrinter {
 
 const params = new URLSearchParams(location.search);
 // ?engine=emulated: the Creator 5 Pro's real firmware (stage B, motor
-// control) on the emulated board, with klippy in lockstep (src/emu/)
+// control) on the emulated board, with klippy in lockstep (src/emu/);
+// with &printer=flsunt1, the FLSun T1's (a delta: kiln-flsun-t1)
 const emulated = params.get('engine') === 'emulated';
+const t1 = emulated && params.get('printer') === 'flsunt1';
 let profile = emulated
-  ? PROFILES.find((p) => p.id === 'creator5pro')!
+  ? (t1 ? FLSUN_T1 : PROFILES.find((p) => p.id === 'creator5pro')!)
   : PROFILES.find((p) => p.id === params.get('printer')) ?? PROFILES[0];
 let speed = Number(params.get('speed')) || (emulated ? 1 : 5);
 let printer = makePrinter(profile);
 const moon = new SimMoonraker(printer);
-const emu = emulated ? new EmulatedPrinter(profile) : null;
+const emu = emulated && !t1 ? new EmulatedPrinter(profile) : null;
+const delta = t1 ? new EmulatedDelta(profile) : null;
 const klippy = emulated ? new KlippyTransport() : null;
 const transport: Transport = klippy ?? moon;
 let session: Session | null = null;
@@ -67,7 +71,7 @@ if (params.has('debug'))
     for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
     return btoa(s);
   };
-scene.setPrinter(emu ? (emu as unknown as SimPrinter) : printer);
+scene.setPrinter((emu ?? delta) ? ((emu ?? delta) as unknown as SimPrinter) : printer);
 printer.onReset = () => scene.resetPart();
 
 const screenHost = document.getElementById('screen') as HTMLElement;
@@ -95,7 +99,8 @@ const panel = new Panel(screenHost, transport, {
   },
 });
 
-new MotorLab(document.querySelector('.screen-col') as HTMLElement, () => printer);
+// Kiln's motor control (the Creator 5's): not on the T1's stepper drivers
+if (!t1) new MotorLab(document.querySelector('.screen-col') as HTMLElement, () => printer);
 
 const title = document.getElementById('printer-name') as HTMLElement;
 function updateTitle(): void {
@@ -107,6 +112,7 @@ updateTitle();
 const readout = document.getElementById('readout') as HTMLElement;
 function updateReadout(): void {
   if (emu) return updateEmuReadout(emu);
+  if (delta) return updateDeltaReadout(delta);
   const vel = printer.liveVelocity();
   const v = vel.v;
   const vx = v * vel.dir[0];
@@ -138,6 +144,23 @@ function updateEmuReadout(e: EmulatedPrinter): void {
     <div><span>Motor B</span><b>${turns[1].toFixed(3)} rev</b></div>
     <div><span>Motor Z</span><b>${turns[2].toFixed(3)} rev</b></div>
     <div><span>Printer time</span><b>${e.time.toFixed(1)} s</b><small>${speed === 1 ? 'real time' : 'as fast as it goes'}</small></div>`;
+}
+
+// The emulated delta's readout: the carriages and the nozzle where the
+// emulated board's steps put them, the printer's clock
+function updateDeltaReadout(d: EmulatedDelta): void {
+  const st = (klippy as KlippyTransport).statusOf('webhooks');
+  const state = emuStage || String(st?.state ?? 'starting');
+  const p = d.livePosition();
+  const [a, b, c] = d.carriages;
+  readout.innerHTML = `
+    <div><span>Firmware</span><b>1 MCU</b><small>${state}</small></div>
+    <div><span>Carriage A</span><b>${a.toFixed(1)} mm</b></div>
+    <div><span>Carriage B</span><b>${b.toFixed(1)} mm</b></div>
+    <div><span>Carriage C</span><b>${c.toFixed(1)} mm</b></div>
+    <div><span>Nozzle Z</span><b>${p[2].toFixed(2)} mm</b><small>X ${p[0].toFixed(1)} Y ${p[1].toFixed(1)}</small></div>
+    <div><span>Filament</span><b>${d.filament.toFixed(1)} mm</b></div>
+    <div><span>Printer time</span><b>${d.time.toFixed(1)} s</b><small>${speed === 1 ? 'real time' : 'as fast as it goes'}</small></div>`;
 }
 
 // Drop G-code anywhere on the page. dragleave also fires when the pointer
@@ -192,7 +215,8 @@ let publishAt = 0;
 function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  let simDt = emu ? 0 : dt * speed;
+  let simDt = emu || delta ? 0 : dt * speed;
+  if (delta && session) delta.poll(session.board);
   if (emu && session) {
     emu.ingest(session.board.readEvents());
     // the toolhead board's events come from the world (onWorld below)
@@ -214,7 +238,26 @@ function frame(now: number): void {
 requestAnimationFrame(frame);
 
 // for the console and tests
-Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, klippy } });
+Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, delta, klippy } });
+
+// The emulated FLSun T1: its one board and klippy
+if (delta && klippy) {
+  startSession({
+    image: '/fw/t1-flash.bin',
+    machine: 'kiln-flsun-t1',
+    config: '/config/t1-stage-b.cfg',
+    realTime: speed === 1,
+    onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
+    onLog: (s) => console.log('[klippy]', s),
+    onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),
+    onStatus: (st) => { emuStage = ''; klippy.push(st); delta.applyStatus(st); },
+    onExit: (r) => { emuStage = `klippy exited (${String(r)})`; },
+  }).then((s) => {
+    session = s;
+    klippy.time = s.time;
+    klippy.connect(s.gcode, s.addFile);
+  }, (e) => { emuStage = `could not start: ${e}`; });
+}
 
 // The emulated printer: boot the board and klippy
 if (emulated && emu && klippy) {
