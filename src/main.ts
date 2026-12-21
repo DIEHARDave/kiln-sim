@@ -85,21 +85,8 @@ const panel = new Panel(screenHost, transport, {
   speeds: SPEEDS,
   speed,
   onProfile(id) {
-    // the emulated printers each boot their own board and klippy: reload
-    // the page on the new one
-    if (emulated) {
-      if (id === profile.id) return;
-      params.set('printer', id);
-      location.search = params.toString();
-      return;
-    }
-    profile = PROFILES.find((p) => p.id === id) ?? profile;
-    printer = makePrinter(profile);
-    printer.onReset = () => scene.resetPart();
-    moon.attach(printer);
-    scene.setPrinter(printer);
-    panel.printerChanged();
-    updateTitle();
+    if (emulated) openPrinter(true, id);
+    else switchProfile(id);
   },
   onSpeed(s) {
     speed = s;
@@ -113,9 +100,50 @@ const panel = new Panel(screenHost, transport, {
 // Kiln's motor control (the Creator 5's): not on the deltas' stepper drivers
 if (!deltaProfile) new MotorLab(document.querySelector('.screen-col') as HTMLElement, () => printer);
 
-const title = document.getElementById('printer-name') as HTMLElement;
+// A simulated printer: switch in place
+function switchProfile(id: string): void {
+  profile = PROFILES.find((p) => p.id === id) ?? profile;
+  printer = makePrinter(profile);
+  printer.onReset = () => scene.resetPart();
+  moon.attach(printer);
+  scene.setPrinter(printer);
+  panel.printerChanged();
+  updateTitle();
+}
+
+// An emulated printer, or a switch between the engines: each emulated
+// printer boots its own board and klippy, so reload the page on it
+function openPrinter(emu: boolean, id: string): void {
+  if (emu === emulated && id === profile.id) return;
+  if (emu) params.set('engine', 'emulated');
+  else params.delete('engine');
+  params.set('printer', id);
+  location.search = params.toString();
+}
+
+// The printer picker in the top bar: every printer the page can show
+const picker = document.getElementById('printer-pick') as HTMLSelectElement;
+for (const [label, list, engine] of [
+  ['Simulated', PROFILES, 'sim'],
+  ['Emulated firmware', EMULATED_PROFILES, 'emu'],
+] as const) {
+  const group = document.createElement('optgroup');
+  group.label = label;
+  for (const p of list) {
+    const o = document.createElement('option');
+    o.value = `${engine}:${p.id}`;
+    o.textContent = engine === 'emu' ? `${p.name}: emulated firmware` : p.name;
+    group.appendChild(o);
+  }
+  picker.appendChild(group);
+}
+picker.addEventListener('change', () => {
+  const [engine, id] = picker.value.split(':');
+  if (engine === 'sim' && !emulated) switchProfile(id);
+  else openPrinter(engine === 'emu', id);
+});
 function updateTitle(): void {
-  title.textContent = emulated ? `${profile.name}: emulated firmware` : profile.name;
+  picker.value = `${emulated ? 'emu' : 'sim'}:${profile.id}`;
 }
 updateTitle();
 
