@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { pyodideAssets } from './vite.pyodide';
+import fs from 'node:fs';
+import path from 'node:path';
 
 // The simulator as kilnos.org serves it, at /sim/: the simulated printer,
 // and with ?engine=klipper Kiln OS's klippy on Klipper's own MCU code
@@ -24,6 +26,21 @@ export default defineConfig({
   },
   plugins: [
     pyodideAssets(),
+    {
+      // the service worker for cross-origin isolation (src/coi.ts) at the
+      // base, and HelixScreen's build (public/helix/: py/stage_helix.sh, or
+      // the release helix/RELEASE names) when it's there
+      name: 'kiln-sim-site-files',
+      apply: 'build',
+      generateBundle() {
+        this.emitFile({ type: 'asset', fileName: 'coi-sw.js', source: fs.readFileSync(path.resolve(__dirname, 'src/site/coi-sw.js'), 'utf8') });
+      },
+      closeBundle() {
+        const from = path.resolve(__dirname, 'public/helix');
+        if (fs.existsSync(path.join(from, 'helix-screen.wasm')))
+          fs.cpSync(from, path.resolve(__dirname, 'dist-site/helix'), { recursive: true });
+      },
+    },
     {
       name: 'kiln-sim-preview',
       transformIndexHtml: (html) => preview

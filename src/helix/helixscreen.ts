@@ -75,10 +75,23 @@ export async function startHelixScreen(o: HelixOptions): Promise<HelixScreen> {
     take: () => (live ? events.shift() ?? null : null),
   };
 
+  // its HTTP requests (wasm/wasm_http.cpp): REST, files and thumbnails, to
+  // the same Moonraker. A request to anywhere else gets no answer, as a
+  // refused connection
+  const helixHttp = {
+    request(method: string, url: string, contentType: string, body: Uint8Array,
+            done: (status: number, type: string, bytes: Uint8Array | null) => void) {
+      const host = /^https?:\/\/([^/]+)/.exec(url)?.[1] ?? '';
+      if (!live || (host !== '127.0.0.1:7125' && host !== 'localhost:7125')) return done(0, '', null);
+      o.session.http(method, url, contentType, body).then((r) => done(r.status, r.type, r.body), () => done(0, '', null));
+    },
+  };
+
   o.onStage?.('Starting HelixScreen…');
   const M = await factory({
     canvas: o.canvas,
     helixWs,
+    helixHttp,
     print: (t: string) => o.onLog?.(t),
     printErr: (t: string) => o.onLog?.(t),
     preRun: [(m: { FS: any; ENV: Record<string, string> }) => {

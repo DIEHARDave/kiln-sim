@@ -1,0 +1,33 @@
+From d224eee89d030e1c37b38a2a6899931d6616f786 Mon Sep 17 00:00:00 2001
+From: Hunter Laux <hunterlaux@gmail.com>
+Date: Sun, 20 Dec 2026 17:51:29 -0700
+Subject: [PATCH 2/2] wasm: LVGL's SDL mouse wheel fix (lib/lvgl), as a patch
+
+The Emscripten branch of lv_sdl_mouse.c counts the wheel on dsc, which it
+doesn't have; indev_dev is the driver data.
+---
+ wasm/lvgl-sdl-mouse-emscripten.patch | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+ create mode 100644 wasm/lvgl-sdl-mouse-emscripten.patch
+
+diff --git a/wasm/lvgl-sdl-mouse-emscripten.patch b/wasm/lvgl-sdl-mouse-emscripten.patch
+new file mode 100644
+index 00000000..1b94473f
+--- /dev/null
++++ b/wasm/lvgl-sdl-mouse-emscripten.patch
+@@ -0,0 +1,15 @@
++diff --git a/src/drivers/sdl/lv_sdl_mouse.c b/src/drivers/sdl/lv_sdl_mouse.c
++index 1131e90..786c55f 100644
++--- a/src/drivers/sdl/lv_sdl_mouse.c
+++++ b/src/drivers/sdl/lv_sdl_mouse.c
++@@ -189,8 +189,8 @@ void lv_sdl_mouse_handler(SDL_Event * event)
++ #if LV_SDL_MOUSEWHEEL_MODE == LV_SDL_MOUSEWHEEL_MODE_CROWN
++ #ifdef __EMSCRIPTEN__
++             /*Emscripten scales it wrong*/
++-            if(event->wheel.y < 0) dsc->diff++;
++-            if(event->wheel.y > 0) dsc->diff--;
+++            if(event->wheel.y < 0) indev_dev->diff++;
+++            if(event->wheel.y > 0) indev_dev->diff--;
++ #else
++             indev_dev->diff = -event->wheel.y;
++ #endif  /*__EMSCRIPTEN__*/

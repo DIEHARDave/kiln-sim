@@ -17,7 +17,7 @@ export interface MoonShimHost {
   /** A request to klippy's API server; resolves with its result, rejects with its error */
   api(method: string, params: Json): Promise<Json>;
   /** Pyodide's file system */
-  fs: { readdir(p: string): string[]; stat(p: string): { size: number; mtime: Date | number; mode: number }; unlink(p: string): void; writeFile(p: string, d: string | Uint8Array): void; mkdirTree(p: string): void; rename(a: string, b: string): void; rmdir(p: string): void };
+  fs: { readFile(p: string): Uint8Array; readdir(p: string): string[]; stat(p: string): { size: number; mtime: Date | number; mode: number }; unlink(p: string): void; writeFile(p: string, d: string | Uint8Array): void; mkdirTree(p: string): void; rename(a: string, b: string): void; rmdir(p: string): void };
   /** Each JSON-RPC message for HelixScreen (responses and notifications), as text */
   send(text: string): void;
 }
@@ -121,7 +121,7 @@ export class MoonShim {
     const objects = { ...(this.subscribed ?? {}) };
     for (const t of TEMP_OBJECTS) if (!(t in objects)) objects[t] = ['temperature', 'target', 'power'];
     const r = await this.host.api('objects/subscribe', { objects, response_template: { method: `${this.tag}_status` } }).catch(() => null);
-    if (r) for (const [k, v] of Object.entries(r.status as Record<string, Json>)) this.lastStatus[k] = v;
+    if (r) for (const [k, v] of Object.entries((r.status ?? {}) as Record<string, Json>)) this.lastStatus[k] = v;
   }
 
   private sampleTemps() {
@@ -172,6 +172,72 @@ export class MoonShim {
     for (const d of dirs) this.walk(root, `${abs}/${d.dirname}`, rel ? `${rel}/${d.dirname}` : String(d.dirname), out);
   }
 
+  /**
+   * One HTTP request to Moonraker's REST API (HelixScreen's REST lane, file
+   * transfers, thumbnails: wasm/wasm_http.cpp): a path names the JSON-RPC
+   * method it stands for (/printer/objects/query is printer.objects.query),
+   * the query string and a JSON body its parameters; /server/files/<root>/...
+   * is the file itself. Answers as Moonraker: {"result": ...} or an error
+   * with an HTTP status.
+   */
+  async rest(method: string, url: string, contentType: string, body: Uint8Array): Promise<{ status: number; type: string; body: Uint8Array }> {
+    const enc = new TextEncoder();
+    const json = (status: number, v: unknown) => ({ status, type: 'application/json', body: enc.encode(JSON.stringify(v)) });
+    const u = new URL(url, 'http://127.0.0.1:7125');
+    const parts = u.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    const verb = method.toUpperCase();
+    try {
+      // the files themselves
+      if (parts[0] === 'server' && parts[1] === 'files' && parts[2] && parts[2] in ROOTS && parts.length > 3) {
+        const abs = this.path(parts[2], parts.slice(3).join('/'));
+        if (verb === 'GET') {
+          let data: Uint8Array;
+          try { data = this.host.fs.readFile(abs); } catch { throw new RpcError(404, `File not found: ${parts.slice(2).join('/')}`); }
+          return { status: 200, type: guessType(abs), body: data };
+        }
+        if (verb === 'DELETE') return json(200, { result: await this.call('server.files.delete_file', { path: parts.slice(2).join('/') }) });
+      }
+      if (verb === 'POST' && u.pathname === '/server/files/upload') return json(201, { result: this.upload(contentType, body) });
+
+      const params: Json = {};
+      const special = REST_METHODS[`${verb} ${u.pathname}`];
+      let rpc = special ?? parts.join('.');
+      if (rpc === 'printer.objects.query' || rpc === 'printer.objects.subscribe') {
+        // ?extruder=temperature,target&toolhead
+        const objects: Json = {};
+        for (const [k, v] of u.searchParams) objects[k] = v ? v.split(',') : null;
+        params.objects = objects;
+      } else {
+        for (const [k, v] of u.searchParams) params[k] = v;
+      }
+      if (body.length && contentType.includes('json')) Object.assign(params, JSON.parse(new TextDecoder().decode(body)));
+      if (!special && verb === 'DELETE') rpc = rpc.replace(/\.([a-z_]+)$/, '.delete_$1');
+      return json(200, { result: await this.call(rpc, params) });
+    } catch (e) {
+      const code = e instanceof RpcError ? e.code : 400;
+      const status = code === -32601 ? 404 : code >= 400 && code < 600 ? code : 400;
+      return json(status, { error: { code: status, message: (e as Error).message } });
+    }
+  }
+
+  /** A multipart upload (POST /server/files/upload: root, path, file) */
+  private upload(contentType: string, body: Uint8Array): Json {
+    const boundary = /boundary=(?:"([^"]+)"|([^;]+))/.exec(contentType);
+    if (!boundary) throw new RpcError(400, 'No multipart boundary');
+    const fields = parseMultipart(body, boundary[1] ?? boundary[2]);
+    const file = fields.find((f) => f.name === 'file' && f.filename);
+    if (!file) throw new RpcError(400, 'No file in the upload');
+    const root = fields.find((f) => f.name === 'root')?.text ?? 'gcodes';
+    const dir = (fields.find((f) => f.name === 'path')?.text ?? '').replace(/^\/+|\/+$/g, '');
+    const rel = dir ? `${dir}/${file.filename}` : file.filename!;
+    const abs = this.path(root, rel);
+    this.host.fs.mkdirTree(abs.slice(0, abs.lastIndexOf('/')));
+    this.host.fs.writeFile(abs, file.data);
+    const item = { path: rel, root, size: file.data.length, modified: Date.now() / 1000, permissions: 'rw' };
+    this.notify('notify_filelist_changed', [{ action: 'create_file', item }]);
+    return { item, action: 'create_file' };
+  }
+
   private async call(method: string, p: Json): Promise<unknown> {
     switch (method) {
       // The connection and the server
@@ -215,7 +281,7 @@ export class MoonShim {
         const objects = { ...this.subscribed };
         for (const t of TEMP_OBJECTS) if (!(t in objects)) objects[t] = ['temperature', 'target', 'power'];
         const r = await this.klippy('objects/subscribe', { objects, response_template: { method: `${this.tag}_status` } });
-        for (const [k, v] of Object.entries(r.status as Record<string, Json>)) this.lastStatus[k] = v;
+        for (const [k, v] of Object.entries((r.status ?? {}) as Record<string, Json>)) this.lastStatus[k] = v;
         // only what was asked for, as Moonraker answers
         const status: Json = {};
         for (const k of Object.keys(this.subscribed)) if (k in (r.status as Json)) status[k] = (r.status as Json)[k];
@@ -381,3 +447,48 @@ const SYSTEM_INFO = {
   },
   canbus: {},
 };
+
+// REST paths whose JSON-RPC method isn't the path's own name (Moonraker's
+// HTTP API: GET/POST/DELETE on one item)
+const REST_METHODS: Record<string, string> = {
+  'GET /server/database/item': 'server.database.get_item',
+  'POST /server/database/item': 'server.database.post_item',
+  'DELETE /server/database/item': 'server.database.delete_item',
+  'GET /server/files/directory': 'server.files.get_directory',
+  'POST /server/files/directory': 'server.files.post_directory',
+  'DELETE /server/files/directory': 'server.files.delete_directory',
+  'GET /server/files/roots': 'server.files.roots',
+  'POST /printer/print/start': 'printer.print.start',
+  'GET /access/oneshot_token': 'access.oneshot_token',
+};
+
+function guessType(p: string): string {
+  const ext = p.slice(p.lastIndexOf('.') + 1).toLowerCase();
+  return ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', json: 'application/json', gcode: 'text/plain', cfg: 'text/plain', log: 'text/plain', txt: 'text/plain' } as Record<string, string>)[ext] ?? 'application/octet-stream';
+}
+
+/** The parts of a multipart/form-data body */
+function parseMultipart(body: Uint8Array, boundary: string): { name: string; filename?: string; data: Uint8Array; text: string }[] {
+  const all = new TextDecoder('latin1').decode(body); // latin1: one char per byte, so offsets are byte offsets
+  const delim = `--${boundary}`;
+  const out: { name: string; filename?: string; data: Uint8Array; text: string }[] = [];
+  let at = all.indexOf(delim);
+  while (at >= 0) {
+    const partStart = at + delim.length;
+    if (all.startsWith('--', partStart)) break; // the closing delimiter
+    const next = all.indexOf(`\r\n${delim}`, partStart);
+    if (next < 0) break;
+    const sep = all.indexOf('\r\n\r\n', partStart);
+    if (sep >= 0 && sep < next) {
+      const head = all.slice(partStart, sep);
+      const data = body.subarray(sep + 4, next);
+      out.push({
+        name: /name="([^"]*)"/.exec(head)?.[1] ?? '',
+        filename: /filename="([^"]*)"/.exec(head)?.[1],
+        data, text: new TextDecoder().decode(data),
+      });
+    }
+    at = next + 2;
+  }
+  return out;
+}

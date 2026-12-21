@@ -30,7 +30,9 @@ export type ToKlipper =
   | { kind: 'speed'; speed: number }
   // HelixScreen's WebSocket to Moonraker (src/helix/): a client opens,
   // sends a JSON-RPC frame, closes
-  | { kind: 'moon'; client: number; op: 'open' | 'send' | 'close'; text?: string };
+  | { kind: 'moon'; client: number; op: 'open' | 'send' | 'close'; text?: string }
+  // one of HelixScreen's HTTP requests to Moonraker (REST, files, thumbnails)
+  | { kind: 'http'; id: number; method: string; url: string; contentType: string; body: Uint8Array };
 
 export type FromKlipper =
   | { kind: 'stage'; text: string }
@@ -43,7 +45,9 @@ export type FromKlipper =
   // board's events, the tool held, its log
   | { kind: 'world'; time: number; position: number[]; angles: number[]; events: number[][]; tool: number; log: string[] }
   // Moonraker's side of a HelixScreen client: 'o' open, 'm' a frame, 'c' closed
-  | { kind: 'moon'; client: number; ev: 'o' | 'm' | 'c'; text?: string };
+  | { kind: 'moon'; client: number; ev: 'o' | 'm' | 'c'; text?: string }
+  // its answer
+  | { kind: 'http'; id: number; status: number; type: string; body: Uint8Array };
 
 // the config as the image has it (py/stage_kiln.sh)
 const CONFIG = '/home/klipper/printer_data/config/printer.cfg';
@@ -115,6 +119,23 @@ function moonMessage(m: Extract<ToKlipper, { kind: 'moon' }>) {
     moons.get(m.client)?.close();
     moons.delete(m.client);
   }
+}
+
+// HelixScreen's HTTP requests: a Moonraker of their own (no subscriptions),
+// the same state notifications
+function restShim(): MoonShim {
+  let s = moons.get(0);
+  if (!s) {
+    s = new MoonShim({ api: apiCall, fs: pyFS as unknown as ConstructorParameters<typeof MoonShim>[0]['fs'], send: () => {} }, 'rest');
+    moons.set(0, s);
+    if (klippyState !== 'startup') s.klippyState(klippyState);
+  }
+  return s;
+}
+async function httpMessage(m: Extract<ToKlipper, { kind: 'http' }>) {
+  const r = await restShim().rest(m.method, m.url, m.contentType, m.body)
+    .catch((e) => ({ status: 500, type: 'text/plain', body: new TextEncoder().encode(String(e)) }));
+  (self as unknown as Worker).postMessage({ kind: 'http', id: m.id, ...r } satisfies FromKlipper, [r.body.buffer as ArrayBuffer]);
 }
 
 function writeFile(name: string, text: string) {
@@ -221,6 +242,8 @@ self.onmessage = (e: MessageEvent<ToKlipper>) => {
     else pending.push(m.line);
   } else if (m.kind === 'moon') {
     moonMessage(m);
+  } else if (m.kind === 'http') {
+    void httpMessage(m);
   } else if (m.kind === 'file') {
     writeFile(m.name, m.text);
   } else if (m.kind === 'speed') {

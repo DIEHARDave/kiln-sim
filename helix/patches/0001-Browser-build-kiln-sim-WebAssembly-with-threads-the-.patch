@@ -1,0 +1,930 @@
+From 2cdb5213f0de9fb57185ec9023b65aceaf6b623c Mon Sep 17 00:00:00 2001
+From: Hunter Laux <hunterlaux@gmail.com>
+Date: Sun, 20 Dec 2026 17:51:15 -0700
+Subject: [PATCH 1/2] Browser build (kiln-sim): WebAssembly with threads, the
+ page's Moonraker
+
+wasm/: an Emscripten build of the app (pthreads, JSPI, SDL on a canvas),
+its runtime files as one pack, and MoonrakerClient's WebSocket as a browser
+transport the page answers (HELIX_PLATFORM_WASM). No mDNS, no outside
+HTTPS, no Wi-Fi supplicant in the browser.
+---
+ include/moonraker_client.h                   |   8 +
+ include/moonraker_request_tracker.h          |  17 +-
+ include/platform_build.h                     |   6 +-
+ src/api/moonraker_request_tracker.cpp        |   7 +-
+ src/application/application.cpp              |   7 +
+ src/application/display_sleep_controller.cpp |   3 +
+ src/network/wifi_manager.cpp                 |   3 +-
+ src/network/wifi_saved_config.cpp            |   5 +-
+ wasm/CMakeLists.txt                          |  85 ++++++
+ wasm/coi_server.py                           |  10 +
+ wasm/pack_assets.py                          |  47 +++
+ wasm/test.html                               |  38 +++
+ wasm/wasm_stubs.cpp                          |  63 ++++
+ wasm/wasm_ws_client.cpp                      | 305 +++++++++++++++++++
+ wasm/wasm_ws_client.h                        | 108 +++++++
+ 15 files changed, 702 insertions(+), 10 deletions(-)
+ create mode 100644 wasm/CMakeLists.txt
+ create mode 100644 wasm/coi_server.py
+ create mode 100644 wasm/pack_assets.py
+ create mode 100644 wasm/test.html
+ create mode 100644 wasm/wasm_stubs.cpp
+ create mode 100644 wasm/wasm_ws_client.cpp
+ create mode 100644 wasm/wasm_ws_client.h
+
+diff --git a/include/moonraker_client.h b/include/moonraker_client.h
+index 898fcbd2..26cfdd67 100644
+--- a/include/moonraker_client.h
++++ b/include/moonraker_client.h
+@@ -42,6 +42,10 @@
+ #include "helix_shared_callback.h"
+ #include "hv/Event.h" // TimerID
+ #include "hv/WebSocketClient.h"
++#if defined(HELIX_PLATFORM_WASM)
++// kiln-sim: no socket in the browser; the page answers the JSON-RPC
++#include "wasm_ws_client.h"
++#endif
+ #include "i_moonraker_client.h"
+ #include "json_fwd.h"
+ #include "moonraker_discovery_sequence.h"
+@@ -79,7 +83,11 @@ using ::json; // Make global json alias visible in this namespace
+  * Delegates request tracking to MoonrakerRequestTracker and discovery to
+  * MoonrakerDiscoverySequence.
+  */
++#if defined(HELIX_PLATFORM_WASM)
++class MoonrakerClient : public helix::wasm::WebSocketClient, public IMoonrakerClient {
++#else
+ class MoonrakerClient : public hv::WebSocketClient, public IMoonrakerClient {
++#endif
+   public:
+     MoonrakerClient(hv::EventLoopPtr loop = nullptr);
+     ~MoonrakerClient();
+diff --git a/include/moonraker_request_tracker.h b/include/moonraker_request_tracker.h
+index 56734534..c0a98176 100644
+--- a/include/moonraker_request_tracker.h
++++ b/include/moonraker_request_tracker.h
+@@ -19,9 +19,22 @@
+ #include <string>
+ #include <vector>
+ 
++#if defined(HELIX_PLATFORM_WASM)
++// kiln-sim: MoonrakerClient's WebSocket is the browser transport
++namespace helix::wasm {
++class WebSocketClient;
++}
++namespace helix {
++using WsTransport = helix::wasm::WebSocketClient;
++}
++#else
+ namespace hv {
+ class WebSocketClient;
+ }
++namespace helix {
++using WsTransport = hv::WebSocketClient;
++}
++#endif
+ 
+ class MoonrakerRequestTrackerTestAccess;
+ 
+@@ -71,7 +84,7 @@ class MoonrakerRequestTracker {
+      *        is still a fair proxy for "will report this itself".
+      * @return Request ID, or kInvalidRequestId on error
+      */
+-    RequestId send(hv::WebSocketClient& ws, const std::string& method, const json& params,
++    RequestId send(WsTransport& ws, const std::string& method, const json& params,
+                    helix::SharedCallback<void(const json&)> success_cb,
+                    helix::SharedCallback<void(const MoonrakerError&)> error_cb,
+                    uint32_t timeout_ms = 0, bool silent = false,
+@@ -85,7 +98,7 @@ class MoonrakerRequestTracker {
+      * @param params JSON parameters (can be null/empty)
+      * @return 0 on success, negative on error
+      */
+-    int send_fire_and_forget(hv::WebSocketClient& ws, const std::string& method,
++    int send_fire_and_forget(WsTransport& ws, const std::string& method,
+                              const json& params);
+ 
+     /**
+diff --git a/include/platform_build.h b/include/platform_build.h
+index 79a85a05..7807fe1f 100644
+--- a/include/platform_build.h
++++ b/include/platform_build.h
+@@ -5,9 +5,9 @@
+ // some builds. The runtime question is helix::is_sandboxed_app_platform()
+ // (platform_info.h); these are its preprocessor counterparts.
+ 
+-/// The Android or iOS app: the OS owns the network, power and storage, there is no
+-/// shell, and the app cannot spawn processes.
+-#if defined(__ANDROID__) || defined(HELIX_PLATFORM_IOS)
++/// The Android or iOS app, or the browser build (kiln-sim): the OS owns the network,
++/// power and storage, there is no shell, and the app cannot spawn processes.
++#if defined(__ANDROID__) || defined(HELIX_PLATFORM_IOS) || defined(HELIX_PLATFORM_WASM)
+ #define HELIX_SANDBOXED_APP_BUILD 1
+ #endif
+ 
+diff --git a/src/api/moonraker_request_tracker.cpp b/src/api/moonraker_request_tracker.cpp
+index f395b440..96c0098a 100644
+--- a/src/api/moonraker_request_tracker.cpp
++++ b/src/api/moonraker_request_tracker.cpp
+@@ -4,6 +4,9 @@
+ #include "moonraker_request_tracker.h"
+ 
+ #include "hv/WebSocketClient.h"
++#if defined(HELIX_PLATFORM_WASM)
++#include "wasm_ws_client.h"
++#endif
+ #include "json_utils.h"
+ #include "moonraker_auth.h"
+ #include "rpc_error_correlation.h"
+@@ -15,7 +18,7 @@
+ 
+ namespace helix {
+ 
+-RequestId MoonrakerRequestTracker::send(hv::WebSocketClient& ws, const std::string& method,
++RequestId MoonrakerRequestTracker::send(WsTransport& ws, const std::string& method,
+                                         const json& params,
+                                         helix::SharedCallback<void(const json&)> success_cb,
+                                         helix::SharedCallback<void(const MoonrakerError&)> error_cb,
+@@ -127,7 +130,7 @@ RequestId MoonrakerRequestTracker::send(hv::WebSocketClient& ws, const std::stri
+     return id;
+ }
+ 
+-int MoonrakerRequestTracker::send_fire_and_forget(hv::WebSocketClient& ws,
++int MoonrakerRequestTracker::send_fire_and_forget(WsTransport& ws,
+                                                   const std::string& method, const json& params) {
+     json rpc;
+     rpc["jsonrpc"] = "2.0";
+diff --git a/src/application/application.cpp b/src/application/application.cpp
+index d7c3be3c..d44887f1 100644
+--- a/src/application/application.cpp
++++ b/src/application/application.cpp
+@@ -12,6 +12,9 @@
+  */
+ 
+ #include "application.h"
++#if defined(HELIX_PLATFORM_WASM)
++#include "wasm_ws_client.h"
++#endif
+ 
+ #include "ui_overlay_timelapse_videos.h"
+ 
+@@ -1360,6 +1363,10 @@ int Application::main_loop() {
+                 last_heap_refresh = current_tick;
+             }
+ 
++#if defined(HELIX_PLATFORM_WASM)
++            // kiln-sim: the page's Moonraker frames, and the WebSocket's timers
++            helix::wasm::ws_pump();
++#endif
+             // Run LVGL tasks — returns ms until next timer needs to fire
+             auto frame_start = std::chrono::steady_clock::now();
+             uint32_t time_till_next = lv_timer_handler();
+diff --git a/src/application/display_sleep_controller.cpp b/src/application/display_sleep_controller.cpp
+index 9dcc6641..0302750b 100644
+--- a/src/application/display_sleep_controller.cpp
++++ b/src/application/display_sleep_controller.cpp
+@@ -162,6 +162,9 @@ static void android_set_window_dim(bool dim) {
+ static int host_resume_seq() {
+ #ifdef __ANDROID__
+     return android_get_resume_seq();
++#elif defined(HELIX_PLATFORM_WASM)
++    // The browser build: no OS lock screen takes the screen away
++    return 0;
+ #else
+     // Locking the screen backgrounds an iOS app and unlocking brings it back.
+     return Application::foreground_seq();
+diff --git a/src/network/wifi_manager.cpp b/src/network/wifi_manager.cpp
+index f40edf62..ff856721 100644
+--- a/src/network/wifi_manager.cpp
++++ b/src/network/wifi_manager.cpp
+@@ -125,7 +125,8 @@ std::unique_ptr<WifiBackend> WiFiManager::make_backend(bool silent, bool fallbac
+     }
+     // The fallback exists on the Linux desktop path alone; swap_to_wpa_supplicant
+     // is compiled under the same guard.
+-#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(ESP_PLATFORM)
++#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(ESP_PLATFORM) && \
++    !defined(__EMSCRIPTEN__)
+     return std::make_unique<WifiBackendWpaSupplicant>();
+ #else
+     return nullptr;
+diff --git a/src/network/wifi_saved_config.cpp b/src/network/wifi_saved_config.cpp
+index 06450812..3ed60c73 100644
+--- a/src/network/wifi_saved_config.cpp
++++ b/src/network/wifi_saved_config.cpp
+@@ -26,7 +26,7 @@
+ // statfs::f_type and declares statfs in <sys/vfs.h>; the BSDs (macOS included,
+ // which is where this builds during development) have no such magic and
+ // instead name the type in statfs::f_fstypename, declared in <sys/mount.h>.
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
+ #include <sys/vfs.h>
+ 
+ #ifndef TMPFS_MAGIC
+@@ -49,7 +49,8 @@ bool is_volatile_path(const std::string& path) {
+     if (::statfs(path.c_str(), &sfs) != 0)
+         return false; // unknown — assume persistent rather than churn files
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
++    // (the browser build: Emscripten's libc is Linux's, its MEMFS a RAM file system)
+     const auto type = static_cast<unsigned long>(sfs.f_type);
+     return type == static_cast<unsigned long>(TMPFS_MAGIC) ||
+            type == static_cast<unsigned long>(RAMFS_MAGIC);
+diff --git a/wasm/CMakeLists.txt b/wasm/CMakeLists.txt
+new file mode 100644
+index 00000000..cbfedc7a
+--- /dev/null
++++ b/wasm/CMakeLists.txt
+@@ -0,0 +1,85 @@
++# SPDX-License-Identifier: GPL-3.0-or-later
++#
++# HelixScreen in WebAssembly, for kiln-sim (the Kiln printer simulator):
++# cmake/helix_app.cmake builds what the Android and iOS apps build, and this
++# file adds the browser's part. Single-threaded (GitHub Pages can't send the
++# headers SharedArrayBuffer needs), JSPI for the main loop's waits (wasm
++# exceptions rule out Asyncify). Configure with
++#   source ~/.local/emsdk/emsdk_env.sh
++#   emcmake cmake -S wasm -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
++
++cmake_minimum_required(VERSION 3.21)
++
++project(HelixScreen C CXX)
++
++if(NOT EMSCRIPTEN)
++    message(FATAL_ERROR "wasm/ configures only with emcmake (Emscripten)")
++endif()
++
++get_filename_component(PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
++
++# Every target: C++ exceptions as wasm exceptions (the app, libhv and Lua
++# throw; LVGL's C builds with them too)
++# Threads: HelixScreen starts ~90 (HTTP lanes, renderers, sound, telemetry),
++# so pthreads on Web Workers; the page must be cross-origin isolated (kiln-sim
++# does it with its own service worker on GitHub Pages)
++add_compile_options(-fwasm-exceptions -pthread)
++add_link_options(-fwasm-exceptions -pthread)
++
++set(SDL_SHARED OFF CACHE BOOL "" FORCE)
++set(SDL_STATIC ON CACHE BOOL "" FORCE)
++set(SDL_TEST OFF CACHE BOOL "" FORCE)
++set(SDL_PTHREADS ON CACHE BOOL "" FORCE)
++set(SDL_THREADS ON CACHE BOOL "" FORCE)
++set(HELIX_SDL2_TARGET SDL2-static)
++set(HELIX_APP_KIND bundle)
++# Linux hardware the browser has none of: the board's PWM buzzer, the
++# framebuffer, wpa_supplicant and netlink (the app build's network is the
++# browser's)
++set(HELIX_APP_REPLACED_SOURCES
++    src/network/mdns_discovery.cpp
++    src/network/wifi_backend_wpa_supplicant.cpp
++    src/network/ethernet_backend_linux.cpp
++    src/sound/pwm_sound_backend.cpp
++    src/platform/display/fbdev_signal_clear.cpp
++)
++include("${PROJECT_ROOT}/cmake/helix_app.cmake")
++
++# Emscripten builds a SHARED library as a static archive too: libyuv's
++# unused shared target would write the same libyuv.a as the static one
++set_target_properties(yuv_shared PROPERTIES OUTPUT_NAME yuv_shared_unused)
++
++target_compile_definitions(main PRIVATE
++    HELIX_PLATFORM_WASM
++    HELIX_KILN
++    HELIX_KILN_CREATOR5
++    HELIX_BINARY_VARIANT="wasm"
++    HELIX_HAS_TIMELAPSE_VIEWER=0
++    HELIX_HAS_PLUGINS=0
++)
++target_compile_definitions(lvgl PRIVATE HELIX_PLATFORM_WASM)
++target_compile_options(main PRIVATE -sUSE_ZLIB=1)
++target_sources(main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/wasm_stubs.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wasm_ws_client.cpp")
++# wasm_ws_client.h: MoonrakerClient's transport, included from include/ and src/
++target_include_directories(main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
++
++target_link_options(main PRIVATE
++    -sJSPI
++    -sALLOW_MEMORY_GROWTH=1
++    -sINITIAL_MEMORY=256MB
++    -sPTHREAD_POOL_SIZE=32
++    -sPTHREAD_POOL_SIZE_STRICT=0
++    -sDEFAULT_PTHREAD_STACK_SIZE=1MB
++    -sSTACK_SIZE=1MB
++    -sUSE_ZLIB=1
++    -sFORCE_FILESYSTEM=1
++    -sMODULARIZE=1
++    -sEXPORT_ES6=1
++    -sEXPORT_NAME=createHelixScreen
++    -sENVIRONMENT=web,worker
++    -Wl,--error-limit=0
++    "-sEXPORTED_RUNTIME_METHODS=['FS','ENV','callMain']"
++    -sINVOKE_RUN=0
++    -sEXIT_RUNTIME=0
++)
++set_target_properties(main PROPERTIES OUTPUT_NAME helix-screen SUFFIX ".mjs")
+diff --git a/wasm/coi_server.py b/wasm/coi_server.py
+new file mode 100644
+index 00000000..44001e70
+--- /dev/null
++++ b/wasm/coi_server.py
+@@ -0,0 +1,10 @@
++# A static server with cross-origin isolation (SharedArrayBuffer for pthreads)
++import http.server, sys, functools
++class H(http.server.SimpleHTTPRequestHandler):
++    def end_headers(self):
++        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
++        self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')
++        self.send_header('Cache-Control', 'no-store')
++        super().end_headers()
++    def log_message(self, *a): pass
++http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), functools.partial(H, directory=sys.argv[2])).serve_forever()
+diff --git a/wasm/pack_assets.py b/wasm/pack_assets.py
+new file mode 100644
+index 00000000..75eef472
+--- /dev/null
++++ b/wasm/pack_assets.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++# HelixScreen in WebAssembly (kiln-sim): the runtime files (ui_xml, assets,
++# config) packed as one blob + index for the browser's in-memory file system.
++# The device package's set (mk/cross.mk DEPLOY_TAR_EXCLUDES), trimmed to the
++# Flashforge printers Kiln runs on: their pictures only, no CJK fonts.
++#
++#   pack_assets.py <src tree> <out dir>  ->  helix-assets.bin, helix-assets.json
++import fnmatch, json, os, sys
++
++src, out = sys.argv[1], sys.argv[2]
++DIRS = ['ui_xml', 'assets', 'config']
++EXCLUDE = ['*/test_gcodes/*', '*/gcode/*', '*.DS_Store', '*.pyc', '*/settings*.json',
++           '*/helixconfig*.json', '*/helixscreen.env', '*/._*', 'assets/fonts/*.c',
++           'assets/fonts/*.ttf', 'assets/fonts/*.otf', 'assets/fonts/.clang-format', '*.icns',
++           '*/mdi-icon-metadata.json.gz', 'ui_xml/translations/*.xml', '*.mod',
++           # the sim's trim
++           'assets/fonts/cjk/*', 'assets/test_timelapse/*', '*/README*.md']
++PRINTERS = ('flashforge-', 'generic-')       # assets/images/printers/<name>.png
++UNITS = ('ad5x_ifs',)                         # assets/images/units/<name>/
++
++def keep(rel):
++    if any(fnmatch.fnmatch(rel, p) for p in EXCLUDE):
++        return False
++    parts = rel.split('/')
++    if parts[:3] == ['assets', 'images', 'printers'] and len(parts) >= 4:
++        return parts[3].startswith(PRINTERS)
++    if parts[:3] == ['assets', 'images', 'units'] and len(parts) >= 4:
++        return parts[3] in UNITS
++    return True
++
++index, total = [], 0
++os.makedirs(out, exist_ok=True)
++with open(os.path.join(out, 'helix-assets.bin'), 'wb') as blob:
++    for d in DIRS:
++        for root, _, files in os.walk(os.path.join(src, d)):
++            for f in sorted(files):
++                p = os.path.join(root, f)
++                rel = os.path.relpath(p, src).replace(os.sep, '/')
++                if not keep(rel):
++                    continue
++                data = open(p, 'rb').read()
++                blob.write(data)
++                index.append([rel, total, len(data)])
++                total += len(data)
++json.dump(index, open(os.path.join(out, 'helix-assets.json'), 'w'), separators=(',', ':'))
++print(f'{len(index)} files, {total / 1e6:.1f} MB')
+diff --git a/wasm/test.html b/wasm/test.html
+new file mode 100644
+index 00000000..4f063fd5
+--- /dev/null
++++ b/wasm/test.html
+@@ -0,0 +1,38 @@
++<!doctype html>
++<html><head><meta charset="utf-8"><title>HelixScreen wasm test</title>
++<style>body{background:#222;color:#ccc;font:13px sans-serif}canvas{display:block;border:1px solid #555}</style></head>
++<body><canvas id="canvas" width="800" height="480" tabindex="0"></canvas><pre id="log"></pre>
++<script type="module">
++// HelixScreen alone: its WebSocket closes every connection (no printer)
++import createHelixScreen from './helix-screen.mjs';
++const log = (s) => { document.getElementById('log').textContent += s + '\n'; console.log(s); };
++const [index, blob] = await Promise.all([
++  fetch('helix-assets.json').then(r => r.json()),
++  fetch('helix-assets.bin').then(r => r.arrayBuffer()),
++]);
++const bytes = new Uint8Array(blob);
++const q = [];
++const helixWs = {
++  open(id, url) { log(`ws open ${id} ${url}`); q.push(`${id}\x01c\x01`); },
++  send(id, t) { log(`ws send ${t.slice(0, 120)}`); },
++  close() {}, take() { return q.shift() ?? null; },
++};
++const args = new URLSearchParams(location.search).get('args');
++const M = await createHelixScreen({
++  canvas: document.getElementById('canvas'), helixWs,
++  print: (t) => console.log(t), printErr: (t) => console.warn(t),
++  preRun: [(m) => {
++    const FS = m.FS;
++    for (const [rel, off, len] of index) {
++      const p = '/helix/' + rel;
++      FS.mkdirTree(p.slice(0, p.lastIndexOf('/')));
++      FS.writeFile(p, bytes.subarray(off, off + len));
++    }
++    FS.chdir('/helix');
++  }],
++});
++window.M = M;
++log('runtime ready, starting main');
++try { await M.callMain((args ?? '-s 800x480 --skip-splash -vv').split(' ')); log('main returned'); }
++catch (e) { log('main threw: ' + e); console.error(e); }
++</script></body></html>
+diff --git a/wasm/wasm_stubs.cpp b/wasm/wasm_stubs.cpp
+new file mode 100644
+index 00000000..405b5c29
+--- /dev/null
++++ b/wasm/wasm_stubs.cpp
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// HelixScreen in WebAssembly (kiln-sim): what the browser build provides in
++// place of the platform pieces the Linux, Android and iOS builds have.
++
++#include "fbdev_signal_clear.h"
++#include "mdns_discovery.h"
++#include "system/platform_https.h"
++
++#include <spdlog/spdlog.h>
++
++namespace helix {
++
++// No framebuffer: the canvas is the browser's
++void clear_framebuffer_signal_safe() {}
++
++// No mDNS in a browser: the simulated printer is the only one, and the
++// page connects to it directly
++class MdnsDiscovery::Impl {};
++
++MdnsDiscovery::MdnsDiscovery(std::string) : impl_(std::make_unique<Impl>()) {}
++MdnsDiscovery::~MdnsDiscovery() = default;
++
++void MdnsDiscovery::start_discovery(DiscoveryCallback on_update) {
++    if (on_update)
++        on_update({});
++}
++
++void MdnsDiscovery::stop_discovery() {}
++
++bool MdnsDiscovery::is_discovering() const {
++    return false;
++}
++
++std::vector<DiscoveredPrinter> MdnsDiscovery::get_discovered_printers() const {
++    return {};
++}
++
++} // namespace helix
++
++// HTTPS to the outside (update checks, telemetry, camera snapshots): none
++// from the simulator
++namespace helix::platform_https {
++
++std::pair<int, std::string> https_get(const std::string& url, const std::string&,
++                                      const std::string&, int, size_t) {
++    spdlog::debug("[wasm] no HTTPS from the simulator: {}", url);
++    return {0, ""};
++}
++
++std::pair<int, std::string> https_post_binary(const std::string& url,
++                                              const std::vector<unsigned char>&,
++                                              const std::string&, const std::string&,
++                                              const std::string&, const std::string&, int) {
++    spdlog::debug("[wasm] no HTTPS from the simulator: {}", url);
++    return {0, ""};
++}
++
++bool https_get_bytes(const std::string& url, const std::string&, int, size_t, std::string&) {
++    spdlog::debug("[wasm] no HTTPS from the simulator: {}", url);
++    return false;
++}
++
++} // namespace helix::platform_https
+diff --git a/wasm/wasm_ws_client.cpp b/wasm/wasm_ws_client.cpp
+new file mode 100644
+index 00000000..ef7efcde
+--- /dev/null
++++ b/wasm/wasm_ws_client.cpp
+@@ -0,0 +1,305 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// HelixScreen in WebAssembly (kiln-sim): the WebSocket under MoonrakerClient
++// (see wasm_ws_client.h). The page's side is Module.helixWs:
++//   open(id, url)   a client connects; the page answers with an 'o' (open)
++//                   or 'c' (closed: nothing to talk to) event
++//   send(id, text)  a JSON-RPC frame from HelixScreen
++//   close(id)       the client closed
++//   take()          the next queued event as "<id>\x01<o|m|c>\x01<text>",
++//                   or null when there is none
++#include "wasm_ws_client.h"
++
++#include <emscripten.h>
++#include <emscripten/threading.h>
++#include <spdlog/spdlog.h>
++
++#include <algorithm>
++#include <chrono>
++#include <cstdlib>
++#include <deque>
++#include <map>
++#include <mutex>
++#include <vector>
++
++namespace {
++
++EM_JS(void, js_ws_open, (int id, const char* url), {
++    const ws = Module.helixWs;
++    if (ws) ws.open(id, UTF8ToString(url));
++});
++
++EM_JS(void, js_ws_send, (int id, const char* text), {
++    const ws = Module.helixWs;
++    if (ws) ws.send(id, UTF8ToString(text));
++});
++
++EM_JS(void, js_ws_close, (int id), {
++    const ws = Module.helixWs;
++    if (ws) ws.close(id);
++});
++
++EM_JS(char*, js_ws_take, (), {
++    const ws = Module.helixWs;
++    const ev = ws ? ws.take() : null;
++    return ev == null ? 0 : stringToNewUTF8(ev);
++});
++
++using Clock = std::chrono::steady_clock;
++
++struct Timer {
++    hv::TimerID id;
++    Clock::time_point due;
++    int period_ms; // 0: once
++    std::function<void(hv::TimerID)> cb;
++};
++
++struct Outbound {
++    int id;
++    enum { Open, Send, Close } kind;
++    std::string text;
++};
++
++// One lock for the state other threads reach (timers, deferred work,
++// outbound frames, the clients); callbacks run with it released
++std::mutex g_mutex;
++std::vector<Timer> g_timers;
++std::deque<std::function<void()>> g_tasks;
++std::deque<Outbound> g_out;
++std::map<int, helix::wasm::WebSocketClient*> g_clients;
++hv::TimerID g_next_timer = 1;
++int g_next_client = 1;
++
++std::shared_ptr<helix::wasm::Loop> shared_loop() {
++    static auto loop = std::make_shared<helix::wasm::Loop>();
++    return loop;
++}
++
++hv::TimerID add_timer(int ms, int period, std::function<void(hv::TimerID)> cb) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    const hv::TimerID id = g_next_timer++;
++    g_timers.push_back({id, Clock::now() + std::chrono::milliseconds(ms), period, std::move(cb)});
++    return id;
++}
++
++void queue_out(int id, decltype(Outbound::Open) kind, std::string text = {}) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_out.push_back({id, kind, std::move(text)});
++}
++
++} // namespace
++
++namespace helix::wasm {
++
++hv::TimerID Loop::setInterval(int ms, std::function<void(hv::TimerID)> cb) {
++    return add_timer(ms, std::max(ms, 1), std::move(cb));
++}
++
++hv::TimerID Loop::setTimeout(int ms, std::function<void(hv::TimerID)> cb) {
++    return add_timer(ms, 0, std::move(cb));
++}
++
++void Loop::killTimer(hv::TimerID id) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_timers.erase(std::remove_if(g_timers.begin(), g_timers.end(),
++                                  [id](const Timer& t) { return t.id == id; }),
++                   g_timers.end());
++}
++
++void Loop::runInLoop(std::function<void()> fn) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_tasks.push_back(std::move(fn));
++}
++
++WebSocketClient::WebSocketClient(hv::EventLoopPtr) : loop_(shared_loop()) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    id_ = g_next_client++;
++    g_clients[id_] = this;
++}
++
++WebSocketClient::~WebSocketClient() {
++    {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        g_clients.erase(id_);
++    }
++    if (reconnect_timer_)
++        loop_->killTimer(reconnect_timer_);
++    if (connected_ || opening_)
++        queue_out(id_, Outbound::Close);
++}
++
++int WebSocketClient::open(const char* url, const http_headers&) {
++    url_ = url ? url : "";
++    opening_ = true;
++    spdlog::debug("[wasm ws] client {} opens {}", id_, url_);
++    queue_out(id_, Outbound::Open, url_);
++    return 0;
++}
++
++int WebSocketClient::close(bool stop_reconnect) {
++    if (stop_reconnect)
++        reconnect_ = false;
++    if (reconnect_timer_) {
++        loop_->killTimer(reconnect_timer_);
++        reconnect_timer_ = 0;
++    }
++    const bool was = connected_ || opening_;
++    connected_ = opening_ = false;
++    if (was) {
++        queue_out(id_, Outbound::Close);
++        // as libhv: onclose follows a close of an open channel, on the loop
++        const int id = id_;
++        loop_->runInLoop([id]() {
++            WebSocketClient* c = nullptr;
++            {
++                std::lock_guard<std::mutex> lock(g_mutex);
++                auto it = g_clients.find(id);
++                if (it != g_clients.end())
++                    c = it->second;
++            }
++            if (c && c->onclose)
++                c->onclose();
++        });
++    }
++    return 0;
++}
++
++int WebSocketClient::send(const std::string& msg) {
++    if (!connected_)
++        return -1;
++    queue_out(id_, Outbound::Send, msg);
++    return static_cast<int>(msg.size());
++}
++
++void WebSocketClient::setReconnect(reconn_setting_t* setting) {
++    reconnect_ = setting != nullptr;
++    if (setting) {
++        reconnect_min_ms_ = static_cast<int>(setting->min_delay);
++        reconnect_max_ms_ = static_cast<int>(setting->max_delay);
++    }
++}
++
++void WebSocketClient::deliver_open() {
++    if (!opening_)
++        return; // closed before the page answered
++    opening_ = false;
++    connected_ = true;
++    reconnect_delay_ms_ = 0;
++    if (onopen)
++        onopen();
++}
++
++void WebSocketClient::deliver_message(const std::string& text) {
++    if (connected_ && onmessage)
++        onmessage(text);
++}
++
++void WebSocketClient::deliver_close() {
++    const bool was = connected_ || opening_;
++    connected_ = opening_ = false;
++    if (was && onclose)
++        onclose();
++    if (reconnect_)
++        schedule_reconnect();
++}
++
++void WebSocketClient::schedule_reconnect() {
++    reconnect_delay_ms_ = reconnect_delay_ms_ == 0
++                              ? reconnect_min_ms_
++                              : std::min(reconnect_delay_ms_ * 2, reconnect_max_ms_);
++    const int id = id_;
++    reconnect_timer_ = loop_->setTimeout(reconnect_delay_ms_, [id](hv::TimerID) {
++        WebSocketClient* c = nullptr;
++        {
++            std::lock_guard<std::mutex> lock(g_mutex);
++            auto it = g_clients.find(id);
++            if (it != g_clients.end())
++                c = it->second;
++        }
++        if (c && c->reconnect_ && !c->connected_ && !c->opening_) {
++            c->reconnect_timer_ = 0;
++            c->open(c->url_.c_str());
++        }
++    });
++}
++
++void ws_pump() {
++    if (!emscripten_is_main_runtime_thread())
++        return;
++
++    // HelixScreen's frames and opens/closes to the page
++    std::deque<Outbound> out;
++    {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        out.swap(g_out);
++    }
++    for (const auto& o : out) {
++        if (o.kind == Outbound::Open)
++            js_ws_open(o.id, o.text.c_str());
++        else if (o.kind == Outbound::Send)
++            js_ws_send(o.id, o.text.c_str());
++        else
++            js_ws_close(o.id);
++    }
++
++    // the page's events to the clients
++    for (int n = 0; n < 256; n++) {
++        char* ev = js_ws_take();
++        if (!ev)
++            break;
++        std::string s(ev);
++        std::free(ev);
++        const auto a = s.find('\x01');
++        const auto b = a == std::string::npos ? a : s.find('\x01', a + 1);
++        if (b == std::string::npos)
++            continue;
++        const int id = std::atoi(s.substr(0, a).c_str());
++        const char kind = s[a + 1];
++        WebSocketClient* c = nullptr;
++        {
++            std::lock_guard<std::mutex> lock(g_mutex);
++            auto it = g_clients.find(id);
++            if (it != g_clients.end())
++                c = it->second;
++        }
++        if (!c)
++            continue;
++        if (kind == 'o')
++            c->deliver_open();
++        else if (kind == 'm')
++            c->deliver_message(s.substr(b + 1));
++        else if (kind == 'c')
++            c->deliver_close();
++    }
++
++    // deferred work, then the timers that are due
++    std::deque<std::function<void()>> tasks;
++    {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        tasks.swap(g_tasks);
++    }
++    for (auto& t : tasks)
++        t();
++
++    const auto now = Clock::now();
++    std::vector<std::pair<hv::TimerID, std::function<void(hv::TimerID)>>> due;
++    {
++        std::lock_guard<std::mutex> lock(g_mutex);
++        for (auto it = g_timers.begin(); it != g_timers.end();) {
++            if (it->due > now) {
++                ++it;
++                continue;
++            }
++            due.emplace_back(it->id, it->cb);
++            if (it->period_ms > 0) {
++                it->due = now + std::chrono::milliseconds(it->period_ms);
++                ++it;
++            } else {
++                it = g_timers.erase(it);
++            }
++        }
++    }
++    for (auto& [id, cb] : due)
++        cb(id);
++}
++
++} // namespace helix::wasm
+diff --git a/wasm/wasm_ws_client.h b/wasm/wasm_ws_client.h
+new file mode 100644
+index 00000000..0e7cb42e
+--- /dev/null
++++ b/wasm/wasm_ws_client.h
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// HelixScreen in WebAssembly (kiln-sim): the WebSocket under MoonrakerClient.
++//
++// On a device MoonrakerClient is a libhv WebSocketClient (a socket and an
++// event loop thread). In the browser there is no socket to the printer: the
++// page's simulator answers the JSON-RPC itself. This class has the part of
++// libhv's WebSocketClient API that MoonrakerClient and its request tracker
++// use; frames go to the page as text (Module.helixWs.send) and come back
++// through a queue the page fills. Everything (onopen/onmessage/onclose,
++// timers, runInLoop) runs on the browser's main thread from ws_pump(), which
++// the main loop calls between LVGL frames: the "loop thread" of libhv's
++// model is the main thread at a quiet point.
++#pragma once
++
++#include "hv/WebSocketClient.h" // only the types: TimerID, HttpRequestPtr, http_headers, reconn_setting_t
++
++#include <functional>
++#include <memory>
++#include <string>
++
++namespace helix::wasm {
++
++/// What libhv's channel tells MoonrakerClient about a failed connect: no
++/// socket here, so no error and no fd
++struct Channel {
++    int error() const {
++        return 0;
++    }
++    int fd() const {
++        return -1;
++    }
++};
++
++/// The event loop MoonrakerClient asks its WebSocketClient for: timers and
++/// deferred work, run by ws_pump() on the main thread
++class Loop {
++  public:
++    hv::TimerID setInterval(int ms, std::function<void(hv::TimerID)> cb);
++    hv::TimerID setTimeout(int ms, std::function<void(hv::TimerID)> cb);
++    void killTimer(hv::TimerID id);
++    void runInLoop(std::function<void()> fn);
++    void queueInLoop(std::function<void()> fn) {
++        runInLoop(std::move(fn));
++    }
++};
++
++class WebSocketClient {
++  public:
++    explicit WebSocketClient(hv::EventLoopPtr loop = nullptr);
++    virtual ~WebSocketClient();
++
++    WebSocketClient(const WebSocketClient&) = delete;
++    WebSocketClient& operator=(const WebSocketClient&) = delete;
++
++    int open(const char* url, const http_headers& headers = DefaultHeaders);
++    int close(bool stop_reconnect = true);
++    int send(const std::string& msg);
++    bool isConnected() const {
++        return connected_;
++    }
++
++    void setConnectTimeout(int ms) {
++        connect_timeout_ms_ = ms;
++    }
++    void setPingInterval(int) {}
++    void setReconnect(reconn_setting_t* setting);
++    void setHttpRequest(const HttpRequestPtr& req) {
++        http_req_ = req;
++    }
++
++    std::shared_ptr<Loop> loop() {
++        return loop_;
++    }
++    std::shared_ptr<Channel> channel_ref() {
++        return nullptr;
++    }
++
++    std::function<void()> onopen;
++    std::function<void(const std::string&)> onmessage;
++    std::function<void()> onclose;
++
++    // From ws_pump(): the page's events for this client
++    void deliver_open();
++    void deliver_message(const std::string& text);
++    void deliver_close();
++
++  private:
++    void schedule_reconnect();
++
++    int id_;
++    std::shared_ptr<Loop> loop_;
++    HttpRequestPtr http_req_;
++    std::string url_;
++    bool connected_ = false;
++    bool opening_ = false;
++    bool reconnect_ = false;
++    int reconnect_min_ms_ = 200;
++    int reconnect_max_ms_ = 2000;
++    int reconnect_delay_ms_ = 0;
++    hv::TimerID reconnect_timer_ = 0;
++    int connect_timeout_ms_ = 10000;
++};
++
++/// Run the WebSocket events, timers and deferred work that are due; the main
++/// loop calls it once per iteration
++void ws_pump();
++
++} // namespace helix::wasm

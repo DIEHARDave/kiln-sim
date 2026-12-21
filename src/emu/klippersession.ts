@@ -33,6 +33,8 @@ export interface KlipperSession {
   moon(client: number, op: 'open' | 'send' | 'close', text?: string): void;
   /** Where Moonraker's events for HelixScreen go */
   onMoon: ((e: MoonEvent) => void) | null;
+  /** One of HelixScreen's HTTP requests to Moonraker */
+  http(method: string, url: string, contentType: string, body: Uint8Array): Promise<{ status: number; type: string; body: Uint8Array }>;
 }
 
 /** Can this browser run it? (klippy needs JSPI: WebAssembly.Suspending) */
@@ -44,6 +46,8 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
   const worker = new Worker(new URL('./klipper.worker.ts', import.meta.url), { type: 'module' });
   const send = (m: ToKlipper) => worker.postMessage(m);
   let session: KlipperSession;
+  const httpWaiting = new Map<number, (r: { status: number; type: string; body: Uint8Array }) => void>();
+  let httpId = 1;
   worker.onmessage = (e: MessageEvent<FromKlipper>) => {
     const m = e.data;
     if (m.kind === 'stage') o.onStage?.(m.text);
@@ -53,6 +57,7 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
     else if (m.kind === 'exit') o.onExit?.(m.result);
     else if (m.kind === 'world') o.onWorld?.(m);
     else if (m.kind === 'moon') session.onMoon?.(m);
+    else if (m.kind === 'http') { httpWaiting.get(m.id)?.(m); httpWaiting.delete(m.id); }
   };
   worker.onerror = (e) => o.onExit?.(`could not start: ${e.message}`);
   send({ kind: 'start', pyodide: o.pyodide, speed: o.speed, motors: o.motors ?? 'demo', plantModel: !!o.plantModel });
@@ -62,6 +67,11 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
     setSpeed: (speed) => send({ kind: 'speed', speed }),
     moon: (client, op, text) => send({ kind: 'moon', client, op, text }),
     onMoon: null,
+    http: (method, url, contentType, body) => new Promise((resolve) => {
+      const id = httpId++;
+      httpWaiting.set(id, resolve);
+      worker.postMessage({ kind: 'http', id, method, url, contentType, body } satisfies ToKlipper);
+    }),
   };
   return session;
 }

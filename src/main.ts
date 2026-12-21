@@ -24,6 +24,7 @@ import { EmulatedPrinter, KlippyTransport, withActiveExtruder } from './emu/emup
 import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
 import { helixSupported } from './helix/helixscreen';
+import { ensureIsolated } from './coi';
 
 const SPEEDS = [1, 5, 20, 100];
 
@@ -38,6 +39,10 @@ function makePrinter(profile: PrinterProfile): SimPrinter {
 }
 
 const params = new URLSearchParams(location.search);
+// HelixScreen needs shared memory: on a host that doesn't isolate the page,
+// isolate it first (a service worker and one reload: src/coi.ts), before
+// klippy has booted (it reloads at once)
+if (params.get('screen') === 'helix' && params.get('engine') === 'klipper') void ensureIsolated();
 // ?engine=emulated: the Creator 5 Pro's real firmware (stage B, motor
 // control) on the emulated board, with klippy in lockstep (src/emu/)
 // The kilnos.org build (vite.site.config.ts) has only the simulated
