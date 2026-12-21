@@ -461,33 +461,37 @@ const kilnConfig = deltaProfile
 // and memory limits on Moonraker and HelixScreen, as slow and as small as
 // on the printer, so what strains the printer strains them here; and the
 // Host load card. Live: nothing restarts
-const HOST_LABELS: Record<string, string> = { off: 'Off', t1: 'T1 host', v400: 'V400 host' };
-// The printer's host (the Simulator Settings card): klippy's work charged
-// to the printer's clock at that host's speed (kiln_lockstep.py), and with
-// server/ Moonraker's and HelixScreen's CPU and memory limited to it
-// (server/limits.py). Off: this machine's speed, no limits
-let printerHost = localStorage.getItem('kiln-sim.host') ?? 'off';
-if (!(printerHost in HOST_LABELS)) printerHost = 'off';
+const HOST_NAMES: Record<string, string> = { t1: 'T1 host', v400: 'V400 host' };
+// The printer's host (the Simulator Settings card), on or off for the
+// printer on the page (the hosts measured: the T1's and the V400's): on,
+// klippy's work is charged to the printer's clock at that host's speed
+// (kiln_lockstep.py), and with server/ Moonraker's and HelixScreen's CPU
+// and memory are limited to it (server/limits.py). Off: this machine's
+// speed, no limits. Kept per printer
+const ownHost: string | null = ({ flsunt1: 't1', flsunv400: 'v400' } as Record<string, string>)[profile.id] ?? null;
+const hostKey = `kiln-sim.host.${profile.id}`;
+let printerHost = ownHost && localStorage.getItem(hostKey) === 'on' ? ownHost : 'off';
 let limitsOn = false;
 let klippyLoad: { here: number; host: number; at: number } | null = null;
 const chargeHost = () => (printerHost === 'off' ? null : printerHost);
 function pickHost(v: string): void {
-  printerHost = v;
-  localStorage.setItem('kiln-sim.host', v);
+  printerHost = v === 'on' && ownHost ? ownHost : 'off';
+  localStorage.setItem(hostKey, printerHost === 'off' ? 'off' : 'on');
   session?.setHost(chargeHost());
   ksession?.setHost(chargeHost());
-  if (limitsOn) setHost(v).catch((e) => panel.notify(`Couldn't limit the containers: ${e}`));
+  if (limitsOn) setHost(printerHost).catch((e) => panel.notify(`Couldn't limit the containers: ${e}`));
   paceListeners.forEach((f) => f());
 }
-const hostRow = emulated ? settingRow('Printer host', segment(Object.entries(HOST_LABELS), () => printerHost, pickHost, 'Printer host'),
-  "klippy's work takes printer time as on that printer's host (measured on it): a host too slow for what it runs is late, as on the printer. With server/, Moonraker and HelixScreen get its CPU and memory too. Live: nothing restarts") : null;
+const hostRow = emulated && ownHost ? settingRow('Printer host',
+  segment([['off', 'Off'], ['on', 'On']], () => (printerHost === 'off' ? 'off' : 'on'), pickHost, 'Printer host'),
+  `On: klippy's work takes printer time as on the ${HOST_NAMES[ownHost]} (measured on it): a host too slow for what it runs is late, as on the printer. With server/, Moonraker and HelixScreen get its CPU and memory too. Live: nothing restarts`) : null;
 const loadCard = emulated ? cards.add('hostload', 'Host load', ICONS.load) : null;
 if (loadCard) {
   hostLoadCard(loadCard, {
     klippy: () => (klippyLoad && performance.now() - klippyLoad.at < 5000 ? klippyLoad : null),
     containers: () => limitsOn,
     helixContainer: () => `kiln-sim-helix-${helixVersion}-${profile.screen.w}x${profile.screen.h}`,
-    hostName: () => HOST_LABELS[printerHost] ?? printerHost,
+    hostName: () => HOST_NAMES[printerHost] ?? 'Off',
     charged: () => printerHost !== 'off',
   });
 }
