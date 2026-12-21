@@ -1,12 +1,20 @@
-// The 3D view of a linear delta (the FLSun T1, V400): three towers on a round
-// base, a carriage on each, a pair of arms from each carriage to the
-// effector, and a fixed round bed. The bed stays put; the effector moves
-// in X, Y and Z, and the carriages ride at the heights Klipper's delta
-// kinematics give for the nozzle's position.
+// The 3D view of a linear delta (the FLSun T1, V400): three towers, a
+// carriage on each, a pair of arms from each carriage to the effector, and
+// a fixed round bed. The bed stays put; the effector moves in X, Y and Z,
+// and the carriages ride at the heights Klipper's delta kinematics give for
+// the nozzle's position.
+//
+// The T1 gets its cabinet: a black shell, six-sided in plan (a wide front,
+// clipped front corners, two long sides meeting at a narrow back), tinted
+// glass on the front door and the sides, the logo over the door, the
+// touchscreen under it; inside, black towers and arms, the spool hanging
+// under the top, the cooling hose down to the head, an LED strip on the
+// right tower and a gold PEI bed. The V400 keeps the open frame: a base and
+// a top plate round the towers.
 //
 // Coordinates as scene.ts: printer X -> three x, printer Y -> three -z,
 // printer Z -> three y (up). The bed's surface is at y 0 (the nozzle's
-// Z 0). Proportions are a sketch of the T1, scaled by each printer's
+// Z 0). Proportions follow photos of the T1, scaled by each printer's
 // geometry, not measured.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
@@ -15,6 +23,7 @@ import * as THREE from 'three';
 import type { PrinterProfile } from '../sim/profiles';
 import { carriages, towers } from '../sim/delta';
 
+// the open frame (the V400)
 const C = {
   frame: 0x566079,
   rail: 0x9aa3b2,
@@ -24,15 +33,60 @@ const C = {
   effector: 0x4c566a,
   accent: 0x88c0d0,
   bedPlate: 0x23262d,
-  bedSurface: 0x2a2d33, // the T1's black PEI
+  bedSurface: 0x2a2d33,
+  hotend: 0x8a919e,
+};
+// the T1: black throughout
+const T = {
+  shell: 0x141519,
+  trim: 0x1f2126,
+  glass: 0x262c34,
+  tower: 0x24262b,
+  rail: 0x4a4f58,
+  carriage: 0x1b1c20,
+  arm: 0x18191c,
+  joint: 0x9aa0aa,
+  head: 0x18191d,
+  bedPlate: 0x1a1b1f,
+  pei: 0x9c8550,
+  hose: 0xdedfe2,
+  spool: 0x2f63d1,
+  led: 0xf2f6ff,
   hotend: 0x8a919e,
 };
 const EFFECTOR_R = 40;      // the arms' joints on the effector, from its center
 const JOINT_ABOVE = 32;     // the effector's joints above the nozzle tip
 const ARM_SPREAD = 50;      // the two arms of a pair, apart
 const RAIL_OUT = 22;        // the tower's rail behind the carriage's joints
-const BASE_H = 90;          // the base under the bed
-const TOP_MARGIN = 45;      // the top plate above the carriages' highest point
+const BASE_H = 90;          // the open frame's base under the bed
+const TOP_MARGIN = 45;      // the top above the carriages' highest point
+const T1_FLOOR = -112;      // the T1's cabinet: its floor under the bed
+const T1_PLINTH = -20;      // the top of its base (the floor inside)
+
+// A canvas texture, drawn once (none where there's no DOM, as in the tests)
+function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return null;
+  draw(ctx);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function logoTexture(): THREE.Texture | null {
+  return canvasTexture(512, 128, (c) => {
+    c.fillStyle = '#f2f2f2';
+    c.font = 'bold 96px "Noto Sans", "Arial Black", sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('FLSUN', 256, 68);
+  });
+}
 
 export class DeltaModel {
   root = new THREE.Group();
@@ -48,57 +102,122 @@ export class DeltaModel {
   readonly fixedBed = true;
 
   private profile: PrinterProfile;
+  private t1: boolean;
   private towerXY: [number, number][];
   private carriageMeshes: THREE.Group[] = [];
   private arms: THREE.Mesh[] = [];
+  private balls: THREE.Mesh[] = [];
   private armMat: THREE.MeshStandardMaterial;
+  private topH: number;
+  // the T1's cooling hose: rebuilt when the head has moved
+  private hose: THREE.Mesh | null = null;
+  private hoseMat: THREE.MeshStandardMaterial | null = null;
+  private hoseAt = new THREE.Vector3(1e9, 0, 0);
 
   constructor(profile: PrinterProfile) {
     this.profile = profile;
+    this.t1 = profile.id === 'flsunt1';
     const g = profile.delta!;
     const mat = (color: number, extra: Partial<THREE.MeshStandardMaterialParameters> = {}) =>
       new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.2, ...extra });
     this.towerXY = towers(g);
     const jointR = g.radius + EFFECTOR_R;     // the carriages' joints, from the center
     const railR = jointR + RAIL_OUT;
-    const topH = g.endstopZ + Math.sqrt(g.arm * g.arm - g.radius * g.radius) + JOINT_ABOVE + TOP_MARGIN;
+    this.topH = g.endstopZ + Math.sqrt(g.arm * g.arm - g.radius * g.radius) + JOINT_ABOVE + TOP_MARGIN;
+    const topH = this.topH;
+    const K = this.t1 ? T : C;
 
-    // base and top: rounded triangles around the towers
-    const plate = (h: number, y: number) => {
-      const shape = new THREE.Shape();
-      const corners = this.towerXY.map(([x, yy]) => {
-        const s = railR / g.radius + 0.12;
-        return new THREE.Vector2(x * s, yy * s);
-      });
-      corners.forEach((p, i) => (i ? shape.lineTo(p.x, p.y) : shape.moveTo(p.x, p.y)));
-      shape.closePath();
-      const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: true, bevelSize: 18, bevelThickness: 4, bevelSegments: 4 });
-      geo.rotateX(-Math.PI / 2); // the shape's x, y -> three x, -z; depth -> up
-      const m = new THREE.Mesh(geo, mat(C.frame));
-      m.position.y = y;
-      return m;
-    };
-    this.root.add(plate(BASE_H - 12, -BASE_H));
-    this.root.add(plate(30, topH));
+    if (this.t1) this.buildCabinet(g.printRadius, railR, mat);
+    else {
+      // base and top: rounded triangles around the towers
+      const plate = (h: number, y: number) => {
+        const shape = new THREE.Shape();
+        const corners = this.towerXY.map(([x, yy]) => {
+          const s = railR / g.radius + 0.12;
+          return new THREE.Vector2(x * s, yy * s);
+        });
+        corners.forEach((p, i) => (i ? shape.lineTo(p.x, p.y) : shape.moveTo(p.x, p.y)));
+        shape.closePath();
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: true, bevelSize: 18, bevelThickness: 4, bevelSegments: 4 });
+        geo.rotateX(-Math.PI / 2); // the shape's x, y -> three x, -z; depth -> up
+        const m = new THREE.Mesh(geo, mat(C.frame));
+        m.position.y = y;
+        return m;
+      };
+      this.root.add(plate(BASE_H - 12, -BASE_H));
+      this.root.add(plate(30, topH));
+    }
 
     // towers: a rail each, from the base to the top
-    const railH = topH + BASE_H;
+    const bottom = this.t1 ? T1_PLINTH : -BASE_H;
+    const railH = topH - bottom;
     for (const [x, y] of this.towerXY) {
       const s = railR / g.radius;
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(30, railH, 30), mat(C.rail, { metalness: 0.6, roughness: 0.35 }));
-      rail.position.set(x * s, railH / 2 - BASE_H, -y * s);
-      rail.rotation.y = Math.atan2(y, x);
-      this.root.add(rail);
+      const tower = new THREE.Group();
+      tower.position.set(x * s, bottom + railH / 2, -y * s);
+      tower.rotation.y = -Math.atan2(-y, x);
+      if (this.t1) {
+        // a black channel, its rail on the inner face
+        tower.add(new THREE.Mesh(new THREE.BoxGeometry(22, railH, 46), mat(T.tower, { roughness: 0.7 })));
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(4, railH - 40, 14), mat(T.rail, { metalness: 0.6, roughness: 0.35 }));
+        rail.position.x = -13;
+        tower.add(rail);
+      } else {
+        tower.add(new THREE.Mesh(new THREE.BoxGeometry(30, railH, 30), mat(C.rail, { metalness: 0.6, roughness: 0.35 })));
+      }
+      this.root.add(tower);
+    }
+
+    if (this.t1) {
+      // the cross bars between the back tower and each front one
+      const s = railR / g.radius;
+      const back = this.towerXY[2];
+      for (const t of [this.towerXY[0], this.towerXY[1]]) {
+        const a = new THREE.Vector3(t[0] * s, 0, -t[1] * s);
+        const b = new THREE.Vector3(back[0] * s, 0, -back[1] * s);
+        const d = b.clone().sub(a);
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(d.length(), 34, 10), mat(T.tower, { roughness: 0.7 }));
+        bar.position.copy(a).addScaledVector(d, 0.5);
+        bar.position.y = topH * 0.47;
+        bar.rotation.y = -Math.atan2(d.z, d.x);
+        // outside the carriages' path: pushed out from the center
+        const out = bar.position.clone().setY(0).normalize().multiplyScalar(12);
+        bar.position.add(out);
+        this.root.add(bar);
+      }
+      // the LED strip down the right (B) tower's inner face
+      const [bx, by] = this.towerXY[1];
+      const strip = new THREE.Group();
+      strip.position.set(bx * s, bottom + railH * 0.55, -by * s);
+      strip.rotation.y = Math.atan2(by, bx);
+      const led = new THREE.Mesh(
+        new THREE.BoxGeometry(3, railH * 0.7, 6),
+        new THREE.MeshStandardMaterial({ color: T.led, emissive: new THREE.Color(T.led), emissiveIntensity: 1.6 }),
+      );
+      led.position.set(-12, 0, 17);   // on the inner face, beside the rail
+      strip.add(led);
+      this.root.add(strip);
+      const glow = new THREE.PointLight(0xe8eeff, 0.9, 0, 0);
+      glow.position.set(bx * s * 0.75, topH * 0.6, -by * s * 0.75);
+      this.root.add(glow);
     }
 
     // the bed: a round plate on the base, its surface at y 0
     const bedR = g.printRadius + 12;
-    const plateMesh = new THREE.Mesh(new THREE.CylinderGeometry(bedR, bedR, 6, 96), mat(C.bedPlate));
+    const plateMesh = new THREE.Mesh(new THREE.CylinderGeometry(bedR + (this.t1 ? 6 : 0), bedR + (this.t1 ? 6 : 0), 6, 96), mat(K.bedPlate));
     plateMesh.position.y = -9;
-    this.bedHeat = mat(C.bedSurface, { emissive: new THREE.Color(0xff4010), emissiveIntensity: 0, roughness: 0.8 });
+    this.bedHeat = this.t1
+      ? mat(T.pei, { metalness: 0.45, roughness: 0.55, emissive: new THREE.Color(0xff4010), emissiveIntensity: 0 })
+      : mat(C.bedSurface, { emissive: new THREE.Color(0xff4010), emissiveIntensity: 0, roughness: 0.8 });
     const surface = new THREE.Mesh(new THREE.CylinderGeometry(bedR - 2, bedR - 2, 6, 96), this.bedHeat);
     surface.position.y = -3;
     this.bed.add(plateMesh, surface);
+    if (this.t1) {
+      // the bed's stand under it, down to the floor
+      const stand = new THREE.Mesh(new THREE.CylinderGeometry(60, 70, -12 - T1_PLINTH, 32), mat(T.trim));
+      stand.position.y = (T1_PLINTH - 12) / 2;
+      this.bed.add(stand);
+    }
     this.root.add(this.bed);
 
     // carriages
@@ -106,7 +225,7 @@ export class DeltaModel {
       const [x, y] = this.towerXY[i];
       const c = new THREE.Group();
       const s = (jointR + RAIL_OUT / 2) / g.radius;
-      const body = new THREE.Mesh(new THREE.BoxGeometry(26, 60, ARM_SPREAD + 24), mat(C.carriage));
+      const body = new THREE.Mesh(new THREE.BoxGeometry(this.t1 ? 20 : 26, this.t1 ? 48 : 60, ARM_SPREAD + (this.t1 ? 16 : 24)), mat(K.carriage));
       c.add(body);
       c.position.set(x * s, 0, -y * s);
       c.rotation.y = Math.atan2(y, x);
@@ -115,35 +234,304 @@ export class DeltaModel {
     }
 
     // the effector and the hotend (the nozzle tip at the group's origin)
-    const eff = new THREE.Mesh(new THREE.CylinderGeometry(EFFECTOR_R + 8, EFFECTOR_R + 8, 10, 6), mat(C.effector));
-    eff.position.y = JOINT_ABOVE;
-    eff.rotation.y = Math.PI / 6;
-    const hotend = new THREE.Mesh(new THREE.CylinderGeometry(9, 11, JOINT_ABOVE - 6, 24), mat(C.hotend, { metalness: 0.7, roughness: 0.3 }));
-    hotend.position.y = (JOINT_ABOVE - 6) / 2 + 4;
     this.nozzleTip = mat(0xd9a441, { metalness: 0.8, roughness: 0.3, emissive: new THREE.Color(0xff5a1a), emissiveIntensity: 0 });
     const tip = new THREE.Mesh(new THREE.ConeGeometry(4, 6, 20), this.nozzleTip);
     tip.rotation.x = Math.PI;
     tip.position.y = 3;
-    // the part-cooling fan on the effector
-    const fanBox = new THREE.Mesh(new THREE.BoxGeometry(34, 34, 10), mat(C.effector));
-    fanBox.position.set(0, JOINT_ABOVE + 26, 0);
     const blade = new THREE.Mesh(new THREE.BoxGeometry(28, 1.5, 4), mat(C.accent));
     const blade2 = blade.clone();
     blade2.rotation.y = Math.PI / 2;
     this.fanBlades.add(blade, blade2);
     this.fanBlades.rotation.x = Math.PI / 2;
-    this.fanBlades.position.set(0, JOINT_ABOVE + 26, 5.5);
-    this.head.add(eff, hotend, tip, fanBox, this.fanBlades);
+    if (this.t1) this.buildT1Head(tip, mat);
+    else {
+      const eff = new THREE.Mesh(new THREE.CylinderGeometry(EFFECTOR_R + 8, EFFECTOR_R + 8, 10, 6), mat(C.effector));
+      eff.position.y = JOINT_ABOVE;
+      eff.rotation.y = Math.PI / 6;
+      const hotend = new THREE.Mesh(new THREE.CylinderGeometry(9, 11, JOINT_ABOVE - 6, 24), mat(C.hotend, { metalness: 0.7, roughness: 0.3 }));
+      hotend.position.y = (JOINT_ABOVE - 6) / 2 + 4;
+      // the part-cooling fan on the effector
+      const fanBox = new THREE.Mesh(new THREE.BoxGeometry(34, 34, 10), mat(C.effector));
+      fanBox.position.set(0, JOINT_ABOVE + 26, 0);
+      this.fanBlades.position.set(0, JOINT_ABOVE + 26, 5.5);
+      this.head.add(eff, hotend, tip, fanBox, this.fanBlades);
+    }
     this.root.add(this.head);
 
-    // the arms: a pair a tower, unit-length cylinders stretched each frame
-    this.armMat = mat(C.arm, { metalness: 0.3, roughness: 0.5 });
+    // the arms: a pair a tower, unit-length cylinders stretched each frame,
+    // a ball joint at each end on the T1
+    this.armMat = mat(K.arm, { metalness: 0.3, roughness: 0.5 });
+    const ballMat = mat(T.joint, { metalness: 0.8, roughness: 0.25 });
     for (let i = 0; i < 6; i++) {
-      const arm = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 1, 10), this.armMat);
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(this.t1 ? 4 : 3, this.t1 ? 4 : 3, 1, 12), this.armMat);
       this.arms.push(arm);
       this.root.add(arm);
+      if (this.t1)
+        for (let k = 0; k < 2; k++) {
+          const ball = new THREE.Mesh(new THREE.SphereGeometry(5.5, 14, 10), ballMat);
+          this.balls.push(ball);
+          this.root.add(ball);
+        }
+    }
+
+    if (this.t1) {
+      // the spool, hanging under the top, its axis across
+      const spool = new THREE.Group();
+      const flange = mat(0x1c1d21, { roughness: 0.5 });
+      for (const x of [-34, 34]) {
+        const f = new THREE.Mesh(new THREE.CylinderGeometry(100, 100, 4, 64), flange);
+        f.rotation.z = Math.PI / 2;
+        f.position.x = x;
+        spool.add(f);
+      }
+      const fil = new THREE.Mesh(new THREE.CylinderGeometry(88, 88, 64, 64), mat(T.spool, { roughness: 0.45 }));
+      fil.rotation.z = Math.PI / 2;
+      spool.add(fil);
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(6, 6, 120, 16), mat(T.rail, { metalness: 0.7, roughness: 0.3 }));
+      rod.rotation.z = Math.PI / 2;
+      spool.add(rod);
+      spool.position.set(0, topH - 120, -60);
+      this.root.add(spool);
+      // the hose
+      const stripes = canvasTexture(64, 8, (c) => {
+        c.fillStyle = '#e4e5e8';
+        c.fillRect(0, 0, 64, 8);
+        c.fillStyle = '#9a9ca2';
+        for (let x = 0; x < 64; x += 8) c.fillRect(x, 0, 3, 8);
+      });
+      if (stripes) {
+        stripes.wrapS = stripes.wrapT = THREE.RepeatWrapping;
+        stripes.repeat.set(70, 1);
+      }
+      this.hoseMat = mat(T.hose, { roughness: 0.6, metalness: 0.05, ...(stripes ? { map: stripes } : {}) });
     }
     this.update([0, 0, g.endstopZ - 50, 0], 0);
+  }
+
+  // The T1's cabinet round the frame
+  private buildCabinet(printRadius: number, railR: number,
+    mat: (color: number, extra?: Partial<THREE.MeshStandardMaterialParameters>) => THREE.MeshStandardMaterial): void {
+    const topH = this.topH;
+    // the plan (printer x, y; the front is -y): the front, the clipped
+    // corners, the two long sides, the narrow back
+    const fy = -(printRadius + 40);
+    const fw = railR * Math.cos(Math.PI / 6) + 28;
+    const clip = 34;
+    const by = railR + 42, bw = 46;
+    const plan: [number, number][] = [
+      [-fw + clip, fy], [fw - clip, fy], [fw, fy + clip * 1.2], [bw, by], [-bw, by], [-fw, fy + clip * 1.2],
+    ];
+    // 0: front, 1: right corner, 2: right side, 3: back, 4: left side, 5: left corner
+    const kinds = ['glass', 'shell', 'glass', 'shell', 'glass', 'shell'] as const;
+    const shape = new THREE.Shape(plan.map(([x, y]) => new THREE.Vector2(x, y)));
+    const slab = (h: number, y: number, m: THREE.Material, bevel = 6) => {
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: true, bevelSize: bevel, bevelThickness: 3, bevelSegments: 3 });
+      geo.rotateX(-Math.PI / 2);
+      const s = new THREE.Mesh(geo, m);
+      s.position.y = y;
+      return s;
+    };
+    const shell = mat(T.shell, { roughness: 0.45, metalness: 0.25 });
+    const capH = 62;
+    const capY = topH - 22;
+    this.root.add(slab(T1_PLINTH - T1_FLOOR, T1_FLOOR, shell));
+    this.root.add(slab(capH, capY, shell, 8));
+    // the floor inside
+    const floor = slab(2, T1_PLINTH, mat(T.bedPlate, { roughness: 0.8 }), 0);
+    this.root.add(floor);
+
+    // the walls: glass or the black shell, each edge of the plan
+    const wallLo = T1_PLINTH, wallHi = capY;
+    const wallH = wallHi - wallLo;
+    const glass = new THREE.MeshStandardMaterial({
+      color: T.glass, transparent: true, opacity: 0.24, roughness: 0.08, metalness: 0.3,
+      side: THREE.DoubleSide, depthWrite: false,
+    });
+    const post = mat(T.shell, { roughness: 0.45, metalness: 0.25 });
+    for (let i = 0; i < plan.length; i++) {
+      const [x1, y1] = plan[i];
+      const [x2, y2] = plan[(i + 1) % plan.length];
+      const ax = x1, az = -y1, bx = x2, bz = -y2;
+      const len = Math.hypot(bx - ax, bz - az);
+      const ang = -Math.atan2(bz - az, bx - ax);
+      const mid = new THREE.Vector3((ax + bx) / 2, wallLo + wallH / 2, (az + bz) / 2);
+      if (kinds[i] === 'glass') {
+        const pane = new THREE.Mesh(new THREE.PlaneGeometry(len - 24, wallH - 16), glass);
+        pane.position.copy(mid);
+        pane.rotation.y = ang;
+        pane.renderOrder = 2;
+        this.root.add(pane);
+        // the frame round the pane
+        const frame = new THREE.Group();
+        frame.position.copy(mid);
+        frame.rotation.y = ang;
+        const fm = mat(T.trim, { roughness: 0.5 });
+        for (const yy of [-(wallH / 2) + 6, wallH / 2 - 6]) {
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(len, 12, 6), fm);
+          bar.position.y = yy;
+          frame.add(bar);
+        }
+        this.root.add(frame);
+        if (i === 0) this.buildFront(frame, len, wallH, mat);
+      } else {
+        // an opaque panel, rounded a little outward
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(len, wallH, 8), shell);
+        panel.position.copy(mid);
+        panel.rotation.y = ang;
+        // set it back half its thickness, outward
+        const n = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), ang);
+        panel.position.addScaledVector(n, 2);
+        this.root.add(panel);
+      }
+      // a post at each corner
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, wallH, 16), post);
+      p.position.set(ax, wallLo + wallH / 2, az);
+      this.root.add(p);
+    }
+
+    // feet
+    const foot = mat(0x0c0c0e, { roughness: 0.9 });
+    for (const [x, y] of [[-fw + 40, fy + 20], [fw - 40, fy + 20], [0, by - 30]]) {
+      const f = new THREE.Mesh(new THREE.CylinderGeometry(16, 18, 10, 20), foot);
+      f.position.set(x, T1_FLOOR - 4, -y);
+      this.root.add(f);
+    }
+
+    // the logo on the cap, over the door
+    const logo = logoTexture();
+    if (logo) {
+      const l = new THREE.Mesh(new THREE.PlaneGeometry(150, 37.5), new THREE.MeshBasicMaterial({ map: logo, transparent: true }));
+      l.position.set(0, capY + capH / 2 - 6, -fy + 10);
+      this.root.add(l);
+    }
+
+    // the touchscreen: under the door, standing out, leaning back
+    const screen = new THREE.Group();
+    screen.add(new THREE.Mesh(new THREE.BoxGeometry(118, 74, 12), mat(0x0e0f12, { roughness: 0.4 })));
+    const ui = canvasTexture(256, 160, (c) => {
+      c.fillStyle = '#0b0d12';
+      c.fillRect(0, 0, 256, 160);
+      c.fillStyle = '#16202c';
+      c.fillRect(0, 0, 34, 160);
+      c.fillStyle = '#2aa7c9';
+      for (let i = 0; i < 5; i++) c.fillRect(10, 14 + i * 28, 14, 14);
+      c.fillStyle = '#1b2633';
+      c.fillRect(44, 14, 96, 92);
+      c.fillRect(148, 14, 98, 42);
+      c.fillRect(148, 64, 98, 42);
+      c.fillRect(44, 116, 202, 32);
+      c.fillStyle = '#3fd38a';
+      c.beginPath();
+      c.arc(92, 60, 26, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#cfd6e0';
+      c.font = 'bold 15px sans-serif';
+      c.fillText('210°', 160, 42);
+      c.fillText('60°', 160, 92);
+    });
+    const face = new THREE.Mesh(
+      new THREE.PlaneGeometry(104, 62),
+      ui ? new THREE.MeshBasicMaterial({ map: ui }) : new THREE.MeshBasicMaterial({ color: 0x10151c }),
+    );
+    face.position.z = 6.2;
+    screen.add(face);
+    screen.position.set(0, (T1_FLOOR + T1_PLINTH) / 2 + 6, -fy + 26);
+    screen.rotation.x = -0.28;
+    this.root.add(screen);
+    // its arm into the base
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(40, 14, 30), mat(0x0e0f12));
+    arm.position.set(0, (T1_FLOOR + T1_PLINTH) / 2, -fy + 12);
+    this.root.add(arm);
+  }
+
+  // The front door's dotted bands (top and bottom) and its hinge tabs
+  private buildFront(frame: THREE.Group, len: number, wallH: number,
+    mat: (color: number, extra?: Partial<THREE.MeshStandardMaterialParameters>) => THREE.MeshStandardMaterial): void {
+    const dots = canvasTexture(512, 48, (c) => {
+      c.clearRect(0, 0, 512, 48);
+      for (let row = 0; row < 6; row++)
+        for (let x = 4; x < 512; x += 8) {
+          c.fillStyle = `rgba(235,238,245,${0.9 - row * 0.13})`;
+          c.beginPath();
+          c.arc(x + (row % 2) * 4, 4 + row * 8, 2, 0, Math.PI * 2);
+          c.fill();
+        }
+    });
+    if (dots) {
+      const band = (y: number, flip: boolean) => {
+        const m = new THREE.Mesh(
+          new THREE.PlaneGeometry(len - 30, 36),
+          new THREE.MeshBasicMaterial({ map: dots, transparent: true, depthWrite: false }),
+        );
+        m.position.set(0, y, 1.5);
+        if (flip) m.rotation.z = Math.PI;
+        m.renderOrder = 3;
+        frame.add(m);
+      };
+      band(wallH / 2 - 32, false);
+      band(-wallH / 2 + 32, true);
+    }
+    const tab = mat(T.trim, { roughness: 0.5 });
+    for (const y of [wallH * 0.3, -wallH * 0.3]) {
+      const t = new THREE.Mesh(new THREE.BoxGeometry(8, 40, 8), tab);
+      t.position.set(-len / 2 + 14, y, 4);
+      frame.add(t);
+    }
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(8, 60, 10), tab);
+    handle.position.set(len / 2 - 14, 0, 5);
+    frame.add(handle);
+  }
+
+  // The T1's head: the effector, a rounded black body over it with the
+  // logo, the hotend under it (the fan blades stay inside, for the scene)
+  private buildT1Head(tip: THREE.Mesh,
+    mat: (color: number, extra?: Partial<THREE.MeshStandardMaterialParameters>) => THREE.MeshStandardMaterial): void {
+    const black = mat(T.head, { roughness: 0.4, metalness: 0.15 });
+    const eff = new THREE.Mesh(new THREE.CylinderGeometry(EFFECTOR_R + 6, EFFECTOR_R + 6, 9, 6), black);
+    eff.position.y = JOINT_ABOVE;
+    eff.rotation.y = Math.PI / 6;
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(24, 30, 6, 20), black);
+    body.scale.set(1, 1, 0.8);
+    body.position.y = JOINT_ABOVE + 36;
+    const logo = logoTexture();
+    const badge = new THREE.Mesh(
+      new THREE.PlaneGeometry(30, 7.5),
+      logo ? new THREE.MeshBasicMaterial({ map: logo, transparent: true, opacity: 0.55 }) : black,
+    );
+    badge.position.set(0, JOINT_ABOVE + 36, 19.6);
+    const shroud = new THREE.Mesh(new THREE.CylinderGeometry(14, 10, JOINT_ABOVE - 8, 24), black);
+    shroud.position.y = (JOINT_ABOVE - 8) / 2 + 8;
+    const hotend = new THREE.Mesh(new THREE.CylinderGeometry(5, 6, 8, 20), mat(T.hotend, { metalness: 0.7, roughness: 0.3 }));
+    hotend.position.y = 7;
+    this.fanBlades.position.set(0, JOINT_ABOVE + 36, 0);
+    this.fanBlades.scale.setScalar(0.6);
+    this.head.add(eff, body, badge, shroud, hotend, tip, this.fanBlades);
+  }
+
+  // The T1's hose: from the top, a loop to the side, down into the head
+  private updateHose(): void {
+    if (!this.hoseMat) return;
+    const h = this.head.position;
+    if (h.distanceTo(this.hoseAt) < 2) return;
+    this.hoseAt.copy(h);
+    const top = new THREE.Vector3(-75, this.topH - 40, 10);   // beside the spool
+    const end = new THREE.Vector3(h.x, h.y + JOINT_ABOVE + 66, h.z);
+    const drop = top.y - end.y;
+    const curve = new THREE.CatmullRomCurve3([
+      top,
+      new THREE.Vector3(top.x - 40, top.y - drop * 0.25, top.z + 10),
+      new THREE.Vector3((top.x + end.x) / 2 - 25, top.y - drop * 0.55, (top.z + end.z) / 2 + 15),
+      new THREE.Vector3(end.x, end.y + Math.min(60, drop * 0.2), end.z),
+      end,
+    ]);
+    const geo = new THREE.TubeGeometry(curve, 64, 9, 10, false);
+    if (this.hose) {
+      this.hose.geometry.dispose();
+      this.hose.geometry = geo;
+    } else {
+      this.hose = new THREE.Mesh(geo, this.hoseMat);
+      this.root.add(this.hose);
+    }
   }
 
   update(pos: ArrayLike<number>, _dt: number, _printer?: unknown): void {
@@ -163,11 +551,16 @@ export class DeltaModel {
         const a = new THREE.Vector3(tx + ux * EFFECTOR_R + sx, carriageY, -(ty + uy * EFFECTOR_R + sy));
         const b = new THREE.Vector3(pos[0] + ux * EFFECTOR_R + sx, pos[2] + JOINT_ABOVE, -(pos[1] + uy * EFFECTOR_R + sy));
         const arm = this.arms[i * 2 + k];
+        if (this.balls.length) {
+          this.balls[(i * 2 + k) * 2].position.copy(a);
+          this.balls[(i * 2 + k) * 2 + 1].position.copy(b);
+        }
         const d = b.clone().sub(a);
         arm.position.copy(a).addScaledVector(d, 0.5);
         arm.scale.set(1, d.length(), 1);
         arm.quaternion.setFromUnitVectors(up, d.normalize());
       }
     }
+    this.updateHose();
   }
 }
