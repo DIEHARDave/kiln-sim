@@ -279,6 +279,7 @@ export class DeltaModel {
     this.fanBlades.add(blade, blade2);
     this.fanBlades.rotation.x = Math.PI / 2;
     if (this.t1) this.buildT1Head(tip, mat);
+    else if (this.v400) this.buildV400Head(tip, mat);
     else {
       const effColor = this.v400 ? T.head : C.effector;
       const eff = new THREE.Mesh(new THREE.CylinderGeometry(EFFECTOR_R + 8, EFFECTOR_R + 8, 10, 6), mat(effColor));
@@ -658,6 +659,117 @@ export class DeltaModel {
     this.fanBlades.position.set(0, JOINT_ABOVE + 36, 0);
     this.fanBlades.scale.setScalar(0.6);
     this.head.add(eff, body, badge, shroud, hotend, tip, this.fanBlades);
+  }
+
+  // The V400's head (after FLSUN's photos): the effector with a bright bar
+  // across its front, the diamond shroud with chevron vents and "V400" over
+  // the hotend fan, the extruder's pancake motor behind it with the tube's
+  // fitting on top, a part-cooling duct either side and the heater block
+  private buildV400Head(tip: THREE.Mesh,
+    mat: (color: number, extra?: Partial<THREE.MeshStandardMaterialParameters>) => THREE.MeshStandardMaterial): void {
+    const black = mat(T.head, { roughness: 0.45, metalness: 0.15 });
+    const steel = mat(0xdde1e6, { metalness: 0.55, roughness: 0.3 });
+    const inside = mat(0x070708, { roughness: 0.9 });
+    const behind = mat(0x3b3f46, { roughness: 0.7 });   // what the vents show
+    const y0 = JOINT_ABOVE;
+
+    const eff = new THREE.Mesh(new THREE.CylinderGeometry(EFFECTOR_R + 4, EFFECTOR_R + 4, 8, 6), black);
+    eff.position.y = y0;
+    eff.rotation.y = Math.PI / 6;
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(2 * EFFECTOR_R + 18, 6, 7), steel);
+    bar.position.set(0, y0 + 1, 8);
+
+    // the shroud: a rounded diamond, its vents cut through, dark inside
+    const kite = new THREE.Shape();
+    const pts: [number, number][] = [[0, 58], [31, 22], [0, -28], [-31, 22]];
+    const r = 0.18;   // how much of each side the rounded corners take
+    for (let i = 0; i < 4; i++) {
+      const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % 4], [px, py] = pts[(i + 3) % 4];
+      const inX = ax + (px - ax) * r, inY = ay + (py - ay) * r;
+      const outX = ax + (bx - ax) * r, outY = ay + (by - ay) * r;
+      if (i === 0) kite.moveTo(inX, inY);
+      else kite.lineTo(inX, inY);
+      kite.quadraticCurveTo(ax, ay, outX, outY);
+    }
+    kite.closePath();
+    const slot = (x1: number, y1: number, x2: number, y2: number, w: number) => {
+      const dx = x2 - x1, dy = y2 - y1, l = Math.hypot(dx, dy);
+      const nx = (-dy / l) * w / 2, ny = (dx / l) * w / 2;
+      const h = new THREE.Path();
+      h.moveTo(x1 + nx, y1 + ny);
+      h.lineTo(x2 + nx, y2 + ny);
+      h.lineTo(x2 - nx, y2 - ny);
+      h.lineTo(x1 - nx, y1 - ny);
+      h.closePath();
+      return h;
+    };
+    // the chevrons, pointing down to the middle, a slot down the middle
+    for (const [top, low, reach] of [[44, 35, 9], [33, 22, 16], [22, 9, 22]] as const) {
+      kite.holes.push(slot(-reach, top, -3.5, low, 3.4), slot(3.5, low, reach, top, 3.4));
+    }
+    kite.holes.push(slot(0, 3, 0, -14, 3));
+    const shroud = new THREE.Mesh(new THREE.ExtrudeGeometry(kite, {
+      depth: 6, bevelEnabled: true, bevelThickness: 1.5, bevelSize: 1.2, bevelSegments: 2, curveSegments: 6,
+    }), black);
+    shroud.position.set(0, y0 - 4, 12);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(46, 64, 4), behind);
+    back.position.set(0, y0 + 20, 10);
+    const screw = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 1.5, 12), steel);
+    screw.rotation.x = Math.PI / 2;
+    screw.position.set(0, y0 + 10, 20);
+    const label = canvasTexture(256, 96, (c) => {
+      c.fillStyle = '#5a5d63';
+      c.font = 'bold 64px "Noto Sans", "Arial Black", sans-serif';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText('V400', 128, 50);
+    });
+    const name = new THREE.Mesh(new THREE.PlaneGeometry(14, 5.2),
+      label ? new THREE.MeshBasicMaterial({ map: label, transparent: true }) : black);
+    name.position.set(-13, y0 + 26, 19.7);
+    name.rotation.z = -0.62;
+    // the hotend fan, seen through the vents
+    this.fanBlades.position.set(0, y0 + 20, 9);
+    this.fanBlades.scale.setScalar(1.2);
+
+    // the extruder: a pancake motor across the back, its fitting on top
+    const motor = new THREE.Group();
+    const can = new THREE.Mesh(new THREE.CylinderGeometry(19, 19, 22, 32), black);
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(19.3, 19.3, 3, 32), steel);
+    ring.position.y = 6;
+    motor.add(can, ring);
+    motor.rotation.z = Math.PI / 2;
+    motor.position.set(-4, y0 + 34, -8);
+    const gearbox = new THREE.Mesh(new THREE.BoxGeometry(22, 30, 14), black);
+    gearbox.position.set(8, y0 + 24, 0);
+    const fitting = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.5, 9, 16), steel);
+    fitting.position.set(0, y0 + 61, 0);
+    const collet = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 2.5, 16), black);
+    collet.position.set(0, y0 + 66, 0);
+
+    // the part-cooling ducts, either side, angled in at the nozzle
+    const ducts: THREE.Object3D[] = [];
+    for (const side of [-1, 1]) {
+      const duct = new THREE.Group();
+      const shell = new THREE.Mesh(new THREE.BoxGeometry(14, 34, 30), black);
+      const mouth = new THREE.Mesh(new THREE.BoxGeometry(10, 2, 22), inside);
+      mouth.position.y = -16.6;
+      duct.add(shell, mouth);
+      duct.position.set(side * 30, y0 - 12, 2);
+      duct.rotation.z = side * 0.32;
+      ducts.push(duct);
+    }
+
+    // under the effector: the heater block in its sock, the hotend's throat
+    const throat = new THREE.Mesh(new THREE.CylinderGeometry(4, 5, 16, 20), steel);
+    throat.position.y = 18;
+    const block = new THREE.Mesh(new THREE.BoxGeometry(16, 10, 14), mat(0x2a2c31, { roughness: 0.8 }));
+    block.position.y = 11;
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(3, 3.5, 5, 16), mat(0xd9a441, { metalness: 0.8, roughness: 0.3 }));
+    neck.position.y = 7.5;
+
+    this.head.add(eff, bar, back, shroud, screw, name, this.fanBlades, motor, gearbox, fitting, collet,
+      ...ducts, throat, block, neck, tip);
   }
 
   // The T1's hose: from the top, a loop to the side, down into the head
