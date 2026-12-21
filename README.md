@@ -340,6 +340,9 @@ Moonraker on the LAN (:7125, OctoPrint-compatible: OrcaSlicer's **Upload
 and Print** starts the print in the tab) and the real HelixScreen in its
 bezel. Without it the page is as before; the kilnos.org build never
 looks for it.
+Its **Printer host** setting puts Moonraker and HelixScreen under the CPU
+and memory of the T1's or the V400's host (measured on them), and the
+**Host load** card shows their load against it (`server/README.md`).
 
 ### In the browser
 

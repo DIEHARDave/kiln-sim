@@ -107,6 +107,7 @@ export const ICONS = {
   console: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 10 3 2-3 2M12 15h5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
   motor: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 4v4M12 16v4"/>',
+  load: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/>',
 };
 
 // klippy's terminal: what it answers (to the page, HelixScreen, a slicer)

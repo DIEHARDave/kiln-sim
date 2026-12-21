@@ -32,6 +32,8 @@ const server = {
       return [at, helixScreen(at, Number(base) + i)];
     }))),
   '/kiln-bridge/': { target: 'ws://127.0.0.1:7127', ws: true },
+  // the printer's host on the containers: limits and load (server/limits.py)
+  '/kiln-limits/': { target: 'http://127.0.0.1:7128', rewrite: (p: string) => p.replace(/^\/kiln-limits/, '') },
   // its Moonraker's HTTP API: the G-code files (the worker's uploads, a
   // print's file)
   '/moonraker/': { target: 'http://127.0.0.1:7125', rewrite: (p: string) => p.replace(/^\/moonraker/, '') },

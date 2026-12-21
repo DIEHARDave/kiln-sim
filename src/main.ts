@@ -29,6 +29,7 @@ import { helixSupported } from './helix/helixscreen';
 import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard } from './cards';
 import * as power from './power';
+import { getLimits, setHost, hostLoadCard } from './hostload';
 
 const SPEEDS = [1, 5, 20, 100];
 
@@ -428,6 +429,7 @@ const kilnConfig = deltaProfile
       paceListeners.forEach((f) => f());
       showScreen();
       layout();
+      void hostLimits();
     });
   }
   if (emulated && !klipperEngine && (!deltaProfile || deltaProfile.board?.kilnConfig)) {
@@ -451,6 +453,26 @@ const kilnConfig = deltaProfile
   const v = document.getElementById('sim-version') as HTMLElement;
   v.textContent = `v${__SIM_VERSION__}`;
   v.title = `Kiln printer simulator ${__SIM_VERSION__}, ${__SIM_COMMIT__}`;
+}
+
+// The printer's host on server/'s containers (server/limits.py): its CPU
+// and memory limits on Moonraker and HelixScreen, as slow and as small as
+// on the printer, so what strains the printer strains them here; and the
+// Host load card. Live: nothing restarts
+const HOST_LABELS: Record<string, string> = { off: 'Off', t1: 'T1 host', v400: 'V400 host' };
+async function hostLimits(): Promise<void> {
+  const lim = await getLimits();
+  if (!lim) return;
+  let host = lim.host;
+  const keys = ['off', ...Object.keys(lim.hosts)];
+  settingRow('Printer host', segment(keys.map((k) => [k, HOST_LABELS[k] ?? k] as const), () => host, (v) => {
+    const was = host;
+    host = v;
+    setHost(v).catch((e) => { host = was; paceListeners.forEach((f) => f()); panel.notify(`Couldn't set the host: ${e}`); });
+  }, 'Printer host'), "Moonraker and HelixScreen get the CPU and memory of that printer's host (measured on it), so a plugin that strains the printer strains them here. Live: nothing restarts");
+  hostLoadCard(cards.add('hostload', 'Host load', ICONS.load),
+    () => `kiln-sim-helix-${helixVersion}-${profile.screen.w}x${profile.screen.h}`,
+    () => HOST_LABELS[host] ?? host);
 }
 
 // The pause button (top bar, by the power button): holds the whole printer

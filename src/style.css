@@ -375,6 +375,8 @@ body.dropping::after {
 
 /* The right column's cards (after PrintWarden's rows): header, body */
 .card {
+  /* the column scrolls: a card keeps its height, never squeezed */
+  flex: none;
   width: 100%;
   max-width: 1090px;
   border: 1px solid var(--line);
@@ -648,4 +650,54 @@ body.dropping::after {
   background: transparent;
   color: #4caf50;
   cursor: pointer;
+}
+
+/* The Host load card (src/hostload.ts) */
+.host-load {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.hl-row {
+  display: grid;
+  grid-template-columns: 96px 1fr 64px 1fr 56px 84px;
+  align-items: center;
+  gap: 8px;
+}
+.hl-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+.hl-row b {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.hl-row small,
+.hl-none,
+.hl-note {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.hl-note {
+  margin: 2px 0 0;
+}
+.hl-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.hl-bar i {
+  display: block;
+  height: 100%;
+  background: #4caf50;
+  transition: width 0.4s;
+}
+.hl-bar.warm i {
+  background: #e0a526;
+}
+.hl-bar.hot i {
+  background: #e5534b;
 }

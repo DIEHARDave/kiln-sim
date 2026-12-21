@@ -94,6 +94,53 @@ instead (`HELIX_PRINTER_TYPE`, a name from HelixScreen's
 `printer_database.json`, and `HELIX_PRINTER_NAME`). The tab also writes its
 printer's name to Mainsail's and Fluidd's settings in Moonraker.
 
+## The printer's host
+
+On the printer, Moonraker and HelixScreen run on a small ARM board; here
+they have a Xeon. `limits.py` (the `limits` service, `127.0.0.1:7128`,
+`/kiln-limits/` on the page's server) puts them under the CPU and memory
+of a printer's host, live through Docker's API (nothing restarts), so a
+plugin or a client that would strain the printer strains them here too.
+The page's Simulator Settings card has **Printer host** (Off, T1 host,
+V400 host), and the **Host load** card shows Moonraker's and the bezel's
+HelixScreen's CPU against that limit and their memory, every 2 s.
+
+The numbers were measured on the printers running Kiln OS, idle, on
+2026-12-21, against ai-apps (Xeon E5-2699 v4):
+
+| | T1 (RV1109) | V400 (Speeder Pad) |
+|---|---|---|
+| cores | 2x Cortex-A7 1.5 GHz | 4x Cortex-A7 1.5 GHz |
+| memory free (klippy, Moonraker, HelixScreen running) | 871 MB of 1 GB | 835 MB of 1 GB |
+| Python per core (a loop; JSON) | 14.9x, 14.0x slower | 11.3x, 9.5x slower |
+| native per core (md5) | 2.8x slower | 1.8x slower |
+| Moonraker `/server/config`, `/server/info` (median) | 16.4, 8.9 ms | 10.6, 7.0 ms |
+| the same here under its limits | 14.7, 9.4–12.3 ms | 9.9, 6.4 ms |
+| the same here with none | 1.9, 1.5 ms | |
+
+Moonraker is one Python process, so its CPU share is set from its own
+requests' times (0.138 of a core for the T1, 0.19 for the V400), not from
+the host's core count. HelixScreen gets two of the host's cores, each that
+much slower (native). Memory: what was free on the printer plus what that
+container used there; no swap (the printers have none).
+
+The CPU limit is a CFS quota with a short period (the quota 1 ms, the
+period 1 ms divided by the share): with Docker's default 100 ms period a
+request of a few milliseconds runs at full speed before the quota bites,
+and only the slow tail would show the host.
+
+Unlike the printer, this Moonraker has six HelixScreens and the page as
+clients, so its load reads higher than the printer's at the same moment;
+`docker compose -f server/docker-compose.yml stop` the screens the page
+isn't showing for a closer match. klippy itself runs in the page, not
+here: these limits don't slow it.
+
+The service has Docker's socket (root on this machine, in effect): it
+listens on this machine only and updates only the `kiln-sim-*` containers.
+A container that starts (recreated, restarted) gets the chosen host's
+limits again. Docker can't take a limit away: Off gives the containers
+the whole server instead.
+
 ## Limits
 
 - Moonraker trusts every client: a simulator on the LAN.

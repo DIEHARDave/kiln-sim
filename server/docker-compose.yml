@@ -28,6 +28,21 @@ x-helixscreen: &helixscreen
         "$$f" >/tmp/settings.json && cp /tmp/settings.json "$$f"
       exec /usr/local/bin/homeserver-entrypoint.sh
 services:
+  # the printer's host on these containers: CPU and memory limits as on
+  # the printer, and their load (limits.py; the page at /kiln-limits/).
+  # It has Docker's socket (it updates the kiln-sim containers only), so
+  # it listens on this machine only.
+  limits:
+    image: python:3.12-slim
+    container_name: kiln-sim-limits
+    restart: unless-stopped
+    command: ["python3", "/server/limits.py"]
+    ports:
+      - "127.0.0.1:7128:7128"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./limits.py:/server/limits.py:ro
+      - limits-state:/state
   moonraker:
     build: .
     container_name: kiln-sim-moonraker
@@ -117,6 +132,7 @@ services:
     volumes:
       - helix-dev-800x480:/config
 volumes:
+  limits-state:
   moonraker-data:
   helix-kiln-480x272:
   helix-kiln-1024x600:
