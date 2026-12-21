@@ -11,11 +11,13 @@
 #    klipper/ and the editable macros at printer_data/config/macros/;
 #    here they are next to each other (kiln-flsun/, kiln-flsun/macros/);
 #  - [mcu] serial: the emulated board's (/dev/kiln);
-#  - what talks to the host's hardware is left out: [kiln_t1_mcu] (the
+#  - what talks to the host's hardware is left out: [kiln_t1_mcu] or
+#    [kiln_flsun_mcu] (the
 #    board firmware's flash) and the T1's /run/kiln/t1-mcu.cfg,
 #    [t1_box_light] (a Linux GPIO; F106 is a macro here) and the host's
 #    temperature sensor;
-#  - t1_power_loss.py writes its checkpoint in place, not in a thread.
+#  - t1_power_loss.py (older trees) and ad5x_resume.py write their
+#    state in place, not in a thread.
 #
 # Kiln's extras for these printers (klipper/common/extras on that tree,
 # and each printer's extras/) go to config/kiln-flsun/extras/:
@@ -84,7 +86,7 @@ for name, src in files.items():
     if name == 'flsun.cfg':
         text = drop_sections(text, ('temperature_sensor Armv7 mcu',))
     if name in ('flsunt1.cfg', 'flsunv400.cfg'):
-        text = drop_sections(text, ('kiln_t1_mcu',))
+        text = drop_sections(text, ('kiln_t1_mcu', 'kiln_flsun_mcu'))
     if name == 'flsunt1.cfg':
         text = drop_sections(text, ('t1_box_light',))
         # F106 S0|S1 was [t1_box_light]'s: the light's pin is the host's
@@ -107,6 +109,27 @@ for src in (glob.glob(os.path.join(K, 'common', 'extras', '*.py'))
         old = 'threading.Thread(target=write_out, daemon=True).start()'
         assert text.count(old) == 1, 't1_power_loss: its write changed'
         text = text.replace(old, 'write_out()  # simulator: no threads')
+    if os.path.basename(src) == 'ad5x_resume.py':
+        # Kiln's resume state (the FLSuns' power-loss recovery): written
+        # by a thread of its own on the printer (StateWriter); here, at
+        # once, the same temporary file and rename
+        old = '''            if self.thread is None:
+                self.thread = threading.Thread(
+                    target=self._run, name="ad5x_resume-writer")
+                self.thread.daemon = True
+                self.thread.start()
+            self.cond.notify_all()
+'''
+        assert text.count(old) == 1, 'ad5x_resume: its writer changed'
+        text = text.replace(old, '''            self.waiting = None
+            epoch = self.epoch
+        # simulator: no threads, the write here and now
+        try:
+            self._write_one(epoch, st)
+        except Exception as e:
+            self._report(logging.ERROR, "writer: %s: %s",
+                         type(e).__name__, e)
+''')
     open(os.path.join(D, 'extras', os.path.basename(src)), 'w').write(text)
 
 for short, p in PRINTERS.items():
