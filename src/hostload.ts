@@ -1,7 +1,8 @@
-// The printer's host on server/'s containers (server/limits.py, at
-// /kiln-limits/ on the page's server): which host's CPU and memory limits
-// Moonraker and HelixScreen run under (off, or a printer's), and their
-// load against those limits: the Host load card.
+// The printer's host: klippy's load (its work charged to the printer's
+// clock at the host's speed: kiln_lockstep.py) and, with server/, the
+// containers' (server/limits.py, at /kiln-limits/ on the page's server:
+// Moonraker's and HelixScreen's CPU and memory limited to the host's).
+// The Host load card shows them.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -40,48 +41,73 @@ export async function setHost(host: string): Promise<void> {
   if (!r.ok) throw new Error(`limits: ${r.status} ${await r.text()}`);
 }
 
+export interface HostLoadSources {
+  /** klippy's work per printer second: here, and as charged to the host (-1: none); null before it reports */
+  klippy: () => { here: number; host: number } | null;
+  containers: () => boolean;          // server/'s limits service is there
+  helixContainer: () => string;       // the container of the bezel's HelixScreen
+  hostName: () => string;
+  charged: () => boolean;             // a host chosen (not Off)
+}
+
+const bar = (pct: number, title: string) => {
+  const hot = pct >= 90 ? ' hot' : pct >= 60 ? ' warm' : '';
+  return `<span class="hl-bar${hot}" title="${title}"><i style="width:${Math.min(100, pct).toFixed(0)}%"></i></span>`;
+};
+
 /**
- * The Host load card: Moonraker and the HelixScreen the bezel shows (its
- * container, from `helixContainer`), their CPU against their limit and
- * their memory, every 2 s while the card is open
+ * The Host load card: klippy, Moonraker and the HelixScreen the bezel
+ * shows: CPU against the host's (or, Off, one of this machine's cores),
+ * memory against the limit, every 2 s while the card is open
  */
-export function hostLoadCard(card: Card, helixContainer: () => string, hostName: () => string): void {
+export function hostLoadCard(card: Card, src: HostLoadSources): void {
   const table = document.createElement('div');
   table.className = 'host-load';
   card.body.appendChild(table);
-  const row = (label: string, s: Stat | undefined) => {
+  const container = (label: string, s: Stat | undefined) => {
     if (!s) return `<div class="hl-row"><span class="hl-name">${label}</span><span class="hl-none">not running</span></div>`;
     const of = s.cpu_of_limit ?? s.cpu_pct;
-    const hot = of >= 90 ? ' hot' : of >= 60 ? ' warm' : '';
     const memOf = s.memory_limit_mb ? (s.memory_mb / s.memory_limit_mb) * 100 : 0;
     return `<div class="hl-row">
       <span class="hl-name">${label}</span>
-      <span class="hl-bar${hot}" title="CPU: ${s.cpu_pct.toFixed(1)}% of one of this server's cores"><i style="width:${Math.min(100, of).toFixed(0)}%"></i></span>
-      <b>${of.toFixed(0)}% CPU</b>
-      <span class="hl-bar${memOf >= 90 ? ' hot' : ''}" title="Memory: of its limit"><i style="width:${Math.min(100, memOf).toFixed(0)}%"></i></span>
-      <b>${s.memory_mb.toFixed(0)} MB</b><small>of ${s.memory_limit_mb >= 16384 ? 'the server' : `${s.memory_limit_mb} MB`}</small>
+      ${bar(of, `CPU: ${s.cpu_pct.toFixed(1)}% of one of this server's cores`)}<b>${of.toFixed(0)}% CPU</b>
+      ${bar(memOf, 'Memory: of its limit')}<b>${s.memory_mb.toFixed(0)} MB</b><small>of ${s.memory_limit_mb >= 16384 ? 'the server' : `${s.memory_limit_mb} MB`}</small>
+    </div>`;
+  };
+  const klippyRow = () => {
+    const k = src.klippy();
+    if (!k) return '<div class="hl-row"><span class="hl-name">klippy</span><span class="hl-none">no load yet (it reports as the printer runs)</span></div>';
+    const charged = k.host >= 0;
+    const pct = (charged ? k.host : k.here) * 100;
+    const late = charged && k.host >= 1;
+    return `<div class="hl-row">
+      <span class="hl-name">klippy</span>
+      ${bar(pct, charged ? "Its work at the host's speed, per printer second: 100% is all of one of the host's cores" : "Its work in this tab, per printer second")}<b>${pct.toFixed(0)}% CPU</b>
+      <span class="hl-wide">${charged ? `${(k.here * 100).toFixed(1)}% here${late ? ': <em>more than the host has</em>' : ''}` : 'in this tab'}</span>
     </div>`;
   };
   let busy = false;
   const tick = async () => {
     if (busy || card.root.classList.contains('folded') || card.root.hidden) return;
     busy = true;
+    let rows = klippyRow();
     try {
-      const helix = helixContainer();
-      const r = await fetch(`${BASE}stats?names=kiln-sim-moonraker,${helix}`, { cache: 'no-store' });
-      if (!r.ok) throw new Error(String(r.status));
-      const d = (await r.json()) as { host: string; containers: Record<string, Stat> };
-      const c = d.containers;
-      table.innerHTML = row('Moonraker', c['kiln-sim-moonraker']) + row('HelixScreen', c[helix])
-        + `<p class="hl-note">${d.host === 'off'
-          ? 'No host limits: the containers have this whole server. CPU is % of one of its cores.'
-          : `Limited as on the ${hostName()}: CPU is % of what that host gives it.`}</p>`;
-      card.setStatus(d.host === 'off' ? 'no limits' : `${hostName()}`);
+      if (src.containers()) {
+        const helix = src.helixContainer();
+        const r = await fetch(`${BASE}stats?names=kiln-sim-moonraker,${helix}`, { cache: 'no-store' });
+        if (!r.ok) throw new Error(String(r.status));
+        const c = ((await r.json()) as { containers: Record<string, Stat> }).containers;
+        rows += container('Moonraker', c['kiln-sim-moonraker']) + container('HelixScreen', c[helix]);
+      }
     } catch (e) {
-      table.innerHTML = `<p class="hl-note">No load from the limits service (${e}).</p>`;
+      rows += `<p class="hl-note">No container load from server/ (${e}).</p>`;
     } finally {
       busy = false;
     }
+    table.innerHTML = rows + `<p class="hl-note">${src.charged()
+      ? `As on the ${src.hostName()}: CPU is % of one of that host's cores (klippy: its work at that host's speed, which takes printer time).`
+      : 'Printer host Off: this machine\'s speed, no limits. CPU is % of one of its cores.'}</p>`;
+    card.setStatus(src.charged() ? src.hostName() : 'no host');
   };
   void tick();
   setInterval(() => void tick(), 2000);

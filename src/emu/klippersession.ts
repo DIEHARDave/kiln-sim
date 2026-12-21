@@ -17,6 +17,7 @@ export interface KlipperSessionOptions {
   plantModel?: boolean;        // foc: the plant as Kiln's own model instead of the fast one
   disk?: DiskFiles;            // back on after a power cut: the disk as the plug left it (disk.ts)
   onStage?: (s: string) => void;
+  onKlippyLoad?: (here: number, host: number) => void; // klippy's load (klippyhost.js)
   onLog?: (s: string) => void;
   onResponse?: (s: string) => void;
   onStatus?: (st: Status) => void;
@@ -32,6 +33,8 @@ export interface KlipperSession {
   addFile(name: string, text: string): void;  // into klippy's virtual_sdcard
   setSpeed(speed: number): void;
   setPaused(paused: boolean): void;
+  /** Charge klippy's work to the printer's clock as on this host ('t1', 'v400'), or not */
+  setHost(host: string | null): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
   /** HelixScreen's WebSocket to Moonraker (moonshim.ts in the worker) */
@@ -73,6 +76,7 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
     else if (m.kind === 'http') { httpWaiting.get(m.id)?.(m); httpWaiting.delete(m.id); }
     else if (m.kind === 'motion') { motionWaiting.get(m.id)?.(m.points); motionWaiting.delete(m.id); }
     else if (m.kind === 'disk') onDisk?.(m.files);
+    else if (m.kind === 'load') o.onKlippyLoad?.(m.here, m.host);
   };
   worker.onerror = (e) => o.onExit?.(`could not start: ${e.message}`);
   send({ kind: 'start', pyodide: o.pyodide, speed: o.speed, motors: o.motors ?? 'demo', plantModel: !!o.plantModel, disk: o.disk });
@@ -81,6 +85,7 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
     addFile: (name, text) => send({ kind: 'file', name, text }),
     setSpeed: (speed) => send({ kind: 'speed', speed }),
     setPaused: (paused) => send({ kind: 'pause', paused }),
+    setHost: (host) => send({ kind: 'host', host }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

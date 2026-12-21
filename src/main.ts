@@ -375,6 +375,8 @@ function applyPace(): void {
   ksession?.setSpeed(speed);
   session?.setPaused(paused);
   ksession?.setPaused(paused);
+  session?.setHost(chargeHost());
+  ksession?.setHost(chargeHost());
   panel.setSpeed(speed);
   rate.reset();
   settingsCard.setStatus(paused ? 'paused' : `${speed}×`);
@@ -460,20 +462,43 @@ const kilnConfig = deltaProfile
 // on the printer, so what strains the printer strains them here; and the
 // Host load card. Live: nothing restarts
 const HOST_LABELS: Record<string, string> = { off: 'Off', t1: 'T1 host', v400: 'V400 host' };
+// The printer's host (the Simulator Settings card): klippy's work charged
+// to the printer's clock at that host's speed (kiln_lockstep.py), and with
+// server/ Moonraker's and HelixScreen's CPU and memory limited to it
+// (server/limits.py). Off: this machine's speed, no limits
+let printerHost = localStorage.getItem('kiln-sim.host') ?? 'off';
+if (!(printerHost in HOST_LABELS)) printerHost = 'off';
+let limitsOn = false;
+let klippyLoad: { here: number; host: number; at: number } | null = null;
+const chargeHost = () => (printerHost === 'off' ? null : printerHost);
+function pickHost(v: string): void {
+  printerHost = v;
+  localStorage.setItem('kiln-sim.host', v);
+  session?.setHost(chargeHost());
+  ksession?.setHost(chargeHost());
+  if (limitsOn) setHost(v).catch((e) => panel.notify(`Couldn't limit the containers: ${e}`));
+  paceListeners.forEach((f) => f());
+}
+const hostRow = emulated ? settingRow('Printer host', segment(Object.entries(HOST_LABELS), () => printerHost, pickHost, 'Printer host'),
+  "klippy's work takes printer time as on that printer's host (measured on it): a host too slow for what it runs is late, as on the printer. With server/, Moonraker and HelixScreen get its CPU and memory too. Live: nothing restarts") : null;
+const loadCard = emulated ? cards.add('hostload', 'Host load', ICONS.load) : null;
+if (loadCard) {
+  hostLoadCard(loadCard, {
+    klippy: () => (klippyLoad && performance.now() - klippyLoad.at < 5000 ? klippyLoad : null),
+    containers: () => limitsOn,
+    helixContainer: () => `kiln-sim-helix-${helixVersion}-${profile.screen.w}x${profile.screen.h}`,
+    hostName: () => HOST_LABELS[printerHost] ?? printerHost,
+    charged: () => printerHost !== 'off',
+  });
+}
 async function hostLimits(): Promise<void> {
   const lim = await getLimits();
   if (!lim) return;
-  let host = lim.host;
-  const keys = ['off', ...Object.keys(lim.hosts)];
-  settingRow('Printer host', segment(keys.map((k) => [k, HOST_LABELS[k] ?? k] as const), () => host, (v) => {
-    const was = host;
-    host = v;
-    setHost(v).catch((e) => { host = was; paceListeners.forEach((f) => f()); panel.notify(`Couldn't set the host: ${e}`); });
-  }, 'Printer host'), "Moonraker and HelixScreen get the CPU and memory of that printer's host (measured on it), so a plugin that strains the printer strains them here. Live: nothing restarts");
-  hostLoadCard(cards.add('hostload', 'Host load', ICONS.load),
-    () => `kiln-sim-helix-${helixVersion}-${profile.screen.w}x${profile.screen.h}`,
-    () => HOST_LABELS[host] ?? host);
+  limitsOn = true;
+  // the page's host, on the containers too
+  if (lim.host !== printerHost) setHost(printerHost).catch((e) => panel.notify(`Couldn't limit the containers: ${e}`));
 }
+void hostRow;
 
 // The pause button (top bar, by the power button): holds the whole printer
 // still (on an emulated printer the boards wait on klippy, so the firmware,
@@ -717,6 +742,7 @@ if (delta && klippy && deltaProfile?.board && !powerOff) {
       bridge, // a real Moonraker and HelixScreen on this klippy (server/)
       printerName: `${deltaProfile.name} (sim)`,
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
+      onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: (s) => console.log('[klippy]', s),
       onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),
       onStatus: (st) => { emuStage = ''; klippy.push(st); delta.applyStatus(st); },
@@ -744,6 +770,7 @@ if (klipperEngine && emu && klippy && !reloading && !powerOff) {
       // (the stage stays up until klippy's first status: its start-up, the
       // boards parked meanwhile, isn't the printer's speed)
       onStage: (s) => { if (s) { emuStage = s; klippy.console(s, 'response'); } },
+      onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: log,
       onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),
       onStatus: (st) => { emuStage = ''; const s = withActiveExtruder(st); klippy.push(s); emu.applyStatus(s); },
@@ -843,6 +870,7 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
       bridge,
       printerName: `${profile.name} (sim)`,
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
+      onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: log,
       onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),
       onStatus: (st) => { emuStage = ''; klippy.push(st); emu.applyStatus(st); },

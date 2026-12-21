@@ -22,6 +22,7 @@ export interface SessionOptions {
   printerName?: string;        // the name Moonraker's clients show (bridged only)
   disk?: DiskFiles;            // back on after a power cut: the disk as the plug left it (disk.ts)
   onStage?: (s: string) => void;
+  onKlippyLoad?: (here: number, host: number) => void; // klippy's load (klippyhost.js)
   onLog?: (s: string) => void;
   onResponse?: (s: string) => void;
   onStatus?: (st: Status) => void;
@@ -38,6 +39,8 @@ export interface Session {
   time(): number;              // the printer's time (s)
   setSpeed(speed: number): void;
   setPaused(paused: boolean): void;
+  /** Charge klippy's work to the printer's clock as on this host ('t1', 'v400'), or not */
+  setHost(host: string | null): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
 }
@@ -73,6 +76,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'exit') o.onExit?.(m.result);
     else if (m.kind === 'world') o.onWorld?.(m);
     else if (m.kind === 'disk') onDisk?.(m.files);
+    else if (m.kind === 'load') o.onKlippyLoad?.(m.here, m.host);
   };
   let onDisk: ((f: DiskFiles) => void) | null = null;
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
@@ -86,6 +90,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     time: () => board.parkTime() / 1e9,
     setSpeed: (speed) => send({ kind: 'speed', speed }),
     setPaused: (paused) => send({ kind: 'pause', paused }),
+    setHost: (host) => send({ kind: 'host', host }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

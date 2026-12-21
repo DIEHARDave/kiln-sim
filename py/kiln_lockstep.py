@@ -16,7 +16,7 @@
 #
 # Copyright (C) 2026  Hunter Laux
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, os, sys, types
+import logging, os, sys, time, types
 
 import js
 from pyodide.ffi import run_sync
@@ -105,6 +105,91 @@ subprocess.call = _no_processes
 
 
 ######################################################################
+# A printer host's speed: klippy's work charged to the printer's clock
+######################################################################
+
+# klippy's own work takes no printer time in lockstep (the board waits
+# while it runs). On the printer it does: a slower host leaves the board
+# running on while klippy thinks, and too slow a host is late with its
+# commands ("Timer too close"). With a host chosen (the page's Printer
+# host: kilnHost.chargeHost), the wall time klippy works between pauses,
+# times how much slower that host runs Python than this tab, passes on
+# the printer's clock before klippy's commands go out.
+
+# The hosts' Python, measured on the printers running Kiln OS (2026-12-21):
+# ms for a 2,000,000-step loop and for 10 JSON round trips of 20,000
+# small objects (server/README.md)
+HOST_BENCH = {'t1': (5724., 5856.), 'v400': (4336., 3986.)}
+_here = [None]  # this tab's Python on the same work (measured once)
+
+
+def _bench_here():
+    import json as _json
+    t = time.perf_counter()
+    x = 0
+    for i in range(500000):
+        x += i * i % 7
+    loop = (time.perf_counter() - t) * 1000 * 4
+    t = time.perf_counter()
+    d = [{"a": i, "b": str(i), "c": [i, i]} for i in range(20000)]
+    for _ in range(3):
+        _json.loads(_json.dumps(d))
+    js_ms = (time.perf_counter() - t) * 1000 * 10 / 3
+    logging.info("lockstep: this tab's Python: loop %.0f ms, JSON %.0f ms"
+                 " (the hosts' scale)", loop, js_ms)
+    return loop, js_ms
+
+
+class _Charge:
+    def __init__(self):
+        self.mark = time.perf_counter()
+        self.owed = 0.
+        self.host = None
+        self.factor = 0.
+        # klippy's load, reported to the page every 0.5 s of printer time:
+        # its work here and as charged, over the printer time it covered
+        self.span_from = None
+        self.work = self.charged = 0.
+    def _factor(self, host):
+        if host not in HOST_BENCH:
+            return 0.
+        if _here[0] is None:
+            _here[0] = _bench_here()
+            self.mark = time.perf_counter()  # (the bench isn't klippy's)
+        h, me = HOST_BENCH[host], _here[0]
+        return (h[0] + h[1]) / (me[0] + me[1])
+    def take(self):
+        # klippy's work since the board last ran, as printer time to pass
+        now = time.perf_counter()
+        w = now - self.mark
+        self.mark = now
+        host = getattr(js.kilnHost, 'chargeHost', None) or None
+        if host != self.host:
+            self.host, self.factor = host, self._factor(host)
+            self.owed = 0.
+        self.work += w
+        c = w * self.factor
+        self.charged += c
+        self.owed += c
+        # (a little at a time would cost a board run for each)
+        if self.owed < 0.0002:
+            return 0.
+        c, self.owed = self.owed, 0.
+        return c
+    def ran(self, t):
+        # the board ran (to printer time t): klippy's clock starts again
+        self.mark = time.perf_counter()
+        if self.span_from is None:
+            self.span_from = t
+        elif t - self.span_from >= 0.5:
+            span = t - self.span_from
+            report = getattr(js.kilnHost, 'klippyLoad', None)
+            if report is not None:
+                report(self.work / span, self.charged / span if self.host else -1.)
+            self.span_from, self.work, self.charged = t, 0., 0.
+
+
+######################################################################
 # The reactor: sleeping is letting the board run
 ######################################################################
 
@@ -112,6 +197,7 @@ class LockstepReactor(reactor.PollReactor):
     def __init__(self):
         reactor.PollReactor.__init__(self)
         self.serial_readers = []
+        self._charge = _Charge()
         self._set_time(run_sync(js.kilnHost.parkTime()))
     def _set_time(self, t):
         ffi_lib.kiln_set_monotonic(t)
@@ -124,6 +210,16 @@ class LockstepReactor(reactor.PollReactor):
     def _advance(self, waketime):
         t = run_sync(js.kilnHost.advance(waketime))
         self._set_time(t)
+        self._charge.ran(t)
+    def _pay(self):
+        # klippy's work on a slower host: the board runs on by it before
+        # what klippy queued meanwhile goes out (so it goes out late)
+        c = self._charge.take()
+        if not c:
+            return
+        target = self.monotonic() + c
+        while self.monotonic() < target:
+            self._advance(target)
     def _spin_check(self, res):
         # Klippy's clock only moves when it pauses here; a loop that never
         # pauses (a timer always due, an fd always ready) stops the printer.
@@ -155,6 +251,7 @@ class LockstepReactor(reactor.PollReactor):
             waketime += 0.000001
         return reactor.PollReactor.pause(self, waketime)
     def _check_fd_activity(self, timeout):
+        self._pay()
         sq_next = self._pump()
         res = reactor.PollReactor._check_fd_activity(self, 0.)
         if timeout <= 0.:
@@ -168,6 +265,7 @@ class LockstepReactor(reactor.PollReactor):
             self._pump()
         return reactor.PollReactor._check_fd_activity(self, 0.)
     def _sys_pause(self, waketime):
+        self._pay()
         while self.monotonic() < waketime:
             self._advance(waketime)
             self._pump()

@@ -17,6 +17,8 @@ export type ToWorker =
   | { kind: 'file'; name: string; text: string }
   | { kind: 'speed'; speed: number }
   | { kind: 'pause'; paused: boolean }
+  // the printer host klippy's work is charged as (null: none)
+  | { kind: 'host'; host: string | null }
   // the plug pulled: the disk as it is, and nothing more runs
   | { kind: 'power-off' };
 
@@ -27,18 +29,21 @@ export type FromWorker =
   | { kind: 'status'; status: Record<string, Record<string, unknown>> }
   | { kind: 'exit'; result: string }
   | { kind: 'world'; events: number[][]; tool: number; log: string[] }
-  | { kind: 'disk'; files: DiskFiles };
+  | { kind: 'disk'; files: DiskFiles }
+  // klippy's load: its work here and as charged to the host (-1: none), per printer second
+  | { kind: 'load'; here: number; host: number };
 
 const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
 let host: {
   gcode(l: string): void; run(c: string, hostname?: string): Promise<unknown>;
-  api(msg: unknown): void; apiReset(): void;
+  api(msg: unknown): void; apiReset(): void; setChargeHost(h: string | null): void;
 } | null = null;
 let moonraker: URL | null = null; // a real Moonraker's HTTP API (server/), when bridged
 const pending: string[] = [];
 let speed = 1; // printer seconds per wall second, at most
 let paused = false; // the simulation held: klippy waits, so the boards do
 let dead = false; // the plug pulled
+let chargeHost: string | null = null; // the printer host klippy is charged as
 let base = { wall: 0, emu: 0 };
 let board: KilnBoard | null = null; // the main board (its clock for the pace)
 // G-code files for klippy's virtual_sdcard (py/config: path /gcodes)
@@ -100,8 +105,10 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     ...(bridge ? { onApi: bridge.send, onKlippyStart: bridge.reset, fetchGcode } : {}),
     onResponse: (text: string) => post({ kind: 'response', text }),
     onStatus: (status: Record<string, Record<string, unknown>>) => post({ kind: 'status', status }),
+    onKlippyLoad: (here: number, h: number) => post({ kind: 'load', here, host: h }),
   });
   for (const l of pending.splice(0)) host.gcode(l);
+  host.setChargeHost(chargeHost);
   post({ kind: 'stage', text: '' });
   host.run(m.config, m.hostname).then(
     (r) => post({ kind: 'exit', result: String(r) }),
@@ -197,6 +204,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     if (board) base = { wall: performance.now(), emu: board.parkTime() / 1e9 };
   } else if (m.kind === 'pause') {
     paused = m.paused;
+  } else if (m.kind === 'host') {
+    chargeHost = m.host;
+    host?.setChargeHost(chargeHost);
   } else if (m.kind === 'power-off') {
     dead = true;
     post({ kind: 'disk', files: pyFS ? readDisk(pyFS) : [] });

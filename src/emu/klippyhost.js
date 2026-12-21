@@ -36,10 +36,12 @@ const QUANTUM = 0.002;
  *   gets one API client on /dev/kiln-api (kiln_lockstep.py) and api() sends it requests;
  *   apiReset() ends that client (a new Moonraker connection: the next request gets a new one)
  * @param {() => void} [o.onKlippyStart]  a new klippy started (FIRMWARE_RESTART too)
+ * @param {(here: number, host: number) => void} [o.onKlippyLoad]  klippy's load every 0.5 s of
+ *   printer time: its work here, and as charged to the printer host (-1: none), over that time
  * @param {(name: string) => Promise<Uint8Array | null>} [o.fetchGcode]  a G-code file from a real
  *   Moonraker's gcodes folder (null: none); given, a print fetches its file first (kiln_lockstep.py)
  */
-export async function setupKlippyHost({ py, board, boards, files, onResponse = () => {}, onStatus = () => {}, pace, world, onApi, onKlippyStart, fetchGcode }) {
+export async function setupKlippyHost({ py, board, boards, files, onResponse = () => {}, onStatus = () => {}, pace, world, onApi, onKlippyStart, fetchGcode, onKlippyLoad }) {
   boards = boards ?? [{ board, path: '/dev/kiln' }];
   const FS = py.FS;
   for (const [path, data] of Object.entries(files)) {
@@ -182,8 +184,14 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
       return true;
     };
   }
+  host.chargeHost = null; // the printer host klippy's work is charged as (kiln_lockstep.py)
+  if (onKlippyLoad) host.klippyLoad = onKlippyLoad;
   globalThis.kilnHost = host;
   return {
+    /** Charge klippy's work to the printer's clock as on this host ('t1', 'v400'), or not (null) */
+    setChargeHost(h) {
+      host.chargeHost = h;
+    },
     /** Queue a line of G-code, as typed at klippy's terminal */
     gcode(line) {
       for (const l of String(line).split('\n')) if (l.trim()) gq.push(l.trim() + '\n');

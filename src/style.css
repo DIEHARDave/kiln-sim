@@ -701,3 +701,12 @@ body.dropping::after {
 .hl-bar.hot i {
   background: #e5534b;
 }
+.hl-wide {
+  grid-column: span 3;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.hl-wide em {
+  color: #e5534b;
+  font-style: normal;
+}

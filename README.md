@@ -74,6 +74,19 @@ localhost); where neither works the sim's own touchscreen takes its place.
   config and, with `server/`, the HelixScreen version), the motor model.
   Pause holds the whole printer: the boards wait on klippy, so firmware,
   klippy and the printer's clock all stop.
+- **Printer host** (Simulator Settings: Off, T1 host, V400 host) charges
+  klippy's own work to the printer's clock at that host's speed. In
+  lockstep the board waits while klippy works, as if the host were
+  infinitely fast; with a host chosen, the wall time klippy works between
+  pauses, times how much slower that host runs Python than this tab
+  (measured once in the tab against the printers' numbers:
+  `py/kiln_lockstep.py`, `server/README.md`), passes on the printer's
+  clock before klippy's commands go out. A host too slow for what klippy
+  runs is late with them, as on the printer ("Timer too close"). The
+  **Host load** card shows klippy's work per printer second as a share of
+  one of the host's cores (idle on the T1: about 7%, as measured on the
+  printer), and with `server/` Moonraker's and HelixScreen's load under
+  the same host's limits.
 - The top bar shows the page's version and build commit, and on the
   Klipper and emulated printers a power button: it pulls the plug. The
   printer stops dead mid-move with no shutdown, and what its disk held
