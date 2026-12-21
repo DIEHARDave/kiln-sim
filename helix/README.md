@@ -50,8 +50,31 @@ tries the bridge again every 5 s. Stop the containers with
 bridge; Moonraker connects to its klippy within a few seconds; the screen
 is at `/helixscreen/`.
 
+## Files and slicers
+
+Moonraker keeps the G-code files. A file dropped on the page is uploaded to
+it too, and when a print starts (HelixScreen, Mainsail, a slicer, the
+console's `SDCARD_PRINT_FILE`), the tab's klippy fetches the file from
+Moonraker into its own `/gcodes` first (`/moonraker/` on the page's
+server).
+
+Moonraker is on the LAN at port 7125, with `[octoprint_compat]`. To send
+prints from OrcaSlicer as to a real printer: in the printer's connection
+settings pick **Octo/Klipper** and the host `http://<sim host>:7125`.
+**Upload and Print** starts the job on the printer open in the tab (with
+`&helix`).
+
+## Which printer HelixScreen shows
+
+The tab's klippy gives the stock host name of its printer (`FLSunT1Pro`,
+`flsun-v400`), which is what HelixScreen's printer database knows it by.
+HelixScreen detects the printer only when it has none saved, though, and
+every screen here is on the one Moonraker, so each would keep whichever
+printer ran first. The compose file sets each screen's printer on start
+instead (`HELIX_PRINTER_TYPE`, a name from HelixScreen's
+`printer_database.json`, and `HELIX_PRINTER_NAME`). The tab also writes its
+printer's name to Mainsail's and Fluidd's settings in Moonraker.
+
 ## Limits
 
-- Files: Moonraker's gcodes folder is its own, not the tab's `/gcodes`, so
-  a print started from HelixScreen doesn't find its file yet.
 - Moonraker trusts every client: a simulator on the LAN.

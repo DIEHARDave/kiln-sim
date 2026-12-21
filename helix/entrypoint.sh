@@ -5,7 +5,8 @@
 set -eu
 data=/data/printer_data
 mkdir -p "$data/config" "$data/logs" "$data/gcodes" "$data/database"
-[ -e "$data/config/moonraker.conf" ] || cp /opt/kiln/moonraker.conf "$data/config/"
+# the image's config on every start: it is part of the sim, not edited here
+cp /opt/kiln/moonraker.conf "$data/config/"
 python3 /opt/kiln/bridge.py &
 cd /opt/moonraker
 exec python3 -m moonraker -d "$data"

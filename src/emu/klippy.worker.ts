@@ -11,7 +11,7 @@ import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
 
 export type ToWorker =
-  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; realTime: boolean; origin: string; bridge?: boolean }
+  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; realTime: boolean; origin: string; bridge?: boolean; hostname?: string; printerName?: string }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'realTime'; on: boolean };
@@ -25,7 +25,8 @@ export type FromWorker =
   | { kind: 'world'; events: number[][]; tool: number; log: string[] };
 
 const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
-let host: { gcode(l: string): void; run(c: string): Promise<unknown>; apiIn(b: Uint8Array | null): void } | null = null;
+let host: { gcode(l: string): void; run(c: string, hostname?: string): Promise<unknown>; apiIn(b: Uint8Array | null): void } | null = null;
+let moonraker: URL | null = null; // a real Moonraker's HTTP API (helix/), when bridged
 const pending: string[] = [];
 let realTime = true;
 let base = { wall: 0, emu: 0 };
@@ -34,6 +35,7 @@ let board: KilnBoard | null = null; // the main board (its clock for the pace)
 let pyFS: { mkdirTree(p: string): void; writeFile(p: string, d: string): void } | null = null;
 const pendingFiles: { name: string; text: string }[] = [];
 function writeFile(name: string, text: string) {
+  if (moonraker) upload(name, text);
   if (!pyFS) return pendingFiles.push({ name, text });
   pyFS.mkdirTree('/gcodes');
   pyFS.writeFile('/gcodes/' + name, text);
@@ -70,24 +72,55 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
                              log: world.log.splice(0) }), 50);
   }
   // Moonraker's connection to this klippy, through helix/bridge.py
-  const bridge = m.bridge ? openBridge(m.origin) : null;
+  const bridge = m.bridge ? openBridge(m.origin, () => nameIt(m.printerName)) : null;
+  if (bridge) {
+    moonraker = new URL('/moonraker/', m.origin);
+    for (const f of pendingFiles) upload(f.name, f.text);
+  }
   host = await setupKlippyHost({
     py, boards, files: {}, pace, world,
-    ...(bridge ? { onApi: bridge.send, onApiReset: bridge.reset } : {}),
+    ...(bridge ? { onApi: bridge.send, onApiReset: bridge.reset, fetchGcode } : {}),
     onResponse: (text: string) => post({ kind: 'response', text }),
     onStatus: (status: Record<string, Record<string, unknown>>) => post({ kind: 'status', status }),
   });
   for (const l of pending.splice(0)) host.gcode(l);
   post({ kind: 'stage', text: '' });
-  host.run(m.config).then(
+  host.run(m.config, m.hostname).then(
     (r) => post({ kind: 'exit', result: String(r) }),
     (e) => post({ kind: 'exit', result: `error: ${e}` }));
+}
+
+// A real Moonraker's G-code files (helix/): the page's files go to its
+// gcodes folder too, so HelixScreen lists them; a print started there
+// fetches its file into klippy's /gcodes (kiln_lockstep.py)
+function upload(name: string, text: string) {
+  const form = new FormData();
+  form.append('file', new Blob([text]), name);
+  fetch(new URL('server/files/upload', moonraker!), { method: 'POST', body: form })
+    .catch((e) => post({ kind: 'log', text: `upload of ${name} to Moonraker: ${e}` }));
+}
+async function fetchGcode(name: string): Promise<Uint8Array | null> {
+  const path = name.split('/').map(encodeURIComponent).join('/');
+  const r = await fetch(new URL('server/files/gcodes/' + path, moonraker!));
+  return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+}
+
+// This printer's name where Moonraker's clients keep it (Mainsail's and
+// Fluidd's namespaces; HelixScreen reads them too): one Moonraker serves
+// every printer of the sim, so each tab names its own when Moonraker connects
+function nameIt(name?: string) {
+  if (!name || !moonraker) return;
+  for (const [namespace, key] of [['mainsail', 'general.printername'], ['fluidd', 'general.instanceName']])
+    fetch(new URL('server/database/item', moonraker), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ namespace, key, value: name }),
+    }).catch((e) => post({ kind: 'log', text: `naming the printer in Moonraker: ${e}` }));
 }
 
 // The bridge to a real Moonraker (helix/bridge.py, on the page's server at
 // /kiln-bridge/): Moonraker's bytes in for klippy's API socket, klippy's
 // out. Tried again every 5 s while it isn't there.
-function openBridge(origin: string) {
+function openBridge(origin: string, onMoonraker: () => void) {
   let ws: WebSocket | null = null;
   const url = new URL('/kiln-bridge/', origin);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -99,6 +132,7 @@ function openBridge(origin: string) {
       if (typeof e.data === 'string') {
         // a Moonraker connection began or ended: either way, a fresh client
         if (e.data === 'open' || e.data === 'close') host?.apiIn(null);
+        if (e.data === 'open') onMoonraker();
       } else host?.apiIn(new Uint8Array(e.data as ArrayBuffer));
     };
     w.onclose = () => {

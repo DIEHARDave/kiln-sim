@@ -48,6 +48,8 @@ export interface EmulatedBoard {
   machine: string;
   image: string;
   config: string;
+  // klippy's host name: the stock one, which HelixScreen knows the printer by
+  hostname?: string;
 }
 
 const nozzle = (maxTemp: number, pid: HeaterModel['pid']): HeaterModel => ({
@@ -138,7 +140,7 @@ export const FLSUN_T1: PrinterProfile = {
     endstopZ: 332,
     printRadius: 133,
   },
-  board: { machine: 'kiln-flsun-t1', image: '/fw/t1-flash.bin', config: '/config/t1-stage-b.cfg' },
+  board: { machine: 'kiln-flsun-t1', image: '/fw/t1-flash.bin', config: '/config/t1-stage-b.cfg', hostname: 'FLSunT1Pro' },
   min: [-133, -133, -5],
   max: [133, 133, 332],
   limits: {
@@ -179,7 +181,7 @@ export const FLSUN_V400: PrinterProfile = {
     endstopZ: 417,
     printRadius: 152,
   },
-  board: { machine: 'kiln-flsun-v400', image: '/fw/t1-flash.bin', config: '/config/v400-stage-b.cfg' },
+  board: { machine: 'kiln-flsun-v400', image: '/fw/t1-flash.bin', config: '/config/v400-stage-b.cfg', hostname: 'flsun-v400' },
   min: [-152, -152, -5],
   max: [152, 152, 417],
   limits: {

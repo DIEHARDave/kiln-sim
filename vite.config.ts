@@ -26,6 +26,9 @@ const helix = {
   '/helixscreen/1024x600/': helixScreen('1024x600', 7131),
   '/helixscreen/800x480/': helixScreen('800x480', 7132),
   '/kiln-bridge/': { target: 'ws://127.0.0.1:7127', ws: true },
+  // its Moonraker's HTTP API: the G-code files (the worker's uploads, a
+  // print's file)
+  '/moonraker/': { target: 'http://127.0.0.1:7125', rewrite: (p: string) => p.replace(/^\/moonraker/, '') },
 };
 
 export default defineConfig({

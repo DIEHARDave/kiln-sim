@@ -283,7 +283,16 @@ class _ApiSocket:
 def _serve_api(printer, fd):
     import webhooks
     reactor = printer.get_reactor()
-    server = printer.lookup_object('webhooks').get_connection()
+    wh = printer.lookup_object('webhooks')
+    server = wh.get_connection()
+    # klippy's source is /klippy here, so it names / as its path, and
+    # Moonraker reserves that (no uploads anywhere): name a path of its own
+    info = wh.get_callback('info')
+    def handle_info(web_request):
+        info(web_request)
+        if isinstance(web_request.response, dict):
+            web_request.response['klipper_path'] = '/opt/kiln-sim/klippy'
+    wh._endpoints['info'] = handle_info
     sock = _ApiSocket(fd)
     listening = [None]
     class Client(webhooks.ClientConnection):
@@ -302,9 +311,38 @@ def _serve_api(printer, fd):
         listening[0] = reactor.register_fd(fd, accept)
     listen()
 
-def run(config_file):
+# A real Moonraker's G-code files (helix/): when a print starts, the file
+# comes from Moonraker's gcodes folder (fetched by the page) into
+# virtual_sdcard's, so HelixScreen's files print. A file Moonraker doesn't
+# have is left to virtual_sdcard, which says so.
+def _files_from_moonraker(printer):
+    # after the config loads: virtual_sdcard isn't there before
+    printer.register_event_handler(
+        'klippy:connect', lambda: _wrap_load_file(printer))
+
+def _wrap_load_file(printer):
+    vsd = printer.lookup_object('virtual_sdcard', None)
+    if vsd is None or not hasattr(js.kilnHost, 'fetchGcode'):
+        return
+    load = vsd._load_file
+    def _load_file(gcmd, filename, check_subdirs=False):
+        name = filename.lstrip('/')
+        path = os.path.join(vsd.sdcard_dirname, name)
+        try:
+            if run_sync(js.kilnHost.fetchGcode(name, path)):
+                logging.info("kiln: %s from Moonraker", name)
+        except Exception:
+            logging.exception("kiln: fetching %s from Moonraker", name)
+        return load(gcmd, filename, check_subdirs)
+    vsd._load_file = _load_file
+
+def run(config_file, hostname=None):
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format='%(message)s')
+    if hostname:
+        # the printer's own host name (klippy's info, as Moonraker shows it)
+        import socket
+        socket.gethostname = lambda: hostname
     # klippy's G-code terminal: the page's lines in, responses out
     gcode_fd = os.open('/dev/kiln-gcode', os.O_RDWR | os.O_NONBLOCK)
     start_args = {'config_file': config_file, 'start_reason': 'startup',
@@ -322,6 +360,7 @@ def run(config_file):
             # a new klippy: Moonraker's old connection ends, it connects again
             js.kilnHost.apiReset()
             _serve_api(printer, api_fd)
+            _files_from_moonraker(printer)
         res = printer.run()
         if res in ['exit', 'error_exit']:
             return res

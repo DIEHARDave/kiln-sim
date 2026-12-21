@@ -10,13 +10,28 @@ x-helixscreen: &helixscreen
   image: ghcr.io/prestonbrown/helixscreen-homeserver:latest
   restart: unless-stopped
   depends_on: [moonraker]
+  # The printer this screen is for, set on each start. HelixScreen detects
+  # the printer (klippy's host name and objects, printer_database.json)
+  # only when it has none saved, and every screen here is on the one
+  # Moonraker: each would save whichever printer ran first.
+  entrypoint:
+    - sh
+    - -c
+    - |
+      f=/config/settings.json
+      [ -e "$$f" ] || cp /opt/helixscreen/homeserver-settings.json "$$f"
+      jq --arg t "$$HELIX_PRINTER_TYPE" --arg n "$$HELIX_PRINTER_NAME" \
+        ".printers.default.type = \$$t | .printers.default.printer_name = \$$n | .printers.default.printer_image = null" \
+        "$$f" >/tmp/settings.json && cp /tmp/settings.json "$$f"
+      exec /usr/local/bin/homeserver-entrypoint.sh
 services:
   moonraker:
     build: .
     container_name: kiln-sim-moonraker
     restart: unless-stopped
     ports:
-      - "127.0.0.1:7125:7125"
+      # on the LAN: slicers send prints here (OrcaSlicer: http://<host>:7125)
+      - "7125:7125"
       - "127.0.0.1:7127:7127"
     volumes:
       - moonraker-data:/data
@@ -26,6 +41,8 @@ services:
     environment:
       PRINTER_URL: moonraker:7125
       SCREEN_SIZE: 480x272
+      HELIX_PRINTER_TYPE: FLSUN T1 Pro   # printer_database.json's name
+      HELIX_PRINTER_NAME: FLSun T1 (sim)
     ports:
       - "7130:7130"
     volumes:
@@ -36,6 +53,8 @@ services:
     environment:
       PRINTER_URL: moonraker:7125
       SCREEN_SIZE: 1024x600
+      HELIX_PRINTER_TYPE: FLSUN V400   # printer_database.json's name
+      HELIX_PRINTER_NAME: FLSun V400 (sim)
     ports:
       - "7131:7130"
     volumes:
@@ -46,6 +65,8 @@ services:
     environment:
       PRINTER_URL: moonraker:7125
       SCREEN_SIZE: 800x480
+      HELIX_PRINTER_TYPE: FlashForge Creator 5 Pro   # printer_database.json's name
+      HELIX_PRINTER_NAME: Flashforge Creator 5 Pro (sim)
     ports:
       - "7132:7130"
     volumes:

@@ -34,8 +34,10 @@ const QUANTUM = 0.002;
  * @param {(bytes: Uint8Array) => void} [o.onApi]  klippy's API socket out (to Moonraker): given, klippy
  *   gets /dev/kiln-api (kiln_lockstep.py), and the host's apiIn() carries Moonraker's bytes in
  * @param {() => void} [o.onApiReset]  klippy restarted: Moonraker's connection should end
+ * @param {(name: string) => Promise<Uint8Array | null>} [o.fetchGcode]  a G-code file from Moonraker's
+ *   gcodes folder (null: none); given, klippy fetches a file when a print starts (kiln_lockstep.py)
  */
-export async function setupKlippyHost({ py, board, boards, files, onResponse = () => {}, onStatus = () => {}, pace, world, onApi, onApiReset = () => {} }) {
+export async function setupKlippyHost({ py, board, boards, files, onResponse = () => {}, onStatus = () => {}, pace, world, onApi, onApiReset = () => {}, fetchGcode }) {
   boards = boards ?? [{ board, path: '/dev/kiln' }];
   const FS = py.FS;
   for (const [path, data] of Object.entries(files)) {
@@ -141,6 +143,16 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
     async parkTime() { return T0 + now(); },
     status(json) { onStatus(JSON.parse(json)); },
     apiReset() { aq.length = 0; onApiReset(); },
+    ...(fetchGcode ? {
+      // Moonraker's copy of `name` to `path` in klippy's FS; whether there was one
+      async fetchGcode(name, path) {
+        const data = await fetchGcode(name);
+        if (!data) return false;
+        FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+        FS.writeFile(path, data);
+        return true;
+      },
+    } : {}),
     async advance(waketime) {
       const target = waketime - T0;
       for (;;) {
@@ -170,9 +182,9 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
       wake();
     },
     /** Run klippy on `config` (a path in Pyodide's FS); resolves when it exits */
-    run(config) {
+    run(config, hostname) {
       const run = py.pyimport('kiln_lockstep').run;
-      return run.callPromising(config);
+      return run.callPromising(config, hostname ?? null);
     },
   };
 }
