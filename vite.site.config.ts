@@ -9,14 +9,29 @@ import { pyodideAssets } from './vite.pyodide';
 // firmware images or QEMU from public/). Pyodide is copied in at
 // /sim/pyodide/ (vite.pyodide.ts), fetched only by ?engine=klipper.
 // `npm run build:site` makes dist-site/.
+//
+// SIM_BASE=/sim-next/: the review build of the development branch
+// (kilnos.org/sim-next/, before a release goes to /sim/): kept out of
+// search engines, its title marked
+const base = process.env.SIM_BASE || '/sim/';
+const preview = base !== '/sim/';
 export default defineConfig({
-  base: '/sim/',
+  base,
   publicDir: false,
   // the QEMU emulator's session is swapped for a stub (src/site/no-emu.ts)
   resolve: {
     alias: [{ find: /^\.\/emu\/session$/, replacement: resolve(__dirname, 'src/site/no-emu.ts') }],
   },
-  plugins: [pyodideAssets()],
+  plugins: [
+    pyodideAssets(),
+    {
+      name: 'kiln-sim-preview',
+      transformIndexHtml: (html) => preview
+        ? html.replace('<head>', '<head>\n    <meta name="robots" content="noindex, nofollow">')
+          .replace(/<title>(.*?)<\/title>/, '<title>$1 (preview)</title>')
+        : html,
+    },
+  ],
   worker: { format: 'es' },
   define: { 'import.meta.env.VITE_SITE': JSON.stringify('1') },
   build: {
