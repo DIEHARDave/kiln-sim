@@ -9,8 +9,11 @@
 // glass on the front door and the sides, the logo over the door, the
 // touchscreen under it; inside, black towers and arms, the spool hanging
 // under the top, the cooling hose down to the head, an LED strip on the
-// right tower and a gold PEI bed. The V400 keeps the open frame: a base and
-// a top plate round the towers.
+// right tower and a gold PEI bed. The V400 is open: three tall black towers
+// with rounded covers, a black band round the top (the logo on the front,
+// a light plate under it) and round the base, the spool on top, a black
+// cable bundle down to the head, a gold PEI bed and the touchscreen
+// standing on its own in front. Any other delta gets a plain open frame.
 //
 // Coordinates as scene.ts: printer X -> three x, printer Y -> three -z,
 // printer Z -> three y (up). The bed's surface is at y 0 (the nozzle's
@@ -23,7 +26,7 @@ import * as THREE from 'three';
 import type { PrinterProfile } from '../sim/profiles';
 import { carriages, towers } from '../sim/delta';
 
-// the open frame (the V400)
+// a plain open frame
 const C = {
   frame: 0x566079,
   rail: 0x9aa3b2,
@@ -36,7 +39,7 @@ const C = {
   bedSurface: 0x2a2d33,
   hotend: 0x8a919e,
 };
-// the T1: black throughout
+// the T1 and the V400: black throughout
 const T = {
   shell: 0x141519,
   trim: 0x1f2126,
@@ -78,9 +81,9 @@ function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingContext2D)
   return tex;
 }
 
-function logoTexture(): THREE.Texture | null {
+function logoTexture(color = '#f2f2f2'): THREE.Texture | null {
   return canvasTexture(512, 128, (c) => {
-    c.fillStyle = '#f2f2f2';
+    c.fillStyle = color;
     c.font = 'bold 96px "Noto Sans", "Arial Black", sans-serif';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
@@ -103,6 +106,7 @@ export class DeltaModel {
 
   private profile: PrinterProfile;
   private t1: boolean;
+  private v400: boolean;
   private towerXY: [number, number][];
   private carriageMeshes: THREE.Group[] = [];
   private arms: THREE.Mesh[] = [];
@@ -113,10 +117,14 @@ export class DeltaModel {
   private hose: THREE.Mesh | null = null;
   private hoseMat: THREE.MeshStandardMaterial | null = null;
   private hoseAt = new THREE.Vector3(1e9, 0, 0);
+  private hoseR = 9;
+  private hoseTop = new THREE.Vector3();
 
   constructor(profile: PrinterProfile) {
     this.profile = profile;
     this.t1 = profile.id === 'flsunt1';
+    this.v400 = profile.id === 'flsunv400';
+    const dark = this.t1 || this.v400;
     const g = profile.delta!;
     const mat = (color: number, extra: Partial<THREE.MeshStandardMaterialParameters> = {}) =>
       new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.2, ...extra });
@@ -125,9 +133,10 @@ export class DeltaModel {
     const railR = jointR + RAIL_OUT;
     this.topH = g.endstopZ + Math.sqrt(g.arm * g.arm - g.radius * g.radius) + JOINT_ABOVE + TOP_MARGIN;
     const topH = this.topH;
-    const K = this.t1 ? T : C;
+    const K = dark ? T : C;
 
     if (this.t1) this.buildCabinet(g.printRadius, railR, mat);
+    else if (this.v400) this.buildV400Frame(railR, mat);
     else {
       // base and top: rounded triangles around the towers
       const plate = (h: number, y: number) => {
@@ -162,6 +171,26 @@ export class DeltaModel {
         const rail = new THREE.Mesh(new THREE.BoxGeometry(4, railH - 40, 14), mat(T.rail, { metalness: 0.6, roughness: 0.35 }));
         rail.position.x = -13;
         tower.add(rail);
+      } else if (this.v400) {
+        // the extrusion, its rail on the inner face, and the rounded cover
+        // over its outer side
+        const ext = new THREE.Mesh(new THREE.BoxGeometry(28, railH, 64), mat(T.tower, { roughness: 0.55 }));
+        tower.add(ext);
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(4, railH - 120, 14), mat(T.rail, { metalness: 0.6, roughness: 0.35 }));
+        rail.position.x = -16;
+        tower.add(rail);
+        const cover = new THREE.Mesh(
+          new THREE.CylinderGeometry(34, 34, railH + 4, 28, 1, false, 0, Math.PI),
+          mat(T.shell, { roughness: 0.35, metalness: 0.35, side: THREE.DoubleSide }),
+        );
+        cover.position.x = 14;
+        tower.add(cover);
+        // the cover's two grooves
+        for (const z of [-22, 22]) {
+          const groove = new THREE.Mesh(new THREE.BoxGeometry(2, railH + 4, 2), mat(0x3a3d44, { metalness: 0.5 }));
+          groove.position.set(14 + Math.sqrt(34 * 34 - z * z), 0, z);
+          tower.add(groove);
+        }
       } else {
         tower.add(new THREE.Mesh(new THREE.BoxGeometry(30, railH, 30), mat(C.rail, { metalness: 0.6, roughness: 0.35 })));
       }
@@ -206,7 +235,7 @@ export class DeltaModel {
     const bedR = g.printRadius + 12;
     const plateMesh = new THREE.Mesh(new THREE.CylinderGeometry(bedR + (this.t1 ? 6 : 0), bedR + (this.t1 ? 6 : 0), 6, 96), mat(K.bedPlate));
     plateMesh.position.y = -9;
-    this.bedHeat = this.t1
+    this.bedHeat = dark
       ? mat(T.pei, { metalness: 0.45, roughness: 0.55, emissive: new THREE.Color(0xff4010), emissiveIntensity: 0 })
       : mat(C.bedSurface, { emissive: new THREE.Color(0xff4010), emissiveIntensity: 0, roughness: 0.8 });
     const surface = new THREE.Mesh(new THREE.CylinderGeometry(bedR - 2, bedR - 2, 6, 96), this.bedHeat);
@@ -216,6 +245,12 @@ export class DeltaModel {
       // the bed's stand under it, down to the floor
       const stand = new THREE.Mesh(new THREE.CylinderGeometry(60, 70, -12 - T1_PLINTH, 32), mat(T.trim));
       stand.position.y = (T1_PLINTH - 12) / 2;
+      this.bed.add(stand);
+    }
+    if (this.v400) {
+      // the round black base the bed sits on
+      const stand = new THREE.Mesh(new THREE.CylinderGeometry(bedR + 4, bedR + 10, BASE_H - 12, 64), mat(T.trim, { roughness: 0.5 }));
+      stand.position.y = -12 - (BASE_H - 12) / 2;
       this.bed.add(stand);
     }
     this.root.add(this.bed);
@@ -245,13 +280,14 @@ export class DeltaModel {
     this.fanBlades.rotation.x = Math.PI / 2;
     if (this.t1) this.buildT1Head(tip, mat);
     else {
-      const eff = new THREE.Mesh(new THREE.CylinderGeometry(EFFECTOR_R + 8, EFFECTOR_R + 8, 10, 6), mat(C.effector));
+      const effColor = this.v400 ? T.head : C.effector;
+      const eff = new THREE.Mesh(new THREE.CylinderGeometry(EFFECTOR_R + 8, EFFECTOR_R + 8, 10, 6), mat(effColor));
       eff.position.y = JOINT_ABOVE;
       eff.rotation.y = Math.PI / 6;
       const hotend = new THREE.Mesh(new THREE.CylinderGeometry(9, 11, JOINT_ABOVE - 6, 24), mat(C.hotend, { metalness: 0.7, roughness: 0.3 }));
       hotend.position.y = (JOINT_ABOVE - 6) / 2 + 4;
       // the part-cooling fan on the effector
-      const fanBox = new THREE.Mesh(new THREE.BoxGeometry(34, 34, 10), mat(C.effector));
+      const fanBox = new THREE.Mesh(new THREE.BoxGeometry(34, 34, 10), mat(effColor));
       fanBox.position.set(0, JOINT_ABOVE + 26, 0);
       this.fanBlades.position.set(0, JOINT_ABOVE + 26, 5.5);
       this.head.add(eff, hotend, tip, fanBox, this.fanBlades);
@@ -259,14 +295,14 @@ export class DeltaModel {
     this.root.add(this.head);
 
     // the arms: a pair a tower, unit-length cylinders stretched each frame,
-    // a ball joint at each end on the T1
+    // a ball joint at each end on the FLSuns
     this.armMat = mat(K.arm, { metalness: 0.3, roughness: 0.5 });
     const ballMat = mat(T.joint, { metalness: 0.8, roughness: 0.25 });
     for (let i = 0; i < 6; i++) {
       const arm = new THREE.Mesh(new THREE.CylinderGeometry(this.t1 ? 4 : 3, this.t1 ? 4 : 3, 1, 12), this.armMat);
       this.arms.push(arm);
       this.root.add(arm);
-      if (this.t1)
+      if (dark)
         for (let k = 0; k < 2; k++) {
           const ball = new THREE.Mesh(new THREE.SphereGeometry(5.5, 14, 10), ballMat);
           this.balls.push(ball);
@@ -274,8 +310,8 @@ export class DeltaModel {
         }
     }
 
-    if (this.t1) {
-      // the spool, hanging under the top, its axis across
+    // a spool, its axis along x
+    const makeSpool = (color: number) => {
       const spool = new THREE.Group();
       const flange = mat(0x1c1d21, { roughness: 0.5 });
       for (const x of [-34, 34]) {
@@ -284,12 +320,33 @@ export class DeltaModel {
         f.position.x = x;
         spool.add(f);
       }
-      const fil = new THREE.Mesh(new THREE.CylinderGeometry(88, 88, 64, 64), mat(T.spool, { roughness: 0.45 }));
+      const fil = new THREE.Mesh(new THREE.CylinderGeometry(88, 88, 64, 64), mat(color, { roughness: 0.45 }));
       fil.rotation.z = Math.PI / 2;
       spool.add(fil);
       const rod = new THREE.Mesh(new THREE.CylinderGeometry(6, 6, 120, 16), mat(T.rail, { metalness: 0.7, roughness: 0.3 }));
       rod.rotation.z = Math.PI / 2;
       spool.add(rod);
+      return spool;
+    };
+    if (this.v400) {
+      // the spool on top, at the back, facing the front; its holder
+      const spool = makeSpool(0xd8dadf);
+      spool.rotation.y = Math.PI / 2;
+      const sy = topH + 40 + 110;
+      const sz = -railR * 0.45;
+      spool.position.set(0, sy, sz);
+      this.root.add(spool);
+      const holder = new THREE.Mesh(new THREE.BoxGeometry(16, sy - topH, 10), mat(T.tower));
+      holder.position.set(0, topH + (sy - topH) / 2, sz - 50);
+      this.root.add(holder);
+      // the cable bundle down to the head
+      this.hoseMat = mat(0x111214, { roughness: 0.7 });
+      this.hoseR = 5;
+      this.hoseTop.set(0, topH - 20, -railR * 0.35);
+    }
+    if (this.t1) {
+      // the spool, hanging under the top, its axis across
+      const spool = makeSpool(T.spool);
       spool.position.set(0, topH - 120, -60);
       this.root.add(spool);
       // the hose
@@ -304,11 +361,106 @@ export class DeltaModel {
         stripes.repeat.set(70, 1);
       }
       this.hoseMat = mat(T.hose, { roughness: 0.6, metalness: 0.05, ...(stripes ? { map: stripes } : {}) });
+      this.hoseTop.set(-75, topH - 40, 10);   // beside the spool
     }
     this.update([0, 0, g.endstopZ - 50, 0], 0);
   }
 
   // The T1's cabinet round the frame
+  // The V400's open frame round the towers: black bands joining them at the
+  // top (the logo on the front one, a light plate under them) and at the
+  // base, the power switch, the touchscreen standing in front
+  private buildV400Frame(railR: number,
+    mat: (color: number, extra?: Partial<THREE.MeshStandardMaterialParameters>) => THREE.MeshStandardMaterial): void {
+    const topH = this.topH;
+    const r = this.profile.delta!.radius;
+    const P = this.towerXY.map(([x, y]) => new THREE.Vector3(x * railR / r, 0, -y * railR / r));
+    const black = mat(T.shell, { roughness: 0.4, metalness: 0.3 });
+    // a band between two towers, on the frame's outer side
+    const band = (a: THREE.Vector3, b: THREE.Vector3, y: number, h: number) => {
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      const o = mid.clone().normalize();
+      const m = new THREE.Mesh(new THREE.BoxGeometry(a.distanceTo(b), h, 6), black);
+      m.position.copy(mid).addScaledVector(o, 26);
+      m.position.y = y;
+      m.rotation.y = Math.atan2(o.x, o.z);
+      this.root.add(m);
+      return m;
+    };
+    const edges: [number, number][] = [[0, 1], [1, 2], [2, 0]];   // 0-1: the front
+    const topY = topH - 25, bandH = 74;
+    const baseY = -BASE_H + 36;
+    for (const [i, j] of edges) {
+      const t = band(P[i], P[j], topY, bandH);
+      band(P[i], P[j], baseY, 72);
+      if (i === 0) {
+        const logo = logoTexture('#43cfe3');
+        if (logo) {
+          const l = new THREE.Mesh(new THREE.PlaneGeometry(150, 37.5), new THREE.MeshBasicMaterial({ map: logo, transparent: true }));
+          l.position.copy(t.position).addScaledVector(t.position.clone().setY(0).normalize(), 3.6);
+          l.rotation.y = t.rotation.y;
+          this.root.add(l);
+        }
+      }
+      if (i === 2) {
+        // the power switch, on the base's left side
+        const sw = new THREE.Mesh(new THREE.BoxGeometry(14, 20, 6), mat(0xd0281e, { roughness: 0.4 }));
+        const mid = P[2].clone().add(P[0]).multiplyScalar(0.5);
+        const o = mid.clone().normalize();
+        sw.position.copy(P[0]).lerp(P[2], 0.18).addScaledVector(o, 30);
+        sw.position.y = baseY;
+        sw.rotation.y = Math.atan2(o.x, o.z);
+        this.root.add(sw);
+      }
+    }
+    // the light plate under the top, and the top and the floor
+    const tri = new THREE.Shape(P.map((p) => new THREE.Vector2(p.x * 1.12, -p.z * 1.12)));
+    const plate = (y: number, depth: number, m: THREE.Material) => {
+      const geo = new THREE.ExtrudeGeometry(tri, { depth, bevelEnabled: false });
+      geo.rotateX(-Math.PI / 2);
+      const s = new THREE.Mesh(geo, m);
+      s.position.y = y;
+      this.root.add(s);
+    };
+    plate(topY - bandH / 2 + 2, 3, mat(0xc9cdd3, { roughness: 0.7, metalness: 0.4 }));
+    plate(topY + bandH / 2 - 4, 4, black);
+    plate(-BASE_H, 4, black);
+    // feet
+    for (const p of P) {
+      const f = new THREE.Mesh(new THREE.CylinderGeometry(16, 18, 10, 20), mat(0x0c0c0e, { roughness: 0.9 }));
+      f.position.set(p.x, -BASE_H - 5, p.z);
+      this.root.add(f);
+    }
+
+    // the touchscreen: on its own, standing on the table in front
+    const front = P[0].clone().add(P[1]).multiplyScalar(0.5);
+    const screen = new THREE.Group();
+    screen.add(new THREE.Mesh(new THREE.BoxGeometry(150, 96, 18), mat(0x0e0f12, { roughness: 0.4 })));
+    const ui = canvasTexture(256, 160, (c) => {
+      const grd = c.createLinearGradient(0, 0, 256, 160);
+      grd.addColorStop(0, '#0a1a2c');
+      grd.addColorStop(1, '#050a12');
+      c.fillStyle = grd;
+      c.fillRect(0, 0, 256, 160);
+      c.fillStyle = '#f2f2f2';
+      c.font = 'bold 34px "Noto Sans", "Arial Black", sans-serif';
+      c.textAlign = 'center';
+      c.fillText('FLSUN', 128, 84);
+      c.font = '11px sans-serif';
+      c.fillStyle = '#9fb3c8';
+      c.fillText('BOOTING SYSTEM...', 128, 108);
+    });
+    const face = new THREE.Mesh(
+      new THREE.PlaneGeometry(132, 80),
+      ui ? new THREE.MeshBasicMaterial({ map: ui }) : new THREE.MeshBasicMaterial({ color: 0x0a1a2c }),
+    );
+    face.position.z = 9.2;
+    screen.add(face);
+    screen.position.set(front.x + 60, -BASE_H + 50, front.z + 95);
+    screen.rotation.set(-0.22, -0.15, 0);
+    this.root.add(screen);
+  }
+
   private buildCabinet(printRadius: number, railR: number,
     mat: (color: number, extra?: Partial<THREE.MeshStandardMaterialParameters>) => THREE.MeshStandardMaterial): void {
     const topH = this.topH;
@@ -514,7 +666,7 @@ export class DeltaModel {
     const h = this.head.position;
     if (h.distanceTo(this.hoseAt) < 2) return;
     this.hoseAt.copy(h);
-    const top = new THREE.Vector3(-75, this.topH - 40, 10);   // beside the spool
+    const top = this.hoseTop;
     const end = new THREE.Vector3(h.x, h.y + JOINT_ABOVE + 66, h.z);
     const drop = top.y - end.y;
     const curve = new THREE.CatmullRomCurve3([
@@ -524,7 +676,7 @@ export class DeltaModel {
       new THREE.Vector3(end.x, end.y + Math.min(60, drop * 0.2), end.z),
       end,
     ]);
-    const geo = new THREE.TubeGeometry(curve, 64, 9, 10, false);
+    const geo = new THREE.TubeGeometry(curve, 64, this.hoseR, 10, false);
     if (this.hose) {
       this.hose.geometry.dispose();
       this.hose.geometry = geo;
