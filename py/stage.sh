@@ -22,12 +22,17 @@ mkdir -p "$T/klippy" "$T/home/pyodide" "$T/config"
 # [save_variables]); the zip keeps a folder only with a file in it
 mkdir -p "$T/home/klipper/printer_data/config" "$T/home/klipper/printer_data/gcodes"
 touch "$T/home/klipper/printer_data/gcodes/.keep" "$T/home/klipper/printer_data/config/.keep"
+# ... and ~/printer_data, where Kiln's T1 power-loss checkpoint goes
+mkdir -p "$T/home/pyodide/printer_data" && touch "$T/home/pyodide/printer_data/.keep"
 (cd "$KLIPPY" && find . -name __pycache__ -prune -o \( -name '*.py' -o -name '*.cfg' \) -print | cpio -pdm --quiet "$T/klippy")
 cp "$SIM/public/klippy/c_helper.so" "$T/klippy/chelper/"
 cp "$HERE/greenlet.py" "$HERE/kiln_lockstep.py" "$T/home/pyodide/"
 cp "$HERE"/config/*.cfg "$T/config/"
 # Kiln OS's own Creator 5 config (config/c5-kiln.cfg, config/kiln/)
 python3 "$HERE/kiln_c5_config.py" "${KILN:-$HOME/workspace/kiln-c5-integration3}" "$T/config"
+# Kiln OS's FLSun T1 and V400 configs (config/t1-kiln.cfg, v400-kiln.cfg,
+# config/kiln-flsun/), from a Kiln OS tree with the FLSun printers
+python3 "$HERE/kiln_flsun_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}" "$T/config"
 rm -f "$SIM/public/klippy/klippy.zip"
 (cd "$T" && zip -qr "$SIM/public/klippy/klippy.zip" .)
 # The firmware images the page boots (public/fw/), from Kiln OS's build:
