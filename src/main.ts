@@ -89,6 +89,8 @@ const deltaProfile = !SITE && engineParam === 'emulated'
 let profile = emulated
   ? (deltaProfile ?? PROFILES.find((p) => p.id === 'creator5pro')!)
   : PROFILES.find((p) => p.id === params.get('printer')) ?? PROFILES[0];
+// the printers the emulated page can boot: the Creator 5 Pro, the deltas
+const EMULATED_PROFILES = [PROFILES.find((p) => p.id === 'creator5pro')!, ...FLSUN_DELTAS];
 let speed = Number(params.get('speed')) || (emulated ? 1 : 5);
 let printer = makePrinter(profile);
 const moon = new SimMoonraker(printer);
@@ -127,8 +129,9 @@ printer.onReset = () => scene.resetPart();
 
 const screenHost = document.getElementById('screen') as HTMLElement;
 const panel = new Panel(screenHost, transport, {
-  // on Klipper, another printer is the simulated one: a new page
-  profiles: (emulated && !klipperEngine ? [profile] : PROFILES).map((p) => ({ id: p.id, name: p.name })),
+  // on Klipper, another printer is the simulated one: a new page; on the
+  // emulated boards (QEMU), the printers they boot
+  profiles: (klipperEngine ? PROFILES : emulated ? EMULATED_PROFILES : PROFILES).map((p) => ({ id: p.id, name: p.name })),
   profileId: profile.id,
   speeds: SPEEDS,
   speed,
@@ -149,7 +152,14 @@ const panel = new Panel(screenHost, transport, {
       location.search = q.toString();
       return;
     }
-    if (emulated) return;
+    // the emulated printers each boot their own board and klippy: reload
+    // the page on the new one
+    if (emulated) {
+      if (id === profile.id) return;
+      params.set('printer', id);
+      location.search = params.toString();
+      return;
+    }
     profile = PROFILES.find((p) => p.id === id) ?? profile;
     printer = makePrinter(profile);
     printer.onReset = () => scene.resetPart();
