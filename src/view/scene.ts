@@ -260,7 +260,8 @@ export class PrinterScene {
     const sphere = new THREE.Box3().setFromObject(this.root).getBoundingSphere(new THREE.Sphere());
     const vfov = THREE.MathUtils.degToRad(this.camera.fov);
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * this.camera.aspect);
-    const dist = (sphere.radius / Math.sin(Math.min(vfov, hfov) / 2)) * 0.9;
+    // a tall delta fills its sphere top to bottom: no closer than the sphere
+    const dist = (sphere.radius / Math.sin(Math.min(vfov, hfov) / 2)) * (this.model?.fixedBed ? 1.02 : 0.9);
     // the Creator 5's door is on -Y (three +z): from there, a little toward the docks (+X)
     const dir = (this.model ? new THREE.Vector3(0.45, 0.5, 1) : new THREE.Vector3(1, 0.45, 0.45)).normalize();
     this.controls.target.copy(sphere.center);
