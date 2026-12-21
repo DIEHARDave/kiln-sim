@@ -33,8 +33,14 @@ docker compose -f helix/docker-compose.yml up -d --build
 `/helixscreen/` (to :7130) and `/kiln-bridge/` (to :7127) through
 (`vite.config.ts`).
 
-Open an emulated printer with `&helix`, for example
-`/?engine=emulated&printer=flsunt1&helix`. Its worker connects to the
+It is off unless asked for. On an emulated printer, tick **Real
+HelixScreen** in the top bar (the page reloads with `&helix`), or open
+one with `&helix`, for example `/?engine=emulated&printer=flsunt1&helix`.
+Untick it (or leave `&helix` out) and the page runs as before: no
+`/dev/kiln-api`, no websocket, nothing for Moonraker to reach. With it on
+and the containers stopped, the printer runs as before too; the worker
+tries the bridge again every 5 s. Stop the containers with
+`docker compose -f helix/docker-compose.yml stop`. Its worker connects to the
 bridge; Moonraker connects to its klippy within a few seconds; the screen
 is at `/helixscreen/`.
 

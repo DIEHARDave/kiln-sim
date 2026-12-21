@@ -116,7 +116,10 @@ function switchProfile(id: string): void {
 function openPrinter(emu: boolean, id: string): void {
   if (emu === emulated && id === profile.id) return;
   if (emu) params.set('engine', 'emulated');
-  else params.delete('engine');
+  else {
+    params.delete('engine');
+    params.delete('helix'); // the real HelixScreen is on emulated printers only
+  }
   params.set('printer', id);
   location.search = params.toString();
 }
@@ -141,6 +144,18 @@ picker.addEventListener('change', () => {
   const [engine, id] = picker.value.split(':');
   if (engine === 'sim' && !emulated) switchProfile(id);
   else openPrinter(engine === 'emu', id);
+});
+// The real HelixScreen (helix/): on an emulated printer only, off unless
+// asked for (&helix). Switching reloads the page: the worker serves
+// Moonraker its klippy only when it starts with the bridge.
+const helixBox = document.getElementById('helix-toggle-box') as HTMLElement;
+const helixToggle = document.getElementById('helix-toggle') as HTMLInputElement;
+helixBox.hidden = !emulated;
+helixToggle.checked = params.has('helix');
+helixToggle.addEventListener('change', () => {
+  if (helixToggle.checked) params.set('helix', '');
+  else params.delete('helix');
+  location.search = params.toString().replace(/helix=(&|$)/, 'helix$1');
 });
 function updateTitle(): void {
   picker.value = `${emulated ? 'emu' : 'sim'}:${profile.id}`;

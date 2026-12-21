@@ -46,6 +46,17 @@ body {
 .printer-pick:focus-visible {
   border-color: var(--accent);
 }
+.helix-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+.helix-toggle[hidden] {
+  display: none;
+}
 .hint {
   margin-left: auto;
   color: var(--ink-2);
