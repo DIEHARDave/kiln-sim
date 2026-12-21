@@ -11,7 +11,7 @@ import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
 
 export type ToWorker =
-  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; realTime: boolean; origin: string }
+  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; realTime: boolean; origin: string; bridge?: boolean }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'realTime'; on: boolean };
@@ -25,7 +25,7 @@ export type FromWorker =
   | { kind: 'world'; events: number[][]; tool: number; log: string[] };
 
 const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
-let host: { gcode(l: string): void; run(c: string): Promise<unknown> } | null = null;
+let host: { gcode(l: string): void; run(c: string): Promise<unknown>; apiIn(b: Uint8Array | null): void } | null = null;
 const pending: string[] = [];
 let realTime = true;
 let base = { wall: 0, emu: 0 };
@@ -69,8 +69,11 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     setInterval(() => post({ kind: 'world', events: world.takeEboardEvents(), tool: world.heldTool(),
                              log: world.log.splice(0) }), 50);
   }
+  // Moonraker's connection to this klippy, through helix/bridge.py
+  const bridge = m.bridge ? openBridge(m.origin) : null;
   host = await setupKlippyHost({
     py, boards, files: {}, pace, world,
+    ...(bridge ? { onApi: bridge.send, onApiReset: bridge.reset } : {}),
     onResponse: (text: string) => post({ kind: 'response', text }),
     onStatus: (status: Record<string, Record<string, unknown>>) => post({ kind: 'status', status }),
   });
@@ -79,6 +82,35 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   host.run(m.config).then(
     (r) => post({ kind: 'exit', result: String(r) }),
     (e) => post({ kind: 'exit', result: `error: ${e}` }));
+}
+
+// The bridge to a real Moonraker (helix/bridge.py, on the page's server at
+// /kiln-bridge/): Moonraker's bytes in for klippy's API socket, klippy's
+// out. Tried again every 5 s while it isn't there.
+function openBridge(origin: string) {
+  let ws: WebSocket | null = null;
+  const url = new URL('/kiln-bridge/', origin);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const connect = () => {
+    const w = new WebSocket(url);
+    w.binaryType = 'arraybuffer';
+    w.onopen = () => { ws = w; post({ kind: 'log', text: 'bridge: connected' }); };
+    w.onmessage = (e) => {
+      if (typeof e.data === 'string') {
+        // a Moonraker connection began or ended: either way, a fresh client
+        if (e.data === 'open' || e.data === 'close') host?.apiIn(null);
+      } else host?.apiIn(new Uint8Array(e.data as ArrayBuffer));
+    };
+    w.onclose = () => {
+      if (ws === w) { ws = null; host?.apiIn(null); }
+      setTimeout(connect, 5000);
+    };
+  };
+  connect();
+  return {
+    send: (b: Uint8Array) => { if (ws?.readyState === WebSocket.OPEN) ws.send(b); },
+    reset: () => { if (ws?.readyState === WebSocket.OPEN) ws.send('reset'); },
+  };
 }
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {

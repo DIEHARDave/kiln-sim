@@ -284,6 +284,7 @@ if (delta && klippy && deltaProfile?.board) {
   startSession({
     ...deltaProfile.board,
     realTime: speed === 1,
+    bridge: params.has('helix'), // ?helix: a real Moonraker and HelixScreen on this klippy (helix/)
     onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
     onLog: (s) => console.log('[klippy]', s),
     onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),
@@ -309,6 +310,7 @@ if (emulated && emu && klippy) {
     // (home with G28 X Y; Z can't home without a probe on Kiln's firmware)
     config: params.get('config') === 'kiln' ? '/config/c5-kiln-toolchange-live.cfg' : '/config/c5-stage-b.cfg',
     realTime: speed === 1,
+    bridge: params.has('helix'), // ?helix: a real Moonraker and HelixScreen on this klippy (helix/)
     onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
     onLog: log,
     onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),

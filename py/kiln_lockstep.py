@@ -259,6 +259,49 @@ def _publish_status(printer):
         return eventtime + STATUS_PERIOD
     printer.get_reactor().register_timer(publish, printer.get_reactor().NOW)
 
+# Moonraker's connection (helix/bridge.py, through the page): klippy's API
+# socket is /dev/kiln-api, one client at a time. A read of 0 bytes ends a
+# client (as a closed socket does); the next bytes start the next one.
+API_DEVICE = '/dev/kiln-api'
+
+class _ApiSocket:
+    """The device, as the socket webhooks.ClientConnection expects"""
+    def __init__(self, fd):
+        self.fd = fd
+    def fileno(self):
+        return self.fd
+    def setblocking(self, flag):
+        pass
+    def recv(self, n):
+        # nothing waiting: BlockingIOError, a socket.error with EAGAIN
+        return os.read(self.fd, n)
+    def send(self, data):
+        return os.write(self.fd, data)
+    def close(self):
+        pass
+
+def _serve_api(printer, fd):
+    import webhooks
+    reactor = printer.get_reactor()
+    server = printer.lookup_object('webhooks').get_connection()
+    sock = _ApiSocket(fd)
+    listening = [None]
+    class Client(webhooks.ClientConnection):
+        def close(self):
+            was_open = not self.is_closed()
+            webhooks.ClientConnection.close(self)
+            if was_open:
+                listen()
+    def accept(eventtime):
+        # bytes for a new client: it reads them on the next poll
+        reactor.unregister_fd(listening[0])
+        listening[0] = None
+        client = Client(server, sock)
+        server.clients[client.uid] = client
+    def listen():
+        listening[0] = reactor.register_fd(fd, accept)
+    listen()
+
 def run(config_file):
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format='%(message)s')
@@ -268,10 +311,17 @@ def run(config_file):
                   'gcode_fd': gcode_fd, 'software_version': 'kiln-sim',
                   'cpu_info': 'Pyodide', 'device': 'browser',
                   'linux_version': '?'}
+    api_fd = None
+    if os.path.exists(API_DEVICE):
+        api_fd = os.open(API_DEVICE, os.O_RDWR | os.O_NONBLOCK)
     while True:
         r = LockstepReactor()
         printer = klippy.Printer(r, None, start_args)
         _publish_status(printer)
+        if api_fd is not None:
+            # a new klippy: Moonraker's old connection ends, it connects again
+            js.kilnHost.apiReset()
+            _serve_api(printer, api_fd)
         res = printer.run()
         if res in ['exit', 'error_exit']:
             return res

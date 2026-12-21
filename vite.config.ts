@@ -9,8 +9,19 @@ const isolation = {
   'Cross-Origin-Embedder-Policy': 'credentialless',
 };
 
+// The real HelixScreen (helix/): its shared screen and the bridge that
+// gives Moonraker this page's klippy, on the page's own origin. Host passes
+// through: HelixScreen's touch checks need it (an IP, Origin matching Host).
+const helix = {
+  '/helixscreen/': {
+    target: 'http://127.0.0.1:7130',
+    rewrite: (p: string) => p.replace(/^\/helixscreen/, ''),
+  },
+  '/kiln-bridge/': { target: 'ws://127.0.0.1:7127', ws: true },
+};
+
 export default defineConfig({
-  server: { headers: isolation },
+  server: { headers: isolation, proxy: helix },
   preview: { headers: isolation },
   build: {
     rollupOptions: {

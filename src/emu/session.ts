@@ -16,6 +16,7 @@ export interface SessionOptions {
   boards?: { machine: string; image: string; path: string }[]; // the printer's other MCUs
   config: string;              // klippy's config, a path in the bundle
   realTime: boolean;           // hold the printer to wall time (else as fast as it goes)
+  bridge?: boolean;            // serve klippy's API to a real Moonraker (helix/bridge.py)
   onStage?: (s: string) => void;
   onLog?: (s: string) => void;
   onResponse?: (s: string) => void;
@@ -66,7 +67,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'world') o.onWorld?.(m);
   };
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
-         config: o.config, realTime: o.realTime, origin: location.origin });
+         config: o.config, realTime: o.realTime, origin: location.origin, bridge: o.bridge });
   return {
     board,
     boards: Object.fromEntries(specs.map((sp, i) => [sp.machine, all[i].board])),
