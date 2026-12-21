@@ -201,9 +201,11 @@ one core, or about 25x real time free-running.
 stops QEMU waking its main loop on every timer deadline under icount
 (the vCPU thread runs those timers itself).
 
-### The FLSun T1 mainboard
+### The FLSun T1 and V400 mainboards
 
-`qemu/hw/arm/kiln_flsun_t1.c` (`kiln-flsun-t1`) is the FLSun T1 / T1 Pro
+`qemu/hw/arm/kiln_flsun.c` has two machines with the same chip and image,
+one board table each: `kiln-flsun-t1` (below) and `kiln-flsun-v400`
+(after the T1). `kiln-flsun-t1` is the FLSun T1 / T1 Pro
 mainboard: one STM32F103VE (Cortex-M3, 72 MHz), built on the Creator 5's
 N32G455 machine. Its link is USART3 (PB11/PB10, 250000 baud), and its
 application sits at 0x08007000, after the MKS boot loader, which isn't
@@ -284,6 +286,37 @@ fixed round bed. The nozzle is found from the carriages
 board counts lays the lines. The touchscreen runs on klippy's objects as
 for the Creator 5. G28 homes to Z332, and a square at Z40 prints on the
 bed.
+
+The V400: `kiln-flsun-v400` is the V400's MKS Robin Nano V2, the same
+STM32F103VE and link, so it runs the T1's image (FLSun ships one build
+for both). Its pins come from FLSun's stock V400 printer.cfg: steppers PE3/PE2/!PE4, PE0/PB9/!PE1,
+PB5/PB4/!PB8, extruder PD6/!PD3/!PB3; endstops PA15, PA12, PC4; the
+leveling switch !PA11; hotend PC3/PC1 and bed PA0/PC0 (EPCOS 100K); the
+filament sensor PA4. The geometry is the nominal calibration
+(delta_radius 161.75, arms 345, the towers at 210, 330 and 90 degrees,
+position_endstop 417), and the probe closes with the nozzle 16 mm above
+the bed (FLSun's z_offset 16: the switch hangs below the nozzle).
+
+Its drivers are TMC2209s, each on its own single-wire UART (`uart_pin`
+PD5, PD7, PD4, PD9), which Klipper bit-bangs (`src/tmcuart.c`). The
+driver timestamps the request's edges on the emulated clock, takes the
+bit time from Klipper's sync byte (0xf5: five one-bit edges), decodes the
+8N1 frames and checks the CRC. A write sets the register and counts in
+IFCNT (Klipper reads it back to check the write); a read is answered 8
+bit times after the request (sync 0x05, master address 0xff, the
+register, the data, the CRC) by the line's level at the time the MCU
+samples it, half a bit off its bit clock. The registers are the
+TMC5160's model with the TMC2209's power-on values (TOFF 3), IOIN version
+0x21, and 8 microsteps from the MS pins until GCONF's mstep_reg_select.
+
+`py/config/v400-stage-b.cfg` is the stock V400 with FLSun's PID values.
+Natively and in lockstep (`MACHINE=kiln-flsun-v400 spike/lockstep_t1.mjs`,
+which then uses that config), klippy sets the drivers over UART (16
+microsteps, DEDGE on) with no retries, G28 homes to X0 Y0 Z417, PROBE
+reports contact at z 0.000 and -0.008, G1 E10 moves 10 mm, and DUMP_TMC
+reads version 0x21. In the page, `/?engine=emulated&printer=flsunv400`
+runs it (the same view, scaled by its geometry); G28 homes to Z417 and a
+square at Z40 prints.
 
 ### In the browser
 

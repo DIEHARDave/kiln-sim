@@ -1,4 +1,4 @@
-// The 3D view of a linear delta (the FLSun T1): three towers on a round
+// The 3D view of a linear delta (the FLSun T1, V400): three towers on a round
 // base, a carriage on each, a pair of arms from each carriage to the
 // effector, and a fixed round bed. The bed stays put; the effector moves
 // in X, Y and Z, and the carriages ride at the heights Klipper's delta
@@ -6,7 +6,8 @@
 //
 // Coordinates as scene.ts: printer X -> three x, printer Y -> three -z,
 // printer Z -> three y (up). The bed's surface is at y 0 (the nozzle's
-// Z 0). Proportions are a sketch of the T1, not measured.
+// Z 0). Proportions are a sketch of the T1, scaled by each printer's
+// geometry, not measured.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 

@@ -15,7 +15,7 @@ import './panel/panel.css';
 import { Panel, fmtSpeed } from './panel/panel';
 import { SimMoonraker } from './sim/moonraker';
 import { SimPrinter } from './sim/printer';
-import { FLSUN_T1, PROFILES, PrinterProfile } from './sim/profiles';
+import { FLSUN_DELTAS, PROFILES, PrinterProfile } from './sim/profiles';
 import { calibrationCube, spiralVase } from './sim/samples';
 import { MotorLab, plannedMotion, type MotionSource } from './motor/motorlab';
 import { pointAt } from './emu/headpath.js';
@@ -84,17 +84,18 @@ if (SITE) {
   home.textContent = 'kilnos.org';
   document.querySelector('header.top')?.prepend(home);
 }
-// ?engine=emulated&printer=flsunt1: the FLSun T1 on its emulated board (a
-// delta: kiln-flsun-t1)
-const t1 = !SITE && engineParam === 'emulated' && params.get('printer') === 'flsunt1';
+// ?engine=emulated&printer=flsunt1 or flsunv400: an FLSun delta on its
+// emulated board (kiln-flsun-t1, kiln-flsun-v400)
+const deltaProfile = !SITE && engineParam === 'emulated'
+  ? FLSUN_DELTAS.find((p) => p.id === params.get('printer')) : undefined;
 let profile = emulated
-  ? (t1 ? FLSUN_T1 : PROFILES.find((p) => p.id === 'creator5pro')!)
+  ? (deltaProfile ?? PROFILES.find((p) => p.id === 'creator5pro')!)
   : PROFILES.find((p) => p.id === params.get('printer')) ?? PROFILES[0];
 let speed = Number(params.get('speed')) || (emulated ? 1 : 5);
 let printer = makePrinter(profile);
 const moon = new SimMoonraker(printer);
-const emu = emulated && !t1 ? new EmulatedPrinter(profile) : null;
-const delta = t1 ? new EmulatedDelta(profile) : null;
+const emu = emulated && !deltaProfile ? new EmulatedPrinter(profile) : null;
+const delta = deltaProfile ? new EmulatedDelta(profile) : null;
 const klippy = emulated ? new KlippyTransport() : null;
 const transport: Transport = klippy ?? moon;
 let session: Session | null = null;
@@ -202,8 +203,8 @@ const recordedMotion: MotionSource = {
     return { from: points[0][0], to: points[points.length - 1][0], xy: (t) => pointAt(points, t), accel };
   },
 };
-// Kiln's motor control (the Creator 5's): not on the T1's stepper drivers
-if (!t1) new MotorLab(document.querySelector('.screen-col') as HTMLElement, klipperEngine ? recordedMotion : plannedMotion(() => printer));
+// Kiln's motor control (the Creator 5's): not on the deltas' stepper drivers
+if (!deltaProfile) new MotorLab(document.querySelector('.screen-col') as HTMLElement, klipperEngine ? recordedMotion : plannedMotion(() => printer));
 
 const title = document.getElementById('printer-name') as HTMLElement;
 function updateTitle(): void {
@@ -371,12 +372,10 @@ requestAnimationFrame(frame);
 // for the console and tests
 Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, delta, klippy } });
 
-// The emulated FLSun T1: its one board and klippy
-if (delta && klippy) {
+// An emulated FLSun delta: its one board and klippy
+if (delta && klippy && deltaProfile?.board) {
   startSession({
-    image: '/fw/t1-flash.bin',
-    machine: 'kiln-flsun-t1',
-    config: '/config/t1-stage-b.cfg',
+    ...deltaProfile.board,
     speed,
     onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
     onLog: (s) => console.log('[klippy]', s),

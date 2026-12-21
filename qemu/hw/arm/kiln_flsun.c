@@ -1,9 +1,12 @@
 /*
- * Kiln simulator: the STM32F103VE (Cortex-M3, 72 MHz) of the FLSun T1 /
- * T1 Pro mainboard, running the Klipper image Kiln OS builds
- * for it (stm32f103xe target, 8 MHz crystal, serial on USART3 PB11/PB10 at
+ * Kiln simulator: the STM32F103VE (Cortex-M3, 72 MHz) of FLSun's delta
+ * mainboards, running the Klipper image Kiln OS builds for
+ * them (stm32f103xe target, 8 MHz crystal, serial on USART3 PB11/PB10 at
  * 250000 baud; the application at 0x08007000, after the MKS boot loader,
- * which isn't emulated: the core starts at the application).
+ * which isn't emulated: the core starts at the application). Two
+ * machines, one board each, with the same chip and image: kiln-flsun-t1
+ * (the T1 / T1 Pro, TMC5160 drivers on software SPI) and kiln-flsun-v400
+ * (the V400's MKS Robin Nano V2, TMC2209 drivers on single-wire UART).
  *
  * Modeled: flash, 64 KiB SRAM, system memory (flash size, unique ID);
  * RCC ready bits (Klipper's clock setup waits on them); GPIO A-G in the
@@ -16,23 +19,20 @@
  * isn't fed); the DWT cycle counter (Klipper's clock). Every other
  * peripheral register reads back what was written.
  *
- * The board's world: the hotend (heater PA5, Generic 3950 on PA4 with a
- * 510 Ohm pullup) and the bed (heater PA2, Generic 3950 on PA1 with
- * Klipper's default 4.7 kOhm pullup) as first-order thermal models; the
- * TMC5160 drivers on their software SPI buses (microsteps, double-edge
- * stepping, on/off as Klipper sets them); the delta: the step pulses
- * move the three carriages and the extruder through the drivers, the
- * tower endstops (^PD4, ^PD14, ^PE10) close at the top, and the probe
- * (!PA3) closes when the effector reaches the bed (the effector from the
- * carriages, as Klipper's delta kinematics); the filament sensor (!PE7)
+ * The board's world (pins in the Board tables below): the hotend and the
+ * bed as first-order thermal models; the stepper drivers (microsteps,
+ * double-edge stepping, on/off as Klipper sets them over SPI or UART);
+ * the delta: the step pulses move the three carriages and the extruder
+ * through the drivers, the tower endstops close at the top, and the probe
+ * closes when the effector reaches its trigger height (the effector from
+ * the carriages, as Klipper's delta kinematics); the filament sensor
  * "filament present". The temperatures go out as events (type 7: unit 0
  * hotend, 1 bed, value centi-C), the carriages' heights and the filament
  * moved (mm) in the bridge's motor_angle[0-3]; the switches' changes are
  * logged (-D) with the effector's position.
  *
- * Pins from FLSun's stock T1 printer.cfg;
- * register layouts from Klipper's lib/stm32f1. Built on the Creator 5
- * N32G455 machine (kiln_n32g455.c).
+ * Pins from FLSun's stock printer.cfg files; register layouts from Klipper's
+ * lib/stm32f1. Built on the Creator 5 N32G455 machine (kiln_n32g455.c).
  *
  * Copyright (C) 2026  Hunter Laux
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -109,7 +109,7 @@ static void log_block(hwaddr a, bool write)
     hwaddr block = a & ~0x3ffULL;
     if (!g_hash_table_contains(touched, GUINT_TO_POINTER(block))) {
         g_hash_table_add(touched, GUINT_TO_POINTER(block));
-        qemu_log_mask(LOG_UNIMP, "kiln-t1: first %s in peripheral block 0x%08"
+        qemu_log_mask(LOG_UNIMP, "kiln-flsun: first %s in peripheral block 0x%08"
                       HWADDR_PRIx " (at 0x%08" HWADDR_PRIx ")\n",
                       write ? "write" : "read", block, a);
     }
@@ -238,12 +238,18 @@ static unsigned pin_mode(int port, int pin)
     return (c & 8) ? 2 : 1;
 }
 
+static bool tmc_uart_level(int port, int pin, int *level);
+
 static int pin_level(int port, int pin)
 {
     GpioPort *g = &gpio[port];
     unsigned c = pin_cfg(port, pin);
+    int level;
     if (c & 3) {
         return (g->odr >> pin) & 1;  /* an output reads what it drives */
+    }
+    if (tmc_uart_level(port, pin, &level)) {
+        return level;                /* a stepper driver's UART line */
     }
     if (g->ext_set & (1u << pin)) {
         return (g->ext >> pin) & 1;
@@ -480,7 +486,7 @@ static void iwdg_feed(void)
 
 static void iwdg_expired(void *opaque)
 {
-    qemu_log_mask(LOG_GUEST_ERROR, "kiln-t1: the watchdog wasn't fed: reset\n");
+    qemu_log_mask(LOG_GUEST_ERROR, "kiln-flsun: the watchdog wasn't fed: reset\n");
     qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
 }
 
@@ -522,25 +528,22 @@ static uint16_t analog_level[NPORTS][16];
 /*
  * A heater: the heater in a block (C1) that loses heat to the air (L) and
  * warms the thermistor (C2) through G. The hotend's figures are the
- * Creator 5 hotend's (kiln_n32g455.c) with the T1's heater power; the
- * bed's are a rough 24 V aluminium bed (about 150 C flat out, a time
- * constant of some 4 minutes). Neither is fitted to a real T1 yet.
+ * Creator 5 hotend's (kiln_n32g455.c) with the printer's heater power;
+ * the beds' are rough aluminium beds (about 150 C flat out, a time
+ * constant of some 4 minutes). None is fitted to a real printer yet.
+ * The thermistor: R25 100 kOhm and its beta, to 3.3 V through the pullup.
  */
 #define AMBIENT_C 25.0
 typedef struct {
     int heater_port, heater_pin, sensor_port, sensor_pin;
     double pullup;                       /* the thermistor's pullup, Ohm */
+    double beta;                         /* the thermistor's beta */
     double power, c_block, c_sensor, g, loss;
     double block, temp;   /* the block's and the thermistor's temperatures */
     int64_t t_last;
 } Heater;
 enum { H_HOTEND, H_BED, HEATERS };
-static Heater heaters[HEATERS] = {
-    /* [extruder] heater_pin PA5, sensor_pin PA4, pullup_resistor 510 */
-    { 0, 5, 0, 4, 510.0, 60.0, 5.33, 2.43, 0.526, 0.189 },
-    /* [heater_bed] heater_pin PA2, sensor_pin PA1 (default pullup) */
-    { 0, 2, 0, 1, 4700.0, 300.0, 600.0, 60.0, 20.0, 2.4 },
-};
+static Heater heaters[HEATERS];   /* the board's (Board.heaters) */
 static QEMUTimer *thermal_timer;
 
 static bool heater_on(Heater *h)
@@ -583,8 +586,7 @@ static uint16_t analog_now(int port, int pin)
         Heater *h = &heaters[i];
         if (h->sensor_port == port && h->sensor_pin == pin) {
             heaters_advance();
-            /* Generic 3950: R25 100 kOhm, beta 3950, to 3.3 V through the pullup */
-            double r = 100000.0 * exp(3950.0 * (1.0 / (h->temp + 273.15) - 1.0 / 298.15));
+            double r = 100000.0 * exp(h->beta * (1.0 / (h->temp + 273.15) - 1.0 / 298.15));
             double v = r / (r + h->pullup);
             return (uint16_t)lround(CLAMP(v, 0.0, 1.0) * 4095.0);
         }
@@ -628,24 +630,19 @@ static void thermal_report(void *opaque)
  ****************************************************************/
 
 /*
- * The printer as built: the geometry of FLSun's factory calibration
- * (delta_radius 171.220345, arm_length 335, tower angles 210.820379,
- * 329.328325 and 90, position_endstop 332), the drives (200 full steps a
- * turn; rotation_distance 60 on the towers, 4.5 on the extruder; the
- * microsteps are what the TMC5160 is set to). A carriage's
- * height is measured as Klipper's delta measures it: with all three
- * carriages at height h, the nozzle (over the bed's center) is at
- * h - sqrt(arm^2 - radius^2). The endstops sit at the top of the towers,
- * where the carriages are with the nozzle at position_endstop. The bed is
- * flat at z 0; the probe (a switch under the bed) triggers 0.18 mm into
- * it (FLSun's z_offset -0.18).
+ * The printer as built (Board below): the geometry of FLSun's calibration
+ * (delta_radius, arm_length, tower angles, position_endstop), the drives
+ * (200 full steps a turn; the rotation_distance of each; the microsteps
+ * are what the driver is set to). A carriage's height is measured as
+ * Klipper's delta measures it: with all three carriages at height h, the
+ * nozzle (over the bed's center) is at h - sqrt(arm^2 - radius^2). The
+ * endstops sit at the top of the towers, where the carriages are with the
+ * nozzle at position_endstop. The bed is flat at z 0; the probe closes
+ * with the nozzle at the board's trigger height (FLSun's z_offset: the
+ * T1's switch under the bed triggers 0.18 mm into it, the V400's leveling
+ * switch hangs 16 mm below the nozzle).
  */
-#define DELTA_RADIUS     171.220345
-#define DELTA_ARM        335.0
-#define DELTA_ENDSTOP_Z  332.0
-#define PROBE_TRIGGER_Z  (-0.18)
 #define START_BELOW_TOP  50.0   /* the carriages at power on: 50 mm down */
-static const double tower_angle[3] = { 210.820379, 329.328325, 90.0 };
 
 typedef struct {
     char name;
@@ -655,78 +652,201 @@ typedef struct {
     double pos;       /* carriage height, or the filament moved (mm) */
     uint64_t steps;   /* step pulses taken (for the log) */
 } Axis;
-/* stepper_a: step PE5, dir !PD7, enable !PE1; stepper_b: PB9, !PC7, !PD3;
- * stepper_c: PB8, !PE15, !PD13; extruder: PD15, !PB0, !PB1 (a "!" dir
- * pin: Klipper drives it low to move forward) */
 enum { AX_A, AX_B, AX_C, AX_E, AXES };
-static Axis axes[AXES] = {
-    { 'a', 4, 5, 3, 7, 4, 1, 0, 60.0 },
-    { 'b', 1, 9, 2, 7, 3, 3, 0, 60.0 },
-    { 'c', 1, 8, 4, 15, 3, 13, 0, 60.0 },
-    { 'e', 3, 15, 1, 0, 1, 1, 0, 4.5 },
-};
+static Axis axes[AXES];   /* the board's (Board.axes) */
 
 /*
- * The TMC5160 drivers, one an axis, each on its own software SPI (Klipper
- * runs them in SPI mode 3: the clock idles high, the driver shifts its
- * next bit out on the falling edge and takes the host's on the rising
- * edge). A datagram is 40 bits, taken when CS rises: the address (bit 7:
- * write) and 32 bits of data. The reply, shifted out during the next
- * datagram, is the status byte (reset, driver error, standstill) and the
- * register read before, or the data written before (Klipper checks every
- * write by it). Modeled: GSTAT (the reset flag from power on, cleared by
- * writing 1), IOIN (version 0x30), CHOPCONF (TOFF: the driver on or off;
- * MRES: the microsteps a step pulse moves; DEDGE: a step on both edges),
- * IHOLD_IRUN (DRV_STATUS's CS_ACTUAL), TSTEP and MSCNT from the steps,
- * DRV_STATUS (standstill, no errors). The rest read back what was
- * written. The drivers keep their settings over an MCU reset, as on the
- * board (they have their own supply).
+ * The drivers, one an axis. Both kinds share the register model:
+ * GSTAT (the reset flag from power on, cleared by writing 1), IOIN (the
+ * version), CHOPCONF (TOFF: the driver on or off; MRES: the microsteps a
+ * step pulse moves; DEDGE: a step on both edges), IHOLD_IRUN
+ * (DRV_STATUS's CS_ACTUAL), TSTEP and MSCNT from the steps, DRV_STATUS
+ * (standstill, no errors). The rest read back what was written. The
+ * drivers keep their settings over an MCU reset, as on the boards (they
+ * have their own supply).
+ *
+ * TMC5160 (T1): each on its own software SPI (Klipper runs them in SPI
+ * mode 3: the clock idles high, the driver shifts its next bit out on the
+ * falling edge and takes the host's on the rising edge). A datagram is 40
+ * bits, taken when CS rises: the address (bit 7: write) and 32 bits of
+ * data. The reply, shifted out during the next datagram, is the status
+ * byte (reset, driver error, standstill) and the register read before, or
+ * the data written before (Klipper checks every write by it).
+ *
+ * TMC2209 (V400): each on its own single-wire UART (Klipper bit-bangs it,
+ * src/tmcuart.c: 8N1 frames, LSB first). The driver times the request's
+ * edges, decodes it (sync, address 0, register with bit 7 set for a
+ * write, 4 data bytes, CRC8), takes a write (IFCNT counts it) and answers
+ * a read 8 bit times after the request (sync 0x05, master address 0xff,
+ * register, data, CRC8) by the line's level at the virtual time the MCU
+ * samples it. Without GCONF's mstep_reg_select the MS pins give 8
+ * microsteps.
  */
 #define TMC_FCLK        12000000.0
+#define TMC_GCONF       0x00
 #define TMC_GSTAT       0x01
-#define TMC_IOIN        0x04
+#define TMC_IFCNT       0x02
+#define TMC5160_IOIN    0x04
+#define TMC2209_IOIN    0x06
 #define TMC_IHOLD_IRUN  0x10
 #define TMC_TSTEP       0x12
 #define TMC_MSCNT       0x6a
 #define TMC_CHOPCONF    0x6c
 #define TMC_DRV_STATUS  0x6f
 #define TMC_PWMCONF     0x70
+enum { TMC5160_SPI, TMC2209_UART };
+#define UART_MAX_EDGES  128
 typedef struct {
-    int cs[2], sclk[2], mosi[2], miso[2];   /* port, pin */
+    int cs[2], sclk[2], mosi[2], miso[2];   /* port, pin (SPI) */
+    int uart[2];                            /* port, pin (UART) */
     uint32_t reg[128];
     uint32_t gstat;
+    uint32_t mscnt;
+    int64_t last_step_ns, step_interval_ns;
+    uint64_t datagrams;
+    /* SPI */
     uint32_t reply;        /* the data the next datagram returns */
     uint64_t in, out;
     int nbits;
     bool active;           /* CS low */
-    uint32_t mscnt;
-    int64_t last_step_ns, step_interval_ns;
-    uint64_t datagrams;
+    /* UART: the request's edges, then the reply */
+    int64_t edge_ns[UART_MAX_EDGES];
+    int nedges;
+    int64_t bit_ns;        /* the request's bit time */
+    int64_t reply_ns;      /* the reply's start bit (0: no reply) */
+    uint8_t reply_bytes[8];
 } Tmc;
-/* [tmc5160 stepper_a]: cs PB4, sclk PE0, miso PB3, mosi PD5;
- * stepper_b: PC6, PD0, PA8, PD1; stepper_c: PD9, PD10, PD8, PD11;
- * extruder: PC4, PA7, PC5, PA6 */
-static Tmc tmcs[AXES] = {
-    { { 1, 4 }, { 4, 0 }, { 3, 5 }, { 1, 3 } },
-    { { 2, 6 }, { 3, 0 }, { 3, 1 }, { 0, 8 } },
-    { { 3, 9 }, { 3, 10 }, { 3, 11 }, { 3, 8 } },
-    { { 2, 4 }, { 0, 7 }, { 0, 6 }, { 2, 5 } },
+static Tmc tmcs[AXES];    /* the board's pins (Board.tmc) */
+
+/****************************************************************
+ * The boards
+ ****************************************************************/
+
+typedef struct {
+    const char *tag;            /* in the log: "kiln-<tag>: ..." */
+    const char *desc;
+    char uid;                   /* the chip ID's last character */
+    double radius, arm, endstop_z, angle[3];
+    double probe_trigger_z;     /* the nozzle's z when the probe closes */
+    Axis axes[AXES];
+    int tmc_kind;
+    Tmc tmc[AXES];              /* the pins only */
+    Heater heaters[HEATERS];    /* the pins and the thermal figures */
+    int endstop[3][2];          /* closed: high (^PIN) */
+    int probe[2];               /* closed: low (!PIN) */
+    int runout[2], runout_present;   /* the level for "filament present" */
+} Board;
+
+/*
+ * The FLSun T1 / T1 Pro, from FLSun's stock printer.cfg and factory
+ * calibration. stepper_a: step PE5, dir !PD7, enable !PE1; stepper_b:
+ * PB9, !PC7, !PD3; stepper_c: PB8, !PE15, !PD13; extruder: PD15, !PB0,
+ * !PB1 (a "!" dir pin: Klipper drives it low to move forward).
+ * [tmc5160 stepper_a]: cs PB4, sclk PE0, miso PB3, mosi PD5; stepper_b:
+ * PC6, PD0, PA8, PD1; stepper_c: PD9, PD10, PD8, PD11; extruder: PC4,
+ * PA7, PC5, PA6. [extruder] heater PA5, Generic 3950 on PA4 with a 510
+ * Ohm pullup; [heater_bed] heater PA2, Generic 3950 on PA1. Endstops
+ * ^PD4 ^PD14 ^PE10, probe !PA3, filament sensor !PE7.
+ */
+static const Board board_t1 = {
+    .tag = "t1",
+    .desc = "Kiln simulator: FLSun T1 / T1 Pro mainboard (STM32F103VE, Cortex-M3)",
+    .uid = '1',
+    .radius = 171.220345, .arm = 335.0, .endstop_z = 332.0,
+    .angle = { 210.820379, 329.328325, 90.0 },
+    .probe_trigger_z = -0.18,
+    .axes = {
+        { 'a', 4, 5, 3, 7, 4, 1, 0, 60.0 },
+        { 'b', 1, 9, 2, 7, 3, 3, 0, 60.0 },
+        { 'c', 1, 8, 4, 15, 3, 13, 0, 60.0 },
+        { 'e', 3, 15, 1, 0, 1, 1, 0, 4.5 },
+    },
+    .tmc_kind = TMC5160_SPI,
+    .tmc = {
+        { .cs = { 1, 4 }, .sclk = { 4, 0 }, .mosi = { 3, 5 }, .miso = { 1, 3 } },
+        { .cs = { 2, 6 }, .sclk = { 3, 0 }, .mosi = { 3, 1 }, .miso = { 0, 8 } },
+        { .cs = { 3, 9 }, .sclk = { 3, 10 }, .mosi = { 3, 11 }, .miso = { 3, 8 } },
+        { .cs = { 2, 4 }, .sclk = { 0, 7 }, .mosi = { 0, 6 }, .miso = { 2, 5 } },
+    },
+    .heaters = {
+        { 0, 5, 0, 4, 510.0, 3950.0, 60.0, 5.33, 2.43, 0.526, 0.189 },
+        { 0, 2, 0, 1, 4700.0, 3950.0, 300.0, 600.0, 60.0, 20.0, 2.4 },
+    },
+    .endstop = { { 3, 4 }, { 3, 14 }, { 4, 10 } },
+    .probe = { 0, 3 },
+    .runout = { 4, 7 }, .runout_present = 0,
 };
+
+/*
+ * The FLSun V400 (MKS Robin Nano V2), from FLSun's stock printer.cfg and its nominal calibration
+ * (delta_radius 161.75, arm_length 345, angles 210/330/90,
+ * position_endstop 417, probe z_offset 16). stepper_a: step PE3, dir PE2,
+ * enable !PE4; stepper_b: PE0, PB9, !PE1; stepper_c: PB5, PB4, !PB8;
+ * extruder: PD6, !PD3, !PB3; rotation_distance 40 (towers), 4.5.
+ * [tmc2209] uart_pin: PD5, PD7, PD4, PD9. [extruder] heater PC3, EPCOS
+ * 100K on PC1; [heater_bed] heater PA0, EPCOS 100K on PC0 (default
+ * pullups). Endstops ^PA15 ^PA12 ^PC4, probe !PA11, filament sensor PA4.
+ * The EPCOS B57560G104F's beta (25/85 C) is about 4092; Klipper uses its
+ * table, so the temperatures Klipper reads differ from the model's by a
+ * degree or two.
+ */
+static const Board board_v400 = {
+    .tag = "v400",
+    .desc = "Kiln simulator: FLSun V400 mainboard (MKS Robin Nano V2, STM32F103VE)",
+    .uid = '4',
+    .radius = 161.75, .arm = 345.0, .endstop_z = 417.0,
+    .angle = { 210.0, 330.0, 90.0 },
+    .probe_trigger_z = 16.0,
+    .axes = {
+        { 'a', 4, 3, 4, 2, 4, 4, 1, 40.0 },
+        { 'b', 4, 0, 1, 9, 4, 1, 1, 40.0 },
+        { 'c', 1, 5, 1, 4, 1, 8, 1, 40.0 },
+        { 'e', 3, 6, 3, 3, 1, 3, 0, 4.5 },
+    },
+    .tmc_kind = TMC2209_UART,
+    .tmc = {
+        { .uart = { 3, 5 } },
+        { .uart = { 3, 7 } },
+        { .uart = { 3, 4 } },
+        { .uart = { 3, 9 } },
+    },
+    .heaters = {
+        { 2, 3, 2, 1, 4700.0, 4092.0, 60.0, 5.33, 2.43, 0.526, 0.189 },
+        { 0, 0, 2, 0, 4700.0, 4092.0, 400.0, 900.0, 80.0, 25.0, 2.6 },
+    },
+    .endstop = { { 0, 15 }, { 0, 12 }, { 2, 4 } },
+    .probe = { 0, 11 },
+    .runout = { 0, 4 }, .runout_present = 1,
+};
+
+static const Board *board;
+#define TAG (board->tag)
 
 static void tmc_power_on(Tmc *t)
 {
     memset(t->reg, 0, sizeof(t->reg));
-    t->reg[TMC_CHOPCONF] = 0x10410150;   /* TOFF 0: off; MRES 0: 256 */
-    t->reg[TMC_PWMCONF] = 0xc40c001e;
+    if (board->tmc_kind == TMC2209_UART) {
+        t->reg[TMC_GCONF] = 0x00000101;      /* I_scale_analog, multistep_filt */
+        t->reg[TMC_CHOPCONF] = 0x10000053;   /* TOFF 3: on; MRES 0 */
+        t->reg[TMC_PWMCONF] = 0xc10d0024;
+    } else {
+        t->reg[TMC_CHOPCONF] = 0x10410150;   /* TOFF 0: off; MRES 0: 256 */
+        t->reg[TMC_PWMCONF] = 0xc40c001e;
+    }
     t->gstat = 1;                        /* reset */
     t->reply = 0;
     t->mscnt = 0;
     t->last_step_ns = INT64_MIN / 2;
     t->step_interval_ns = 0;
+    t->nedges = 0;
+    t->reply_ns = 0;
 }
 
 static unsigned tmc_microsteps(Tmc *t)
 {
+    if (board->tmc_kind == TMC2209_UART && !((t->reg[TMC_GCONF] >> 7) & 1)) {
+        return 8;   /* mstep_reg_select 0: the MS pins */
+    }
     return 256u >> MIN((t->reg[TMC_CHOPCONF] >> 24) & 0xf, 8u);
 }
 
@@ -746,14 +866,24 @@ static bool tmc_standstill(Tmc *t, int64_t now)
     return now - t->last_step_ns > (int64_t)(1048576 / TMC_FCLK * 1e9);
 }
 
+static const char *tmc_chip(void)
+{
+    return board->tmc_kind == TMC2209_UART ? "tmc2209" : "tmc5160";
+}
+
 static uint32_t tmc_read(Tmc *t, unsigned addr, int64_t now)
 {
     bool stst = tmc_standstill(t, now);
+    if (board->tmc_kind == TMC2209_UART) {
+        if (addr == TMC2209_IOIN) {
+            return 0x21u << 24;
+        }
+    } else if (addr == TMC5160_IOIN) {
+        return 0x30u << 24;
+    }
     switch (addr) {
     case TMC_GSTAT:
         return t->gstat;
-    case TMC_IOIN:
-        return 0x30u << 24;
     case TMC_TSTEP: {
         if (stst || t->step_interval_ns <= 0) {
             return 0xfffff;
@@ -773,23 +903,32 @@ static uint32_t tmc_read(Tmc *t, unsigned addr, int64_t now)
     return t->reg[addr];
 }
 
+static void tmc_write(Tmc *t, unsigned addr, uint32_t data)
+{
+    if (addr == TMC_GSTAT) {
+        t->gstat &= ~data;
+        return;
+    }
+    if (addr == TMC_CHOPCONF && data != t->reg[addr]) {
+        qemu_log("kiln-%s: %s %c chopconf 0x%08x: toff %u, "
+                 "mres %u microsteps, dedge %u\n", TAG, tmc_chip(),
+                 axes[t - tmcs].name, data, data & 0xf,
+                 256u >> MIN((data >> 24) & 0xf, 8u), (data >> 29) & 1);
+    }
+    if (addr == TMC_GCONF && ((data ^ t->reg[addr]) >> 7) & 1) {
+        qemu_log("kiln-%s: %s %c gconf 0x%08x: mstep_reg_select %u\n", TAG,
+                 tmc_chip(), axes[t - tmcs].name, data, (data >> 7) & 1);
+    }
+    t->reg[addr] = data;
+}
+
 static void tmc_datagram(Tmc *t, int64_t now)
 {
     unsigned addr = (t->in >> 32) & 0x7f;
     uint32_t data = (uint32_t)t->in;
     t->datagrams++;
     if ((t->in >> 39) & 1) {
-        if (addr == TMC_GSTAT) {
-            t->gstat &= ~data;
-        } else {
-            if (addr == TMC_CHOPCONF && data != t->reg[addr]) {
-                qemu_log("kiln-t1: tmc5160 %c chopconf 0x%08x: toff %u, "
-                         "%u microsteps, dedge %u\n", axes[t - tmcs].name,
-                         data, data & 0xf, 256u >> MIN((data >> 24) & 0xf, 8u),
-                         (data >> 29) & 1);
-            }
-            t->reg[addr] = data;
-        }
+        tmc_write(t, addr, data);
         t->reply = data;
     } else {
         t->reply = tmc_read(t, addr, now);
@@ -802,8 +941,8 @@ static uint8_t tmc_status(Tmc *t, int64_t now)
         | (((t->gstat >> 1) & 1) << 1) | (t->gstat & 1);
 }
 
-/* A write changed a port's outputs: CS and the clock's edges */
-static void tmc_gpio(int port, uint32_t old_odr)
+/* A write changed a port's outputs: CS and the clock's edges (SPI) */
+static void tmc_spi_gpio(int port, uint32_t old_odr)
 {
     uint32_t now_odr = gpio[port].odr;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -838,10 +977,181 @@ static void tmc_gpio(int port, uint32_t old_odr)
         }
     }
 }
-/* the endstops ^PD4 ^PD14 ^PE10 (closed: high); the probe !PA3 (closed: low) */
-static const int endstop_pin[3][2] = { { 3, 4 }, { 3, 14 }, { 4, 10 } };
-#define PROBE_PORT 0
-#define PROBE_PIN  3
+
+/* The TMC UART's CRC8 (polynomial 0x07, the bytes LSB first) */
+static uint8_t tmc_crc8(const uint8_t *data, int len)
+{
+    uint8_t crc = 0;
+    for (int i = 0; i < len; i++) {
+        uint8_t b = data[i];
+        for (int k = 0; k < 8; k++) {
+            if ((crc >> 7) ^ (b & 1)) {
+                crc = (crc << 1) ^ 0x07;
+            } else {
+                crc <<= 1;
+            }
+            b >>= 1;
+        }
+    }
+    return crc;
+}
+
+/*
+ * The request's frames from its edges. The line idles high; the first
+ * edge is the sync byte's start bit. Klipper sends the sync byte as 0xf5
+ * (start 0, then 1 0 1 0 1: one bit between each of the first five
+ * edges), which gives the bit time. Bits after the last edge are high.
+ * Returns the frames decoded (0: not a request).
+ */
+static int tmc_uart_frames(Tmc *t, uint8_t *out, int max)
+{
+    int n = t->nedges;
+    if (n < 5) {
+        return 0;
+    }
+    int64_t b = (t->edge_ns[4] - t->edge_ns[0]) / 4;
+    if (b <= 0) {
+        return 0;
+    }
+    t->bit_ns = b;
+    uint8_t bits[10 * 8];
+    int nbits = 0;
+    for (int i = 0; i + 1 < n && nbits < (int)sizeof(bits); i++) {
+        int64_t dt = t->edge_ns[i + 1] - t->edge_ns[i];
+        int k = (int)((dt + b / 2) / b);
+        for (int j = 0; j < k && nbits < (int)sizeof(bits); j++) {
+            bits[nbits++] = i & 1;   /* after an even edge: low */
+        }
+    }
+    while (nbits < (int)sizeof(bits)) {
+        bits[nbits++] = 1;
+    }
+    int frames = 0;
+    for (int f = 0; f < max && f < 8; f++) {
+        const uint8_t *fb = bits + 10 * f;
+        if (fb[0] != 0 || fb[9] != 1) {
+            break;
+        }
+        uint8_t v = 0;
+        for (int k = 0; k < 8; k++) {
+            v |= fb[1 + k] << k;
+        }
+        out[frames++] = v;
+    }
+    return frames;
+}
+
+/* The request is complete: take it, and answer a read */
+static void tmc_uart_finish(Tmc *t)
+{
+    uint8_t m[8];
+    int frames = tmc_uart_frames(t, m, 8);
+    int64_t start = t->nedges ? t->edge_ns[0] : 0;
+    t->nedges = 0;
+    if (frames < 4 || (m[0] & 0x0f) != 0x05 || m[1] != 0) {
+        qemu_log("kiln-%s: tmc2209 %c: not a request (%d frames)\n", TAG,
+                 axes[t - tmcs].name, frames);
+        return;
+    }
+    bool write = m[2] & 0x80;
+    unsigned addr = m[2] & 0x7f;
+    int len = write ? 8 : 4;
+    if (frames < len || tmc_crc8(m, len - 1) != m[len - 1]) {
+        qemu_log("kiln-%s: tmc2209 %c: bad request (%d frames, crc)\n", TAG,
+                 axes[t - tmcs].name, frames);
+        return;
+    }
+    t->datagrams++;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (write) {
+        uint32_t data = ldl_be_p(m + 3);
+        tmc_write(t, addr, data);
+        t->reg[TMC_IFCNT] = (t->reg[TMC_IFCNT] + 1) & 0xff;
+        return;
+    }
+    uint32_t v = tmc_read(t, addr, now);
+    t->reply_bytes[0] = 0x05;
+    t->reply_bytes[1] = 0xff;
+    t->reply_bytes[2] = addr;
+    stl_be_p(t->reply_bytes + 3, v);
+    t->reply_bytes[7] = tmc_crc8(t->reply_bytes, 7);
+    /* SENDDELAY 8 bit times after the request; the edges half a bit off
+     * the MCU's bit clock (the request's edges), so it samples mid-bit */
+    t->reply_ns = start + (len * 10 + 8) * t->bit_ns + t->bit_ns / 2;
+}
+
+/* A write changed a port's outputs: the UART lines the MCU drives */
+static void tmc_uart_gpio(int port, uint32_t old_odr)
+{
+    uint32_t changed = old_odr ^ gpio[port].odr;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    for (int i = 0; i < AXES; i++) {
+        Tmc *t = &tmcs[i];
+        if (t->uart[0] != port || !((changed >> t->uart[1]) & 1)
+            || pin_mode(port, t->uart[1]) != 1) {
+            continue;
+        }
+        if (t->nedges && t->bit_ns
+            && now - t->edge_ns[t->nedges - 1] > 12 * t->bit_ns) {
+            tmc_uart_finish(t);   /* a write, done long ago */
+        }
+        if (t->nedges == 0) {
+            t->reply_ns = 0;
+            if ((gpio[port].odr >> t->uart[1]) & 1) {
+                continue;         /* not a start bit */
+            }
+        }
+        if (t->nedges < UART_MAX_EDGES) {
+            t->edge_ns[t->nedges++] = now;
+        }
+        if (t->nedges == 5) {
+            t->bit_ns = (t->edge_ns[4] - t->edge_ns[0]) / 4;
+        }
+    }
+}
+
+/* The level the driver holds a UART line at, while the MCU listens (true:
+ * the line is one of the drivers') */
+static bool tmc_uart_level(int port, int pin, int *level)
+{
+    if (board->tmc_kind != TMC2209_UART) {
+        return false;
+    }
+    for (int i = 0; i < AXES; i++) {
+        Tmc *t = &tmcs[i];
+        if (t->uart[0] != port || t->uart[1] != pin) {
+            continue;
+        }
+        if (t->nedges) {
+            tmc_uart_finish(t);   /* the MCU listens: the request is done */
+        }
+        *level = 1;
+        if (t->reply_ns) {
+            int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+            int64_t k = now >= t->reply_ns ? (now - t->reply_ns) / t->bit_ns : -1;
+            if (k >= 0 && k < 80) {
+                int f = k / 10, bit = k % 10;
+                *level = bit == 0 ? 0 : bit == 9 ? 1
+                    : (t->reply_bytes[f] >> (bit - 1)) & 1;
+            } else if (k >= 80) {
+                t->reply_ns = 0;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static void tmc_gpio(int port, uint32_t old_odr)
+{
+    if (board->tmc_kind == TMC2209_UART) {
+        tmc_uart_gpio(port, old_odr);
+    } else {
+        tmc_spi_gpio(port, old_odr);
+    }
+}
+
+/* the endstops (closed: high) and the probe (closed: low): Board */
 static bool endstop_closed[3], probe_closed;
 static double tower_xy[3][2];
 static double endstop_height;   /* a carriage's height at its endstop */
@@ -887,7 +1197,7 @@ static bool delta_effector(double out[3])
     double j = v3dot(ey, s31);
     double x = d / 2;   /* equal arms */
     double y = (i * i + j * j) / (2 * j) - i * x / j;
-    double z2 = DELTA_ARM * DELTA_ARM - x * x - y * y;
+    double z2 = board->arm * board->arm - x * x - y * y;
     if (z2 < 0) {
         return false;
     }
@@ -910,19 +1220,19 @@ static void motion_inputs(void)
         bool closed = axes[t].pos >= endstop_height;
         if (closed != endstop_closed[t]) {
             endstop_closed[t] = closed;
-            qemu_log("kiln-t1: endstop %c %s at %.4f (effector %.3f %.3f %.3f)\n",
-                     axes[t].name, closed ? "closed" : "open",
+            qemu_log("kiln-%s: endstop %c %s at %.4f (effector %.3f %.3f %.3f)\n",
+                     TAG, axes[t].name, closed ? "closed" : "open",
                      axes[t].pos - endstop_height, e[0], e[1], e[2]);
         }
-        gpio_set_input(endstop_pin[t][0], endstop_pin[t][1], closed);
+        gpio_set_input(board->endstop[t][0], board->endstop[t][1], closed);
     }
-    bool pclosed = reach && e[2] <= PROBE_TRIGGER_Z;
+    bool pclosed = reach && e[2] <= board->probe_trigger_z;
     if (pclosed != probe_closed) {
         probe_closed = pclosed;
-        qemu_log("kiln-t1: probe %s at effector %.4f %.4f %.4f\n",
-                 pclosed ? "closed" : "open", e[0], e[1], e[2]);
+        qemu_log("kiln-%s: probe %s at effector %.4f %.4f %.4f\n",
+                 TAG, pclosed ? "closed" : "open", e[0], e[1], e[2]);
     }
-    gpio_set_input(PROBE_PORT, PROBE_PIN, !pclosed);
+    gpio_set_input(board->probe[0], board->probe[1], !pclosed);
     for (int a = 0; a < AXES; a++) {
         kiln_publish_angle(a, axes[a].pos);   /* mm, not rad, on this board */
     }
@@ -942,8 +1252,8 @@ static void motion_log(void)
     }
     double e[3] = { NAN, NAN, NAN };
     delta_effector(e);
-    qemu_log("kiln-t1: at a %.4f b %.4f c %.4f e %.4f (effector %.4f %.4f %.4f)\n",
-             axes[AX_A].pos, axes[AX_B].pos, axes[AX_C].pos, axes[AX_E].pos,
+    qemu_log("kiln-%s: at a %.4f b %.4f c %.4f e %.4f (effector %.4f %.4f %.4f)\n",
+             TAG, axes[AX_A].pos, axes[AX_B].pos, axes[AX_C].pos, axes[AX_E].pos,
              e[0], e[1], e[2]);
 }
 
@@ -994,23 +1304,29 @@ static void motion_gpio(int port, uint32_t old_odr)
 
 static void motion_init(void)
 {
-    endstop_height = DELTA_ENDSTOP_Z
-        + sqrt(DELTA_ARM * DELTA_ARM - DELTA_RADIUS * DELTA_RADIUS);
+    memcpy(axes, board->axes, sizeof(axes));
+    memcpy(tmcs, board->tmc, sizeof(tmcs));
+    endstop_height = board->endstop_z
+        + sqrt(board->arm * board->arm - board->radius * board->radius);
     for (int t = 0; t < 3; t++) {
-        double a = tower_angle[t] * M_PI / 180.0;
-        tower_xy[t][0] = cos(a) * DELTA_RADIUS;
-        tower_xy[t][1] = sin(a) * DELTA_RADIUS;
+        double a = board->angle[t] * M_PI / 180.0;
+        tower_xy[t][0] = cos(a) * board->radius;
+        tower_xy[t][1] = sin(a) * board->radius;
         axes[t].pos = endstop_height - START_BELOW_TOP;
     }
     for (int a = 0; a < AXES; a++) {
         Tmc *t = &tmcs[a];
         step_pins[axes[a].step_port] |= 1u << axes[a].step_pin;
         quiet_pins[axes[a].step_port] |= 1u << axes[a].step_pin;
-        quiet_pins[t->cs[0]] |= 1u << t->cs[1];
-        quiet_pins[t->sclk[0]] |= 1u << t->sclk[1];
-        quiet_pins[t->mosi[0]] |= 1u << t->mosi[1];
         tmc_power_on(t);
-        gpio_set_input(t->miso[0], t->miso[1], 1);
+        if (board->tmc_kind == TMC2209_UART) {
+            quiet_pins[t->uart[0]] |= 1u << t->uart[1];
+        } else {
+            quiet_pins[t->cs[0]] |= 1u << t->cs[1];
+            quiet_pins[t->sclk[0]] |= 1u << t->sclk[1];
+            quiet_pins[t->mosi[0]] |= 1u << t->mosi[1];
+            gpio_set_input(t->miso[0], t->miso[1], 1);
+        }
     }
 }
 
@@ -1019,8 +1335,8 @@ static void motion_init(void)
  * places over a reset, as on the printer) */
 static void board_inputs(void)
 {
-    /* filament_switch_sensor !PE7: filament present */
-    gpio_set_input(4, 7, 0);
+    /* filament_switch_sensor: filament present */
+    gpio_set_input(board->runout[0], board->runout[1], board->runout_present);
     motion_inputs();
 }
 
@@ -1112,7 +1428,7 @@ static const MemoryRegionOps adc_ops = {
  * Reset and the machine
  ****************************************************************/
 
-static void kiln_t1_reset(void *opaque)
+static void kiln_flsun_reset(void *opaque)
 {
     g_hash_table_remove_all(regs);
     store_set(RCC_BASE + 0x00, 0x83); /* HSI on */
@@ -1135,47 +1451,48 @@ static void kiln_t1_reset(void *opaque)
     kiln_event(EV_RESET, 0, 0, 0);
 }
 
-static void kiln_t1_init(MachineState *machine)
+static void kiln_flsun_init(MachineState *machine, const Board *b)
 {
+    board = b;
     MemoryRegion *sys = get_system_memory();
     Clock *cpuclk = clock_new(OBJECT(machine), "CPUCLK");
     Clock *refclk = clock_new(OBJECT(machine), "REFCLK");
     clock_set_hz(cpuclk, CPU_HZ);
     clock_set_hz(refclk, CPU_HZ / 8);
 
-    memory_region_init_rom(&flash, NULL, "t1.flash", FLASH_SIZE, &error_fatal);
+    memory_region_init_rom(&flash, NULL, "flsun.flash", FLASH_SIZE, &error_fatal);
     memory_region_add_subregion(sys, FLASH_BASE, &flash);
-    memory_region_init_alias(&flash_alias, NULL, "t1.flash.alias", &flash, 0, FLASH_SIZE);
+    memory_region_init_alias(&flash_alias, NULL, "flsun.flash.alias", &flash, 0, FLASH_SIZE);
     memory_region_add_subregion(sys, 0, &flash_alias);
-    memory_region_init_ram(&sram, NULL, "t1.sram", SRAM_SIZE, &error_fatal);
+    memory_region_init_ram(&sram, NULL, "flsun.sram", SRAM_SIZE, &error_fatal);
     memory_region_add_subregion(sys, SRAM_BASE, &sram);
     /* system memory: flash size (KiB) at 0x7e0, the unique ID at 0x7e8 */
-    memory_region_init_rom(&sysmem, NULL, "t1.sysmem", SYSMEM_SIZE, &error_fatal);
+    memory_region_init_rom(&sysmem, NULL, "flsun.sysmem", SYSMEM_SIZE, &error_fatal);
     memory_region_add_subregion(sys, SYSMEM_BASE, &sysmem);
     uint8_t *sm = memory_region_get_ram_ptr(&sysmem);
     memset(sm, 0xff, SYSMEM_SIZE);
     stw_le_p(sm + 0x7e0, FLASH_SIZE / KiB);
-    static const uint8_t uid[12] = { 'K', 'i', 'l', 'n', 'S', 'i', 'm', 0, 'F', 'T', '1', 0 };
+    const uint8_t uid[12] = { 'K', 'i', 'l', 'n', 'S', 'i', 'm', 0, 'F', 'T', board->uid, 0 };
     memcpy(sm + 0x7e8, uid, sizeof(uid));
 
     regs = g_hash_table_new(g_direct_hash, g_direct_equal);
     touched = g_hash_table_new(g_direct_hash, g_direct_equal);
-    memory_region_init_io(&periph_mr, NULL, &periph_ops, NULL, "t1.periph", PERIPH_SIZE);
+    memory_region_init_io(&periph_mr, NULL, &periph_ops, NULL, "flsun.periph", PERIPH_SIZE);
     memory_region_add_subregion_overlap(sys, PERIPH_BASE, &periph_mr, -1);
-    memory_region_init_io(&rcc_mr, NULL, &rcc_ops, NULL, "t1.rcc", 0x400);
+    memory_region_init_io(&rcc_mr, NULL, &rcc_ops, NULL, "flsun.rcc", 0x400);
     memory_region_add_subregion_overlap(sys, RCC_BASE, &rcc_mr, 1);
     for (int p = 0; p < NPORTS; p++) {
-        memory_region_init_io(&gpio[p].mr, NULL, &gpio_ops, (void *)(uintptr_t)p, "t1.gpio", 0x400);
+        memory_region_init_io(&gpio[p].mr, NULL, &gpio_ops, (void *)(uintptr_t)p, "flsun.gpio", 0x400);
         memory_region_add_subregion_overlap(sys, GPIO_BASE + 0x400 * p, &gpio[p].mr, 1);
     }
-    memory_region_init_io(&usart_mr, NULL, &usart_ops, NULL, "t1.usart3", 0x400);
+    memory_region_init_io(&usart_mr, NULL, &usart_ops, NULL, "flsun.usart3", 0x400);
     memory_region_add_subregion_overlap(sys, USART3_BASE, &usart_mr, 1);
-    memory_region_init_io(&iwdg_mr, NULL, &iwdg_ops, NULL, "t1.iwdg", 0x400);
+    memory_region_init_io(&iwdg_mr, NULL, &iwdg_ops, NULL, "flsun.iwdg", 0x400);
     memory_region_add_subregion_overlap(sys, IWDG_BASE, &iwdg_mr, 1);
     iwdg_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, iwdg_expired, NULL);
     for (int i = 0; i < 2; i++) {
         adcs[i].done = timer_new_ns(QEMU_CLOCK_VIRTUAL, adc_done, &adcs[i]);
-        memory_region_init_io(&adcs[i].mr, NULL, &adc_ops, &adcs[i], "t1.adc", 0x400);
+        memory_region_init_io(&adcs[i].mr, NULL, &adc_ops, &adcs[i], "flsun.adc", 0x400);
         memory_region_add_subregion_overlap(sys, i ? ADC2_BASE : ADC1_BASE, &adcs[i].mr, 1);
     }
 
@@ -1191,9 +1508,10 @@ static void kiln_t1_init(MachineState *machine)
     qdev_connect_clock_in(dev, "refclk", refclk);
     object_property_set_link(OBJECT(&armv7m), "memory", OBJECT(sys), &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(&armv7m), &error_fatal);
-    memory_region_init_io(&dwt_mr, NULL, &dwt_ops, NULL, "t1.dwt", 0x1000);
+    memory_region_init_io(&dwt_mr, NULL, &dwt_ops, NULL, "flsun.dwt", 0x1000);
     memory_region_add_subregion_overlap(&armv7m.container, DWT_BASE, &dwt_mr, 0);
 
+    memcpy(heaters, board->heaters, sizeof(heaters));
     for (int i = 0; i < HEATERS; i++) {
         heaters[i].temp = heaters[i].block = AMBIENT_C;
     }
@@ -1203,7 +1521,7 @@ static void kiln_t1_init(MachineState *machine)
 
     static const KilnHostHooks hooks = { .level = gpio_set_input, .analog = analog_set };
     kiln_common_init(&hooks);
-    qemu_register_reset(kiln_t1_reset, NULL);
+    qemu_register_reset(kiln_flsun_reset, NULL);
     usart_irq = qdev_get_gpio_in(dev, USART3_IRQ);
     if (KB) {
         kiln_serial_attach(usart_bridge_can_receive, usart_bridge_receive, USART_BAUD);
@@ -1218,12 +1536,32 @@ static void kiln_t1_init(MachineState *machine)
     armv7m_load_kernel(armv7m.cpu, machine->kernel_filename, FLASH_BASE, FLASH_SIZE);
 }
 
+static void kiln_t1_init(MachineState *machine)
+{
+    kiln_flsun_init(machine, &board_t1);
+}
+
+static void kiln_v400_init(MachineState *machine)
+{
+    kiln_flsun_init(machine, &board_v400);
+}
+
 static void kiln_t1_machine_init(MachineClass *mc)
 {
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m3"), NULL };
-    mc->desc = "Kiln simulator: FLSun T1 / T1 Pro mainboard (STM32F103VE, Cortex-M3)";
+    mc->desc = board_t1.desc;
     mc->init = kiln_t1_init;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_ram_size = 0;
 }
 DEFINE_MACHINE_ARM("kiln-flsun-t1", kiln_t1_machine_init)
+
+static void kiln_v400_machine_init(MachineClass *mc)
+{
+    static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m3"), NULL };
+    mc->desc = board_v400.desc;
+    mc->init = kiln_v400_init;
+    mc->valid_cpu_types = valid_cpu_types;
+    mc->default_ram_size = 0;
+}
+DEFINE_MACHINE_ARM("kiln-flsun-v400", kiln_v400_machine_init)
