@@ -160,13 +160,7 @@ const panel = new Panel(screenHost, transport, {
       location.search = params.toString();
       return;
     }
-    profile = PROFILES.find((p) => p.id === id) ?? profile;
-    printer = makePrinter(profile);
-    printer.onReset = () => scene.resetPart();
-    moon.attach(printer);
-    scene.setPrinter(printer);
-    panel.printerChanged();
-    updateTitle();
+    switchProfile(id);
   },
   onSpeed(s) {
     speed = s;
@@ -207,10 +201,59 @@ const recordedMotion: MotionSource = {
 // Kiln's motor control (the Creator 5's): not on the deltas' stepper drivers
 if (!deltaProfile) new MotorLab(document.querySelector('.screen-col') as HTMLElement, klipperEngine ? recordedMotion : plannedMotion(() => printer));
 
-const title = document.getElementById('printer-name') as HTMLElement;
+// A simulated printer: switch in place
+function switchProfile(id: string): void {
+  profile = PROFILES.find((p) => p.id === id) ?? profile;
+  printer = makePrinter(profile);
+  printer.onReset = () => scene.resetPart();
+  moon.attach(printer);
+  scene.setPrinter(printer);
+  panel.printerChanged();
+  updateTitle();
+}
+
+// Another engine, or another emulated printer: each boots its own boards
+// and klippy, so the page reloads on it. klipper: the page's default (the
+// Creator 5 Pro on Kiln OS's Klipper); sim: the simulated printer; emu: the
+// real firmware on emulated boards (QEMU; not in the kilnos.org build)
+type Engine = 'klipper' | 'sim' | 'emu';
+const engineNow: Engine = klipperEngine ? 'klipper' : emulated ? 'emu' : 'sim';
+function openPrinter(engine: Engine, id: string): void {
+  if (engine === engineNow && id === profile.id) return;
+  const q = new URLSearchParams(location.search);
+  for (const k of ['engine', 'printer', 'screen', 'motors', 'plant']) q.delete(k);
+  if (engine === 'sim') q.set('engine', 'sim');
+  if (engine === 'emu') q.set('engine', 'emulated');
+  if (engine !== 'klipper') q.set('printer', id);
+  location.search = q.toString();
+}
+
+// The printer picker in the top bar: every printer the page can show
+const picker = document.getElementById('printer-pick') as HTMLSelectElement;
+const KLIPPER_PROFILES = [PROFILES.find((p) => p.id === 'creator5pro')!];
+for (const [label, list, engine, suffix] of [
+  ['Kiln OS\'s Klipper', klipperSupported() ? KLIPPER_PROFILES : [], 'klipper', ': Kiln OS\'s Klipper'],
+  ['Simulated', PROFILES, 'sim', ''],
+  ['Emulated firmware', SITE ? [] : EMULATED_PROFILES, 'emu', ': emulated firmware'],
+] as const) {
+  if (!list.length) continue;
+  const group = document.createElement('optgroup');
+  group.label = label;
+  for (const p of list) {
+    const o = document.createElement('option');
+    o.value = `${engine}:${p.id}`;
+    o.textContent = p.name + suffix;
+    group.appendChild(o);
+  }
+  picker.appendChild(group);
+}
+picker.addEventListener('change', () => {
+  const [engine, id] = picker.value.split(':') as [Engine, string];
+  if (engine === 'sim' && engineNow === 'sim') switchProfile(id);
+  else openPrinter(engine, id);
+});
 function updateTitle(): void {
-  title.textContent = klipperEngine ? `${profile.name}: Kiln OS's Klipper`
-    : emulated ? `${profile.name}: emulated firmware` : profile.name;
+  picker.value = `${engineNow}:${profile.id}`;
 }
 updateTitle();
 
