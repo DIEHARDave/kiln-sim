@@ -6,7 +6,7 @@
 // Copyright (C) 2026  Hunter Laux
 // This file may be distributed under the terms of the GNU GPLv3 license.
 import { describe, expect, it } from 'vitest';
-import { HeadPath } from '../src/emu/headpath.js';
+import { HeadPath, RecentMotion, pointAt } from '../src/emu/headpath.js';
 import { EmulatedPrinter } from '../src/emu/emuprinter';
 import { PROFILES } from '../src/sim/profiles';
 
@@ -72,5 +72,40 @@ describe('head path deposits', () => {
     const path = new HeadPath();
     for (const p of drive([[300, 100, true]], 100, [0, 100])) path.add(...p); // 1500 steps
     expect(path.take().length).toBeLessThanOrEqual(1500 / 64 + 2);
+  });
+
+  it('keeps the last seconds of motion, oldest first, past its size', () => {
+    const r = new RecentMotion(100);
+    for (let i = 0; i < 250; i++) r.add(i * 0.002, i, -i);
+    r.add(0.1, 999, 999); // not after the newest: ignored
+    const all = r.last(10);
+    expect(all.length).toBe(100);
+    expect(all[0]).toEqual([150 * 0.002, 150, -150]);
+    expect(all[99]).toEqual([249 * 0.002, 249, -249]);
+    const tail = r.last(0.019);
+    expect(tail.map((p) => p[1])).toEqual([240, 241, 242, 243, 244, 245, 246, 247, 248, 249]);
+    expect(new RecentMotion().last(1)).toEqual([]);
+  });
+
+  it('puts the head between points, linearly, and holds it past the ends', () => {
+    const pts = [[0, 0, 0], [1, 10, 20], [3, 10, 0]];
+    expect(pointAt(pts, 0.5)).toEqual([5, 10]);
+    expect(pointAt(pts, 2)).toEqual([10, 10]);
+    expect(pointAt(pts, -1)).toEqual([0, 0]);
+    expect(pointAt(pts, 9)).toEqual([10, 0]);
+  });
+});
+
+describe('clearing the bed', () => {
+  it('takes the lines off and lays new ones after', () => {
+    const path = new HeadPath(), emu = new EmulatedPrinter(PROFILES[0]);
+    for (const p of drive(SQUARE, 100, [80, 100])) path.add(...p);
+    emu.ingestPath(path.take());
+    expect(emu.deposits.length).toBeGreaterThan(0);
+    emu.clearBed();
+    expect(emu.deposits).toEqual([]);
+    for (const p of drive([[100, 140, true]], 100, [100, 100])) path.add(p[0] + 10, p[1], p[2], p[3], p[4] + 5);
+    emu.ingestPath(path.take());
+    expect(emu.deposits.length).toBeGreaterThan(0);
   });
 });

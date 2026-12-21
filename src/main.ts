@@ -17,7 +17,8 @@ import { SimMoonraker } from './sim/moonraker';
 import { SimPrinter } from './sim/printer';
 import { PROFILES, PrinterProfile } from './sim/profiles';
 import { calibrationCube, spiralVase } from './sim/samples';
-import { MotorLab } from './motor/motorlab';
+import { MotorLab, plannedMotion, type MotionSource } from './motor/motorlab';
+import { pointAt } from './emu/headpath.js';
 import { PrinterScene } from './view/scene';
 import type { Transport } from './sim/moonraker';
 import { EmulatedPrinter, KlippyTransport, withActiveExtruder } from './emu/emuprinter';
@@ -162,7 +163,28 @@ const panel = new Panel(screenHost, transport, {
   },
 });
 
-new MotorLab(document.querySelector('.screen-col') as HTMLElement, () => printer);
+// the bed cleared: the printer's lines, and the view's part
+document.getElementById('clear-bed')?.addEventListener('click', () => {
+  if (emu) emu.clearBed();
+  else printer.clearBed();
+  scene.resetPart();
+});
+
+// On Kiln's Klipper the head is where the world puts it, the motion the
+// world just recorded; the simulated printer has its planner's
+const recordedMotion: MotionSource = {
+  when: 'last',
+  motion: async (seconds) => {
+    if (!ksession) return 'The printer is still starting.';
+    const points = await ksession.recentMotion(seconds);
+    if (points.length < 2 || points[points.length - 1][0] - points[0][0] < 0.2) {
+      return 'The printer hasn’t run long enough yet. Start a print or jog it, or run the test move.';
+    }
+    const accel = Number(klippy?.statusOf('toolhead')?.max_accel) || 10000;
+    return { from: points[0][0], to: points[points.length - 1][0], xy: (t) => pointAt(points, t), accel };
+  },
+};
+new MotorLab(document.querySelector('.screen-col') as HTMLElement, klipperEngine ? recordedMotion : plannedMotion(() => printer));
 
 const title = document.getElementById('printer-name') as HTMLElement;
 function updateTitle(): void {

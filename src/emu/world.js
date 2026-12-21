@@ -8,7 +8,7 @@
 // Copyright (C) 2026  Hunter Laux
 
 import { AT_DOCK_MM, DOCKS, SWEEP_MM, collision } from './c5docks.js';
-import { HeadPath } from './headpath.js';
+import { HeadPath, RecentMotion } from './headpath.js';
 
 const TAU = Math.PI * 2;
 
@@ -80,7 +80,7 @@ export class C5World {
    * @param {{ update(): void }} [o.thermal]  the heaters, for boards that don't model them (thermal.js)
    * @param {boolean} [o.probe]  drive the toolhead's probe frequency (boards with Kiln's frequency counter)
    * @param {boolean} [o.path]  keep the head's path and filament for takePath() (needs the heater board:
-   *   the extruder's steps are counted with the tool changer's)
+   *   the extruder's steps are counted with the tool changer's), and its last seconds for recentMotion()
    */
   constructor({ main, eboard, heater, origin = [155, 130, 10], rd = { a: 40.318, b: 40.484, z: 8 / 2.4 },
                 docks = DOCKS.map((d) => [...d]), faults = {}, forward = false, thermal, probe = false, path = false }) {
@@ -89,6 +89,7 @@ export class C5World {
     this.forward = forward;
     this.forwarded = [];
     this.path = path ? new HeadPath() : null;
+    this.recent = path ? new RecentMotion() : null;
     this.main = main;
     this.eboard = eboard;
     this.heater = heater;
@@ -260,8 +261,15 @@ export class C5World {
     if (this.heater) this._checkCollisions(x, y);
     if (this.path) {
       const [, , z] = this.position();
-      this.path.add(this.main.parkTime() / 1e9, x, y, z, this.extruder.mm);
+      const t = this.main.parkTime() / 1e9;
+      this.path.add(t, x, y, z, this.extruder.mm);
+      this.recent.add(t, x, y);
     }
+  }
+
+  /** The head's last `seconds` (path: true), every step: [t s, x, y] */
+  recentMotion(seconds) {
+    return this.recent ? this.recent.last(seconds) : [];
   }
 
   /** The head's path since the last call (path: true): [t s, x, y, z, filament mm] corners */

@@ -98,6 +98,26 @@ body {
 .readout .over b {
   color: var(--warn);
 }
+.view-btn {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(22, 26, 32, 0.82);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.view-btn:hover {
+  background: rgba(40, 46, 56, 0.9);
+}
+.view-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 .orbit-hint {
   position: absolute;
   right: 16px;

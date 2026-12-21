@@ -33,7 +33,9 @@ export type ToKlipper =
   // sends a JSON-RPC frame, closes
   | { kind: 'moon'; client: number; op: 'open' | 'send' | 'close'; text?: string }
   // one of HelixScreen's HTTP requests to Moonraker (REST, files, thumbnails)
-  | { kind: 'http'; id: number; method: string; url: string; contentType: string; body: Uint8Array };
+  | { kind: 'http'; id: number; method: string; url: string; contentType: string; body: Uint8Array }
+  // the head's last seconds (the page's motor model)
+  | { kind: 'motion'; id: number; seconds: number };
 
 export type FromKlipper =
   | { kind: 'stage'; text: string }
@@ -48,7 +50,9 @@ export type FromKlipper =
   // Moonraker's side of a HelixScreen client: 'o' open, 'm' a frame, 'c' closed
   | { kind: 'moon'; client: number; ev: 'o' | 'm' | 'c'; text?: string }
   // its answer
-  | { kind: 'http'; id: number; status: number; type: string; body: Uint8Array };
+  | { kind: 'http'; id: number; status: number; type: string; body: Uint8Array }
+  // the head's last seconds, every lockstep step: [t s, x, y] (none before the world runs)
+  | { kind: 'motion'; id: number; points: number[][] };
 
 // the config as the image has it (py/stage_kiln.sh)
 const CONFIG = '/home/klipper/printer_data/config/printer.cfg';
@@ -58,6 +62,7 @@ const GCODES = '/home/klipper/printer_data/gcodes';
 const post = (m: FromKlipper) => (self as unknown as Worker).postMessage(m);
 let host: { gcode(l: string): void; run(c: string): Promise<unknown>; api(m: unknown): void } | null = null;
 const pending: string[] = [];
+let recentMotion: (seconds: number) => number[][] = () => [];
 let speed = 1; // printer seconds per wall second, at most
 let base = { wall: 0, emu: 0 };
 let main: WasmBoard | null = null;
@@ -202,6 +207,7 @@ async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
 
   const thermal = new C5Thermal({ heater, main: mb });
   const world = new C5World({ main: mb, eboard, heater, thermal, probe: true, forward: true, path: true });
+  recentMotion = (seconds) => world.recentMotion(seconds);
   let posted = 0;
   const postWorld = () => {
     posted = performance.now();
@@ -263,6 +269,8 @@ self.onmessage = (e: MessageEvent<ToKlipper>) => {
     void httpMessage(m);
   } else if (m.kind === 'file') {
     writeFile(m.name, m.text);
+  } else if (m.kind === 'motion') {
+    post({ kind: 'motion', id: m.id, points: recentMotion(m.seconds) });
   } else if (m.kind === 'speed') {
     speed = m.speed;
     if (main) base = { wall: performance.now(), emu: main.parkTime() / 1e9 };

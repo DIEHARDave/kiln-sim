@@ -66,3 +66,59 @@ export class HeadPath {
     return this.points.splice(0);
   }
 }
+
+// how much of the head's recent motion is kept (RecentMotion): points, a
+// lockstep step each (2 ms of printer time): 12 s
+const RECENT_POINTS = 6000;
+
+/**
+ * The head's last few seconds, every lockstep step, as the world saw it
+ * (not thinned): for the page's motor model, which runs Kiln's motor
+ * control on what a motor just did
+ */
+export class RecentMotion {
+  constructor(size = RECENT_POINTS) {
+    this.size = size;
+    this.t = new Float64Array(size);
+    this.x = new Float64Array(size);
+    this.y = new Float64Array(size);
+    this.n = 0;
+    this.next = 0;
+  }
+
+  /** The head at `t` (s): x, y (mm) */
+  add(t, x, y) {
+    if (this.n && t <= this.t[(this.next + this.size - 1) % this.size]) return;
+    this.t[this.next] = t;
+    this.x[this.next] = x;
+    this.y[this.next] = y;
+    this.next = (this.next + 1) % this.size;
+    this.n = Math.min(this.n + 1, this.size);
+  }
+
+  /** The last `seconds` of it, oldest first: [t s, x, y] */
+  last(seconds) {
+    const out = [];
+    if (!this.n) return out;
+    const newest = this.t[(this.next + this.size - 1) % this.size];
+    for (let k = 0; k < this.n; k++) {
+      const i = (this.next + this.size - this.n + k) % this.size;
+      if (this.t[i] >= newest - seconds) out.push([this.t[i], this.x[i], this.y[i]]);
+    }
+    return out;
+  }
+}
+
+/** Where points ([t, ...values], oldest first) put the head at `t`: linear between them */
+export function pointAt(points, t) {
+  if (t <= points[0][0]) return points[0].slice(1);
+  const n = points.length;
+  if (t >= points[n - 1][0]) return points[n - 1].slice(1);
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid][0] <= t) lo = mid; else hi = mid;
+  }
+  const a = points[lo], b = points[hi], f = (t - a[0]) / (b[0] - a[0]);
+  return a.slice(1).map((v, i) => v + (b[i + 1] - v) * f);
+}

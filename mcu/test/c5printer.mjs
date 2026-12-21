@@ -44,7 +44,7 @@ export async function startPrinter({ log = () => {}, onResponse = () => {}, moto
   await py.loadPackage(['cffi', 'jinja2']);
   py.unpackArchive(new Uint8Array(fs.readFileSync(path.join(SIM, 'src/kiln/klippy.zip'))), 'zip', { extractDir: '/' });
   const thermal = new C5Thermal({ heater, main });
-  const world = new C5World({ main, eboard, heater, thermal, probe: true });
+  const world = new C5World({ main, eboard, heater, thermal, probe: true, path: true });
 
   let ready, pending = null;
   const isReady = new Promise((r) => { ready = r; });

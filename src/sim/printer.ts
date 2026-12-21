@@ -129,6 +129,11 @@ export class SimPrinter {
     this.log('response', `Starting print ${name}`);
   }
 
+  /** Take the printed lines off the bed (the view's part) */
+  clearBed(): void {
+    this.deposits = [];
+  }
+
   pausePrint(): void {
     if (this.printState !== 'printing') return;
     this.pauseRequested = true;

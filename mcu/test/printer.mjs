@@ -257,6 +257,18 @@ for (const [x, y] of [[10, 200], [250, 20], [10, 20], [130, 130]]) {
     `travel to ${x}, ${y} at 600 mm/s${shutdown ? `: ${shutdown}` : ''}`);
   if (shutdown) process.exit(1);
 }
+// what the page's motor model runs on: the world's record of the last
+// move (10, 20 to 130, 130), a point every lockstep step
+{
+  const rec = p.world.recentMotion(10);
+  const left = rec.findLastIndex(([, x, y]) => Math.hypot(x - 10, y - 20) < 0.1);
+  const along = rec.slice(left + 1).filter(([, x]) => x > 20 && x < 120);
+  const offLine = Math.max(...along.map(([, x, y]) => Math.abs(y - 20 - ((x - 10) * 110) / 120)));
+  const gap = Math.max(...rec.slice(1).map((q, i) => q[0] - rec[i][0]));
+  const end = rec[rec.length - 1];
+  check(left >= 0 && along.length >= 50 && offLine < 0.1 && gap < 0.0021 && near(end[1], 130, 0.1) && near(end[2], 130, 0.1),
+    `recent motion: ${along.length} points along the last move, ${offLine.toFixed(3)} mm off its line, steps ${(gap * 1e3).toFixed(2)} ms apart at most`);
+}
 
 // A coarse bed mesh finds the simulated plate's shape (world.js bedSurface):
 // the probed heights differ from point to point as the surface does

@@ -2,6 +2,11 @@
 // hybrid stepper model; src/motor/wasm/, built by motor/build.sh) run on a
 // stretch of the simulated printer's motion, for one CoreXY motor.
 //
+// The motion comes from a MotionSource: the simulated printer's planner
+// (the next stretch it has planned) or, on Kiln's Klipper, the world's
+// record of where the head just went (the last stretch, every 2 ms of
+// printer time).
+//
 // The model starts at rest; the printer is usually moving. So the path
 // gets a lead-in (constant acceleration from rest to the motor's speed at
 // the start) and a lead-out (back to rest), shaded on the charts.
@@ -42,6 +47,35 @@ interface Run {
   label: string;
 }
 
+/** A stretch of the printer's motion: the head's X, Y (mm) at t (s) from `from` to `to` */
+export interface Motion {
+  from: number;
+  to: number;
+  xy(t: number): readonly number[];
+  accel: number; // mm/s^2, for the lead-in and lead-out
+}
+
+/** Where the motion comes from: the next stretch planned, or the last one done */
+export interface MotionSource {
+  when: 'next' | 'last';
+  /** `seconds` of motion, or why there is none */
+  motion(seconds: number): Promise<Motion | string>;
+}
+
+/** The simulated printer: the stretch its planner has committed to */
+export function plannedMotion(printer: () => SimPrinter): MotionSource {
+  return {
+    when: 'next',
+    motion: async (seconds) => {
+      const pr = printer();
+      const from = pr.time;
+      const to = Math.min(pr.planner.committedUntil, from + seconds);
+      if (to - from < 0.2) return 'The printer isn’t moving now. Start a print or jog it, or run the test move.';
+      return { from, to, xy: (t) => pr.livePosition(t), accel: pr.planner.limits.maxAccel };
+    },
+  };
+}
+
 let modulePromise: Promise<MotorModule> | null = null;
 function loadModule(): Promise<MotorModule> {
   if (!modulePromise) {
@@ -67,7 +101,7 @@ function ramp(p0: number, v: number, a: number): number[] {
 
 export class MotorLab {
   private root: HTMLElement;
-  private printer: () => SimPrinter;
+  private source: MotionSource;
   private motor: 'A' | 'B' = 'A';
   private status!: HTMLElement;
   private stats!: HTMLElement;
@@ -76,8 +110,8 @@ export class MotorLab {
   private tip!: HTMLElement;
   private run: Run | null = null;
 
-  constructor(host: HTMLElement, printer: () => SimPrinter) {
-    this.printer = printer;
+  constructor(host: HTMLElement, source: MotionSource) {
+    this.source = source;
     this.root = document.createElement('section');
     this.root.className = 'lab';
     this.root.setAttribute('aria-labelledby', 'lab-title');
@@ -96,7 +130,7 @@ export class MotorLab {
       </div>
       <p class="lab-what">Kiln's motor control (SimpleFOC, the step glue) on a model of the motor, compiled to WebAssembly from Kiln OS. Open loop at 1.2 A, the Creator 5 board's 22.08 V.</p>
       <div class="lab-actions">
-        <button class="lab-btn primary" data-act="live">Run on the next ${WINDOW} s of motion</button>
+        <button class="lab-btn primary" data-act="live">Run on the ${this.source.when} ${WINDOW} s of motion</button>
         <button class="lab-btn" data-act="test">Run a test move</button>
       </div>
       <p class="lab-status" role="status"></p>
@@ -128,26 +162,32 @@ export class MotorLab {
       });
     }
     new ResizeObserver(() => this.draw()).observe(this.root);
-    this.status.textContent = 'Run it while the printer moves, or on the test move.';
+    this.status.textContent = this.source.when === 'next'
+      ? 'Run it while the printer moves, or on the test move.'
+      : 'Run it while the printer moves or just after, or on the test move.';
   }
 
   // The motor's belt position: CoreXY A = X + Y, B = X - Y
-  private belt(t: number): number {
-    const p = this.printer().livePosition(t);
+  private belt(m: Motion, t: number): number {
+    const p = m.xy(t);
     return this.motor === 'A' ? p[0] + p[1] : p[0] - p[1];
   }
 
   private async runLive(): Promise<void> {
-    const pr = this.printer();
-    const t0 = pr.time;
-    const t1 = Math.min(pr.planner.committedUntil, t0 + WINDOW);
-    if (t1 - t0 < 0.2) {
-      this.status.textContent = 'The printer isn’t moving now. Start a print or jog it, or run the test move.';
+    const m = await this.source.motion(WINDOW);
+    if (typeof m === 'string') {
+      this.status.textContent = m;
       return;
     }
-    const a = pr.planner.limits.maxAccel;
+    const { from: t0, to: t1, accel: a } = m;
     const real: number[] = [];
-    for (let t = t0; t < t1; t += 1 / HZ) real.push(this.belt(t));
+    for (let t = t0; t < t1; t += 1 / HZ) real.push(this.belt(m, t));
+    let lo = Infinity, hi = -Infinity;
+    for (const v of real) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    if (real.length < 2 || hi - lo < 0.05) {
+      this.status.textContent = `Motor ${this.motor} didn’t move in that stretch. Start a print or jog it, or run the test move.`;
+      return;
+    }
     const v0 = (real[1] - real[0]) * HZ;
     const n = real.length;
     const v1 = (real[n - 1] - real[n - 2]) * HZ;
