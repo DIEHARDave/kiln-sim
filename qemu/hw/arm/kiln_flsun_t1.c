@@ -19,7 +19,9 @@
  * The board's world: the hotend (heater PA5, Generic 3950 on PA4 with a
  * 510 Ohm pullup) and the bed (heater PA2, Generic 3950 on PA1 with
  * Klipper's default 4.7 kOhm pullup) as first-order thermal models; the
- * delta: the step pulses move the three carriages and the extruder, the
+ * TMC5160 drivers on their software SPI buses (microsteps, double-edge
+ * stepping, on/off as Klipper sets them); the delta: the step pulses
+ * move the three carriages and the extruder through the drivers, the
  * tower endstops (^PD4, ^PD14, ^PE10) close at the top, and the probe
  * (!PA3) closes when the effector reaches the bed (the effector from the
  * carriages, as Klipper's delta kinematics); the filament sensor (!PE7)
@@ -605,9 +607,15 @@ static uint16_t chip_temp_level(void)
     return (uint16_t)lround(v / 3.3 * 4095.0);
 }
 
+static void motion_log(void);
+
 #define EV_TEMP 7
 static void thermal_report(void *opaque)
 {
+    static int ticks;
+    if (++ticks % 10 == 0) {
+        motion_log();
+    }
     heaters_advance();
     for (int i = 0; i < HEATERS; i++) {
         kiln_event(EV_TEMP, i, 0, (uint32_t)(int32_t)lround(heaters[i].temp * 100));
@@ -622,8 +630,9 @@ static void thermal_report(void *opaque)
 /*
  * The printer as built: the geometry of FLSun's factory calibration
  * (delta_radius 171.220345, arm_length 335, tower angles 210.820379,
- * 329.328325 and 90, position_endstop 332), the towers' drives
- * (rotation_distance 60, 32 microsteps, 200 full steps). A carriage's
+ * 329.328325 and 90, position_endstop 332), the drives (200 full steps a
+ * turn; rotation_distance 60 on the towers, 4.5 on the extruder; the
+ * microsteps are what the TMC5160 is set to). A carriage's
  * height is measured as Klipper's delta measures it: with all three
  * carriages at height h, the nozzle (over the bed's center) is at
  * h - sqrt(arm^2 - radius^2). The endstops sit at the top of the towers,
@@ -634,8 +643,6 @@ static void thermal_report(void *opaque)
 #define DELTA_RADIUS     171.220345
 #define DELTA_ARM        335.0
 #define DELTA_ENDSTOP_Z  332.0
-#define TOWER_MM_PER_STEP (60.0 / (200 * 32))
-#define EXTRUDER_MM_PER_STEP (4.5 / (200 * 16))
 #define PROBE_TRIGGER_Z  (-0.18)
 #define START_BELOW_TOP  50.0   /* the carriages at power on: 50 mm down */
 static const double tower_angle[3] = { 210.820379, 329.328325, 90.0 };
@@ -644,7 +651,7 @@ typedef struct {
     char name;
     int step_port, step_pin, dir_port, dir_pin, en_port, en_pin;
     int up_level;     /* the dir pin's level that moves it up (forward) */
-    double mm_per_step;
+    double rotation_distance;   /* mm a motor turn */
     double pos;       /* carriage height, or the filament moved (mm) */
     uint64_t steps;   /* step pulses taken (for the log) */
 } Axis;
@@ -653,11 +660,184 @@ typedef struct {
  * pin: Klipper drives it low to move forward) */
 enum { AX_A, AX_B, AX_C, AX_E, AXES };
 static Axis axes[AXES] = {
-    { 'a', 4, 5, 3, 7, 4, 1, 0, TOWER_MM_PER_STEP },
-    { 'b', 1, 9, 2, 7, 3, 3, 0, TOWER_MM_PER_STEP },
-    { 'c', 1, 8, 4, 15, 3, 13, 0, TOWER_MM_PER_STEP },
-    { 'e', 3, 15, 1, 0, 1, 1, 0, EXTRUDER_MM_PER_STEP },
+    { 'a', 4, 5, 3, 7, 4, 1, 0, 60.0 },
+    { 'b', 1, 9, 2, 7, 3, 3, 0, 60.0 },
+    { 'c', 1, 8, 4, 15, 3, 13, 0, 60.0 },
+    { 'e', 3, 15, 1, 0, 1, 1, 0, 4.5 },
 };
+
+/*
+ * The TMC5160 drivers, one an axis, each on its own software SPI (Klipper
+ * runs them in SPI mode 3: the clock idles high, the driver shifts its
+ * next bit out on the falling edge and takes the host's on the rising
+ * edge). A datagram is 40 bits, taken when CS rises: the address (bit 7:
+ * write) and 32 bits of data. The reply, shifted out during the next
+ * datagram, is the status byte (reset, driver error, standstill) and the
+ * register read before, or the data written before (Klipper checks every
+ * write by it). Modeled: GSTAT (the reset flag from power on, cleared by
+ * writing 1), IOIN (version 0x30), CHOPCONF (TOFF: the driver on or off;
+ * MRES: the microsteps a step pulse moves; DEDGE: a step on both edges),
+ * IHOLD_IRUN (DRV_STATUS's CS_ACTUAL), TSTEP and MSCNT from the steps,
+ * DRV_STATUS (standstill, no errors). The rest read back what was
+ * written. The drivers keep their settings over an MCU reset, as on the
+ * board (they have their own supply).
+ */
+#define TMC_FCLK        12000000.0
+#define TMC_GSTAT       0x01
+#define TMC_IOIN        0x04
+#define TMC_IHOLD_IRUN  0x10
+#define TMC_TSTEP       0x12
+#define TMC_MSCNT       0x6a
+#define TMC_CHOPCONF    0x6c
+#define TMC_DRV_STATUS  0x6f
+#define TMC_PWMCONF     0x70
+typedef struct {
+    int cs[2], sclk[2], mosi[2], miso[2];   /* port, pin */
+    uint32_t reg[128];
+    uint32_t gstat;
+    uint32_t reply;        /* the data the next datagram returns */
+    uint64_t in, out;
+    int nbits;
+    bool active;           /* CS low */
+    uint32_t mscnt;
+    int64_t last_step_ns, step_interval_ns;
+    uint64_t datagrams;
+} Tmc;
+/* [tmc5160 stepper_a]: cs PB4, sclk PE0, miso PB3, mosi PD5;
+ * stepper_b: PC6, PD0, PA8, PD1; stepper_c: PD9, PD10, PD8, PD11;
+ * extruder: PC4, PA7, PC5, PA6 */
+static Tmc tmcs[AXES] = {
+    { { 1, 4 }, { 4, 0 }, { 3, 5 }, { 1, 3 } },
+    { { 2, 6 }, { 3, 0 }, { 3, 1 }, { 0, 8 } },
+    { { 3, 9 }, { 3, 10 }, { 3, 11 }, { 3, 8 } },
+    { { 2, 4 }, { 0, 7 }, { 0, 6 }, { 2, 5 } },
+};
+
+static void tmc_power_on(Tmc *t)
+{
+    memset(t->reg, 0, sizeof(t->reg));
+    t->reg[TMC_CHOPCONF] = 0x10410150;   /* TOFF 0: off; MRES 0: 256 */
+    t->reg[TMC_PWMCONF] = 0xc40c001e;
+    t->gstat = 1;                        /* reset */
+    t->reply = 0;
+    t->mscnt = 0;
+    t->last_step_ns = INT64_MIN / 2;
+    t->step_interval_ns = 0;
+}
+
+static unsigned tmc_microsteps(Tmc *t)
+{
+    return 256u >> MIN((t->reg[TMC_CHOPCONF] >> 24) & 0xf, 8u);
+}
+
+static bool tmc_on(Tmc *t)
+{
+    return t->reg[TMC_CHOPCONF] & 0xf;   /* TOFF */
+}
+
+static bool tmc_dedge(Tmc *t)
+{
+    return (t->reg[TMC_CHOPCONF] >> 29) & 1;
+}
+
+static bool tmc_standstill(Tmc *t, int64_t now)
+{
+    /* 2^20 driver clocks without a step */
+    return now - t->last_step_ns > (int64_t)(1048576 / TMC_FCLK * 1e9);
+}
+
+static uint32_t tmc_read(Tmc *t, unsigned addr, int64_t now)
+{
+    bool stst = tmc_standstill(t, now);
+    switch (addr) {
+    case TMC_GSTAT:
+        return t->gstat;
+    case TMC_IOIN:
+        return 0x30u << 24;
+    case TMC_TSTEP: {
+        if (stst || t->step_interval_ns <= 0) {
+            return 0xfffff;
+        }
+        double tstep = t->step_interval_ns * 1e-9 * TMC_FCLK
+            / (256.0 / tmc_microsteps(t));
+        return (uint32_t)CLAMP(tstep, 1.0, 1048575.0);
+    }
+    case TMC_MSCNT:
+        return t->mscnt;
+    case TMC_DRV_STATUS: {
+        uint32_t ihold_irun = t->reg[TMC_IHOLD_IRUN];
+        uint32_t cs = stst ? ihold_irun & 0x1f : (ihold_irun >> 8) & 0x1f;
+        return ((uint32_t)stst << 31) | (cs << 16);
+    }
+    }
+    return t->reg[addr];
+}
+
+static void tmc_datagram(Tmc *t, int64_t now)
+{
+    unsigned addr = (t->in >> 32) & 0x7f;
+    uint32_t data = (uint32_t)t->in;
+    t->datagrams++;
+    if ((t->in >> 39) & 1) {
+        if (addr == TMC_GSTAT) {
+            t->gstat &= ~data;
+        } else {
+            if (addr == TMC_CHOPCONF && data != t->reg[addr]) {
+                qemu_log("kiln-t1: tmc5160 %c chopconf 0x%08x: toff %u, "
+                         "%u microsteps, dedge %u\n", axes[t - tmcs].name,
+                         data, data & 0xf, 256u >> MIN((data >> 24) & 0xf, 8u),
+                         (data >> 29) & 1);
+            }
+            t->reg[addr] = data;
+        }
+        t->reply = data;
+    } else {
+        t->reply = tmc_read(t, addr, now);
+    }
+}
+
+static uint8_t tmc_status(Tmc *t, int64_t now)
+{
+    return ((uint8_t)tmc_standstill(t, now) << 3)
+        | (((t->gstat >> 1) & 1) << 1) | (t->gstat & 1);
+}
+
+/* A write changed a port's outputs: CS and the clock's edges */
+static void tmc_gpio(int port, uint32_t old_odr)
+{
+    uint32_t now_odr = gpio[port].odr;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    for (int i = 0; i < AXES; i++) {
+        Tmc *t = &tmcs[i];
+        if (t->cs[0] == port && ((old_odr ^ now_odr) >> t->cs[1]) & 1
+            && pin_mode(port, t->cs[1]) == 1) {
+            if (!((now_odr >> t->cs[1]) & 1)) {
+                t->active = true;
+                t->nbits = 0;
+                t->in = 0;
+                t->out = ((uint64_t)tmc_status(t, now) << 32) | t->reply;
+            } else {
+                if (t->active && t->nbits == 40) {
+                    tmc_datagram(t, now);
+                }
+                t->active = false;
+                gpio_set_input(t->miso[0], t->miso[1], 1);   /* released */
+            }
+        }
+        if (t->active && t->sclk[0] == port
+            && ((old_odr ^ now_odr) >> t->sclk[1]) & 1) {
+            if (!((now_odr >> t->sclk[1]) & 1)) {
+                /* falling: the next bit out */
+                int bit = t->nbits < 40 ? (t->out >> (39 - t->nbits)) & 1 : 1;
+                gpio_set_input(t->miso[0], t->miso[1], bit);
+            } else {
+                /* rising: the host's bit in */
+                t->in = (t->in << 1) | pin_level(t->mosi[0], t->mosi[1]);
+                t->nbits++;
+            }
+        }
+    }
+}
 /* the endstops ^PD4 ^PD14 ^PE10 (closed: high); the probe !PA3 (closed: low) */
 static const int endstop_pin[3][2] = { { 3, 4 }, { 3, 14 }, { 4, 10 } };
 #define PROBE_PORT 0
@@ -748,25 +928,63 @@ static void motion_inputs(void)
     }
 }
 
-/* A write changed a port's outputs: a step pin's rising edge, with its
- * driver enabled (enable pin low), moves the axis a step */
-static void motion_gpio(int port, uint32_t old_odr)
+/* Once a second, when anything moved: the axes and the effector (-D) */
+static void motion_log(void)
 {
-    uint32_t rose = ~old_odr & gpio[port].odr;
+    static uint64_t logged[AXES];
     bool moved = false;
-    if (!(rose & quiet_pins[port])) {
+    for (int a = 0; a < AXES; a++) {
+        moved |= axes[a].steps != logged[a];
+        logged[a] = axes[a].steps;
+    }
+    if (!moved) {
         return;
     }
+    double e[3] = { NAN, NAN, NAN };
+    delta_effector(e);
+    qemu_log("kiln-t1: at a %.4f b %.4f c %.4f e %.4f (effector %.4f %.4f %.4f)\n",
+             axes[AX_A].pos, axes[AX_B].pos, axes[AX_C].pos, axes[AX_E].pos,
+             e[0], e[1], e[2]);
+}
+
+/* The step pins, per port */
+static uint32_t step_pins[NPORTS];
+
+/*
+ * A write changed a port's outputs: the drivers' SPI, then the step pins.
+ * A step pin's rising edge (and its falling edge with DEDGE), with the
+ * driver enabled (enable pin low, TOFF set), moves the axis one microstep
+ * of the driver's resolution (MRES)
+ */
+static void motion_gpio(int port, uint32_t old_odr)
+{
+    uint32_t changed = old_odr ^ gpio[port].odr;
+    bool moved = false;
+    tmc_gpio(port, old_odr);
+    if (!(changed & step_pins[port])) {
+        return;
+    }
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     for (int a = 0; a < AXES; a++) {
         Axis *x = &axes[a];
-        if (x->step_port != port || !((rose >> x->step_pin) & 1)
-            || pin_mode(x->step_port, x->step_pin) != 1
-            || pin_level(x->en_port, x->en_pin)) {
+        Tmc *t = &tmcs[a];
+        if (x->step_port != port || !((changed >> x->step_pin) & 1)
+            || pin_mode(x->step_port, x->step_pin) != 1) {
             continue;
         }
+        bool rising = (gpio[port].odr >> x->step_pin) & 1;
+        if ((!rising && !tmc_dedge(t))
+            || pin_level(x->en_port, x->en_pin) || !tmc_on(t)) {
+            continue;
+        }
+        unsigned usteps = tmc_microsteps(t);
         int dir = pin_level(x->dir_port, x->dir_pin);
-        x->pos += dir == x->up_level ? x->mm_per_step : -x->mm_per_step;
+        double mm = x->rotation_distance / (200.0 * usteps);
+        x->pos += dir == x->up_level ? mm : -mm;
         x->steps++;
+        t->mscnt = (t->mscnt + (dir ? 1 : -1) * (int)(256 / usteps)) & 1023;
+        t->step_interval_ns = now - t->last_step_ns;
+        t->last_step_ns = now;
         moved = true;
     }
     if (moved) {
@@ -785,7 +1003,14 @@ static void motion_init(void)
         axes[t].pos = endstop_height - START_BELOW_TOP;
     }
     for (int a = 0; a < AXES; a++) {
+        Tmc *t = &tmcs[a];
+        step_pins[axes[a].step_port] |= 1u << axes[a].step_pin;
         quiet_pins[axes[a].step_port] |= 1u << axes[a].step_pin;
+        quiet_pins[t->cs[0]] |= 1u << t->cs[1];
+        quiet_pins[t->sclk[0]] |= 1u << t->sclk[1];
+        quiet_pins[t->mosi[0]] |= 1u << t->mosi[1];
+        tmc_power_on(t);
+        gpio_set_input(t->miso[0], t->miso[1], 1);
     }
 }
 

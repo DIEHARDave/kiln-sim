@@ -233,22 +233,48 @@ hotend reaches 200 C and holds it, the bed heats, and `mcu_temp` reads
 35 C. Images built from mainline Klipper and from Kiln's
 Klipper tree both run.
 
-The delta: the machine counts the step pulses (rising edges with the
-driver enabled) and moves the three carriages and the extruder. It uses
-FLSun's factory calibration (delta_radius 171.22, arms 335, the towers at
-210.82, 329.33 and 90 degrees, position_endstop 332) and 0.009375 mm a
-step. The endstops close at the top of the towers. The effector comes
-from the carriages as in Klipper's delta kinematics, and the probe closes
-0.18 mm into a flat bed at z 0 (FLSun's z_offset -0.18). The carriages
-start 50 mm below the top and keep their places over a reset. The
-switches' changes are logged (`-D`) with the effector's position, and the
-carriages' heights and the filament moved (mm) go to the bridge's
-`motor_angle[0-3]`. Step pins send no level events. With
-`py/config/t1-stage-b.cfg` (the stock pins and calibration, no TMC5160s),
-G28 homes in two touches to X0 Y0 Z332, and PROBE at the center and at
-X60 Y40 reports contact at z -0.014 and -0.010, within one tower step of
-the bed. Next: the TMC5160s on software SPI (and their double-edge
-stepping), then the page.
+The TMC5160s: each axis's driver sits on its own software SPI bus, as on
+the board (`[tmc5160 ...]`'s `spi_software_*` pins), in SPI mode 3 with
+40-bit datagrams. A reply carries the status byte and the register read
+before, or the data written before, which is how Klipper checks every
+write. The driver comes up as the chip does: GSTAT's reset flag set and
+CHOPCONF 0x10410150, so TOFF is 0 (the driver is off) at 256 microsteps.
+It moves only once Klipper has set it, by the microsteps its MRES gives,
+and with DEDGE on both edges of the step pin. Also modeled: IOIN (version
+0x30), DRV_STATUS (standstill, CS_ACTUAL from IHOLD_IRUN, no errors),
+TSTEP and MSCNT from the steps. The drivers keep their settings over an
+MCU reset. CHOPCONF changes are logged.
+
+The delta: the machine counts the step pulses through the drivers and
+moves the three carriages and the extruder. It uses FLSun's factory
+calibration (delta_radius 171.22, arms 335, the towers at 210.82, 329.33
+and 90 degrees, position_endstop 332). The endstops close at the top of
+the towers. The effector comes from the carriages as in Klipper's delta
+kinematics, and the probe closes 0.18 mm into a flat bed at z 0 (FLSun's
+z_offset -0.18). The carriages start 50 mm below the top and keep their
+places over a reset. The switches' changes and, once a second while
+anything moves, the positions are logged with the effector's position.
+The carriages' heights and the filament moved (mm) go to the bridge's
+`motor_angle[0-3]`. The step and SPI pins send no level events.
+
+`py/config/t1-stage-b.cfg` is the stock printer: its pins, its four
+TMC5160s and the factory calibration. In lockstep (Node, klippy in
+Pyodide):
+
+```sh
+node --experimental-wasm-jspi spike/lockstep_t1.mjs public/qemu/qemu-system-arm.js t1-flash.bin
+```
+
+klippy sets the drivers (32 microsteps on the towers, 16 on the extruder,
+DEDGE on), clears their reset flags at the first enable, and G28 homes in
+two touches to X0 Y0 Z332. PROBE at the center and at X60 Y40 reports
+contact at z -0.014 and -0.010, within one tower step of the bed.
+G1 E10 moves the filament 10 mm, and DUMP_TMC reads the driver back.
+Natively (`KILN_VCLOCK`), the drivers' first enable, a burst of
+synchronous SPI round trips, stalls klippy long enough to starve the
+homing move ("Timer too close"); enabling the steppers before G28 avoids
+it. Next: the page (the delta in the 3D view, the T1 as a printer to
+pick).
 
 ### In the browser
 
