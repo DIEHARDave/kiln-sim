@@ -87,6 +87,11 @@ export const DIM = Object.freeze({
   // its face is no nearer than 276 + the held tool's front. The front step
   // mirrors the back one (the wall is symmetric, photos).
   stepGap: 3,
+  // The back step stands further from T3: on the owner's tape (12-21) its
+  // top plate's tip is about 47 mm from T3's center (T3's PTFE clip 39 mm
+  // and cable boot 51 mm from it, its coupling plate's edge 33 mm), so
+  // 47 - toolWidth / 2 - lever. The front step's gap is not measured yet.
+  backStepGap: 25,
   stepX: 276 + 23,
   // Heights: a held or docked tool's nozzle hangs this far below the pin
   // (Kiln OS: 2.84-3.05 mm on the tested unit, default_drop 5 when unknown)
@@ -165,8 +170,8 @@ export function fixedBodies(state = {}) {
   // The wall itself, behind the docked tools' backs, from step to step
   // (photos: one plate the docks are mounted on)
   const wallX = Math.min(...docks.map(([dx]) => dx)) + TOOL_FRONT;
-  out.push(box('the dock wall', wallX, 400, y0 - D.toolWidth / 2, y3 + D.toolWidth / 2 + D.lever + D.stepGap, { wall: true }));
-  out.push(box("the dock wall's back step", D.stepX, 400, y3 + D.toolWidth / 2 + D.lever + D.stepGap, 400));
+  out.push(box('the dock wall', wallX, 400, y0 - D.toolWidth / 2, y3 + D.toolWidth / 2 + D.lever + D.backStepGap, { wall: true }));
+  out.push(box("the dock wall's back step", D.stepX, 400, y3 + D.toolWidth / 2 + D.lever + D.backStepGap, 400));
   out.push(box("the dock wall's front step", D.stepX, 400, -400, y0 - D.toolWidth / 2 - D.stepGap));
   return out;
 }

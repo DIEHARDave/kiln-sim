@@ -390,7 +390,7 @@ export class Creator5Model {
     this.Yf = frontStep - 71;
     // the back wall's (window's) inside, the same way (it was a guessed
     // 76 mm past the sheet's back edge, 25 mm too deep)
-    const backStep = DOCKS[DOCKS.length - 1][1] + D.toolWidth / 2 + D.lever + D.stepGap;
+    const backStep = DOCKS[DOCKS.length - 1][1] + D.toolWidth / 2 + D.lever + D.backStepGap;
     this.Yb = backStep + 71;
     this.nozzleY = this.BASE + 40 + zMax;
     this.railY = this.nozzleY + 112;
@@ -1012,7 +1012,7 @@ export class Creator5Model {
     const y0 = DOCKS[0][1];
     const y3 = DOCKS[DOCKS.length - 1][1];
     const frontEdge = y0 - D.toolWidth / 2 - D.stepGap;
-    const backEdge = y3 + D.toolWidth / 2 + D.lever + D.stepGap;
+    const backEdge = y3 + D.toolWidth / 2 + D.lever + D.backStepGap;
     b.box(M.wall, WALL, X1, Yf, Yb, h0, h1);
     // each end step, two pieces (photos with a ruler, 12-19): a textured
     // lower piece, the bay's face carried on up from the nozzle shelf to a
@@ -1500,8 +1500,8 @@ export class Creator5Model {
   //   3 mm over it) at the top of a
   //   17.5 mm leg at its back end (overall sizes and hook positions only,
   //   from an owner's hanger and photo, 12-21). Flush with the glass, its
-  //   ledge reaches about 10 mm into T3's ooze clip, which the owner's photo
-  //   shows clear: the back glass or the dock row is likely about 10 mm off
+  //   ledge ends about 11 mm clear of T3's ooze clip, as on the owner's
+  //   printer
   // - the bin: an open box on the plate, its top just under the docked
   //   nozzles' tips, under the purge spot (X 274-276, Y 246-255); its depth
   //   and height estimated from the photo
