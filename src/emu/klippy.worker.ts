@@ -11,10 +11,10 @@ import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
 
 export type ToWorker =
-  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; realTime: boolean; origin: string; bridge?: boolean; hostname?: string; printerName?: string }
+  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; rate: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
-  | { kind: 'realTime'; on: boolean };
+  | { kind: 'pace'; rate: number; paused: boolean };
 
 export type FromWorker =
   | { kind: 'stage'; text: string }
@@ -28,7 +28,10 @@ const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
 let host: { gcode(l: string): void; run(c: string, hostname?: string): Promise<unknown>; apiIn(b: Uint8Array | null): void } | null = null;
 let moonraker: URL | null = null; // a real Moonraker's HTTP API (helix/), when bridged
 const pending: string[] = [];
-let realTime = true;
+// the printer's time against the wall's: rate x (0: as fast as it goes),
+// or held while paused
+let rate = 1;
+let paused = false;
 let base = { wall: 0, emu: 0 };
 let board: KilnBoard | null = null; // the main board (its clock for the pace)
 // G-code files for klippy's virtual_sdcard (py/config: path /gcodes)
@@ -44,7 +47,7 @@ function writeFile(name: string, text: string) {
 async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const boards = m.boards.map((b) => ({ board: new KilnBoard(b.memory, b.base), path: b.path }));
   board = boards[0].board;
-  realTime = m.realTime;
+  rate = m.rate;
   post({ kind: 'stage', text: 'Loading Python and klippy…' });
   const pyodideUrl = new URL('/pyodide/', m.origin).href;
   const { loadPyodide } = await import(/* @vite-ignore */ pyodideUrl + 'pyodide.mjs');
@@ -58,8 +61,12 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const b = board;
   base = { wall: performance.now(), emu: b.parkTime() / 1e9 };
   const pace = async (to: number) => {
-    if (!realTime) return;
-    const wait = base.wall + (to - base.emu) * 1000 - performance.now();
+    if (paused) {
+      while (paused) await new Promise((r) => setTimeout(r, 100));
+      base = { wall: performance.now(), emu: b.parkTime() / 1e9 };
+    }
+    if (!rate) return;
+    const wait = base.wall + (to - base.emu) * 1000 / rate - performance.now();
     if (wait > 1) await new Promise((r) => setTimeout(r, Math.min(wait, 1000)));
   };
   // the printer around the boards: the switches the head trips, the tool
@@ -161,8 +168,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     else pending.push(m.line);
   } else if (m.kind === 'file') {
     writeFile(m.name, m.text);
-  } else if (m.kind === 'realTime') {
-    realTime = m.on;
+  } else if (m.kind === 'pace') {
+    rate = m.rate;
+    paused = m.paused;
     if (board) base = { wall: performance.now(), emu: board.parkTime() / 1e9 };
   }
 };

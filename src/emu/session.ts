@@ -15,7 +15,7 @@ export interface SessionOptions {
   machine?: string;            // the main board's QEMU machine (default kiln-c5-mainboard)
   boards?: { machine: string; image: string; path: string }[]; // the printer's other MCUs
   config: string;              // klippy's config, a path in the bundle
-  realTime: boolean;           // hold the printer to wall time (else as fast as it goes)
+  rate: number;                // the printer's time x the wall's (1 real time, 0 as fast as it goes)
   bridge?: boolean;            // serve klippy's API to a real Moonraker (helix/bridge.py)
   hostname?: string;           // klippy's host name (what Moonraker and HelixScreen see)
   printerName?: string;        // the name Moonraker's clients show (bridged only)
@@ -34,7 +34,8 @@ export interface Session {
   gcode(line: string): void;
   addFile(name: string, text: string): void;  // into klippy's virtual_sdcard
   time(): number;              // the printer's time (s)
-  setRealTime(on: boolean): void;
+  // rate as above; paused holds the printer (klippy and its boards) still
+  setPace(rate: number, paused: boolean): void;
 }
 
 export async function startSession(o: SessionOptions): Promise<Session> {
@@ -69,13 +70,13 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'world') o.onWorld?.(m);
   };
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
-         config: o.config, realTime: o.realTime, origin: location.origin, bridge: o.bridge, hostname: o.hostname, printerName: o.printerName });
+         config: o.config, rate: o.rate, origin: location.origin, bridge: o.bridge, hostname: o.hostname, printerName: o.printerName });
   return {
     board,
     boards: Object.fromEntries(specs.map((sp, i) => [sp.machine, all[i].board])),
     gcode: (line) => send({ kind: 'gcode', line }),
     addFile: (name, text) => send({ kind: 'file', name, text }),
     time: () => board.parkTime() / 1e9,
-    setRealTime: (on) => send({ kind: 'realTime', on }),
+    setPace: (rate, paused) => send({ kind: 'pace', rate, paused }),
   };
 }

@@ -14,17 +14,20 @@ const isolation = {
 // Host passes through: HelixScreen's touch checks need it (an IP, Origin
 // matching Host). The screens are framed in this cross-origin-isolated
 // page, so they carry its embedder policy too.
-const helixScreen = (size: string, port: number) => ({
+const helixScreen = (at: string, port: number) => ({
   target: `http://127.0.0.1:${port}`,
-  rewrite: (p: string) => p.replace(new RegExp(`^/helixscreen/${size}`), ''),
+  rewrite: (p: string) => p.replace(at.slice(0, -1), ''),
   configure: (proxy: { on(e: 'proxyRes', f: (r: { headers: Record<string, string> }) => void): void }) => {
     proxy.on('proxyRes', (r) => { Object.assign(r.headers, isolation); });
   },
 });
 const helix = {
-  '/helixscreen/480x272/': helixScreen('480x272', 7130),
-  '/helixscreen/1024x600/': helixScreen('1024x600', 7131),
-  '/helixscreen/800x480/': helixScreen('800x480', 7132),
+  // /helixscreen/<version>/<w>x<h>/ (helix/docker-compose.yml's ports)
+  ...Object.fromEntries([['kiln', 7130], ['dev', 7133]].flatMap(([ver, base]) =>
+    ['480x272', '1024x600', '800x480'].map((size, i) => {
+      const at = `/helixscreen/${ver}/${size}/`;
+      return [at, helixScreen(at, Number(base) + i)];
+    }))),
   '/kiln-bridge/': { target: 'ws://127.0.0.1:7127', ws: true },
   // its Moonraker's HTTP API: the G-code files (the worker's uploads, a
   // print's file)

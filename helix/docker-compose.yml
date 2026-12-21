@@ -1,13 +1,16 @@
-# The real HelixScreen on kiln-sim's emulated printer (helix/README.md):
+# The real HelixScreen on kiln-sim's emulated printers (helix/README.md):
 # Moonraker with the bridge to the tab's klippy, and HelixScreen's home
 # server build on that Moonraker, one for each panel size (HelixScreen
-# picks its layout at start): the T1's 480x272 on :7130, the V400's
-# 1024x600 on :7131, the Creator 5's 800x480 on :7132. The page frames the
-# one its printer has, at /helixscreen/<w>x<h>/.
+# picks its layout at start) and each version the page offers:
+#   kiln: the version Kiln OS builds into its image (kiln-os
+#         buildroot/package/helixscreen/helixscreen.mk: HELIXSCREEN_VERSION)
+#         on :7130 (T1, 480x272), :7131 (V400, 1024x600), :7132 (C5, 800x480)
+#   dev:  HelixScreen's dev builds on :7133, :7134, :7135
+# All of them stay on Moonraker, so the page swaps screens (and versions)
+# without the printer noticing. It frames one at /helixscreen/<ver>/<w>x<h>/.
 #   docker compose -f helix/docker-compose.yml up -d --build
 name: kiln-sim-helix
 x-helixscreen: &helixscreen
-  image: ghcr.io/prestonbrown/helixscreen-homeserver:latest
   restart: unless-stopped
   depends_on: [moonraker]
   # The printer this screen is for, set on each start. HelixScreen detects
@@ -35,9 +38,10 @@ services:
       - "127.0.0.1:7127:7127"
     volumes:
       - moonraker-data:/data
-  helix-480x272:
+  helix-kiln-480x272:
     <<: *helixscreen
-    container_name: kiln-sim-helix
+    image: ghcr.io/prestonbrown/helixscreen-homeserver:1.2.0-beta.1
+    container_name: kiln-sim-helix-kiln-480x272
     environment:
       PRINTER_URL: moonraker:7125
       SCREEN_SIZE: 480x272
@@ -46,10 +50,11 @@ services:
     ports:
       - "7130:7130"
     volumes:
-      - helix-480x272:/config
-  helix-1024x600:
+      - helix-kiln-480x272:/config
+  helix-kiln-1024x600:
     <<: *helixscreen
-    container_name: kiln-sim-helix-1024x600
+    image: ghcr.io/prestonbrown/helixscreen-homeserver:1.2.0-beta.1
+    container_name: kiln-sim-helix-kiln-1024x600
     environment:
       PRINTER_URL: moonraker:7125
       SCREEN_SIZE: 1024x600
@@ -58,10 +63,11 @@ services:
     ports:
       - "7131:7130"
     volumes:
-      - helix-1024x600:/config
-  helix-800x480:
+      - helix-kiln-1024x600:/config
+  helix-kiln-800x480:
     <<: *helixscreen
-    container_name: kiln-sim-helix-800x480
+    image: ghcr.io/prestonbrown/helixscreen-homeserver:1.2.0-beta.1
+    container_name: kiln-sim-helix-kiln-800x480
     environment:
       PRINTER_URL: moonraker:7125
       SCREEN_SIZE: 800x480
@@ -70,11 +76,51 @@ services:
     ports:
       - "7132:7130"
     volumes:
-      - helix-800x480:/config
+      - helix-kiln-800x480:/config
+  helix-dev-480x272:
+    <<: *helixscreen
+    image: ghcr.io/prestonbrown/helixscreen-homeserver:dev
+    container_name: kiln-sim-helix-dev-480x272
+    environment:
+      PRINTER_URL: moonraker:7125
+      SCREEN_SIZE: 480x272
+      HELIX_PRINTER_TYPE: FLSUN T1 Pro   # printer_database.json's name
+      HELIX_PRINTER_NAME: FLSun T1 (sim)
+    ports:
+      - "7133:7130"
+    volumes:
+      - helix-dev-480x272:/config
+  helix-dev-1024x600:
+    <<: *helixscreen
+    image: ghcr.io/prestonbrown/helixscreen-homeserver:dev
+    container_name: kiln-sim-helix-dev-1024x600
+    environment:
+      PRINTER_URL: moonraker:7125
+      SCREEN_SIZE: 1024x600
+      HELIX_PRINTER_TYPE: FLSUN V400   # printer_database.json's name
+      HELIX_PRINTER_NAME: FLSun V400 (sim)
+    ports:
+      - "7134:7130"
+    volumes:
+      - helix-dev-1024x600:/config
+  helix-dev-800x480:
+    <<: *helixscreen
+    image: ghcr.io/prestonbrown/helixscreen-homeserver:dev
+    container_name: kiln-sim-helix-dev-800x480
+    environment:
+      PRINTER_URL: moonraker:7125
+      SCREEN_SIZE: 800x480
+      HELIX_PRINTER_TYPE: FlashForge Creator 5 Pro   # printer_database.json's name
+      HELIX_PRINTER_NAME: Flashforge Creator 5 Pro (sim)
+    ports:
+      - "7135:7130"
+    volumes:
+      - helix-dev-800x480:/config
 volumes:
   moonraker-data:
-  helix-480x272:
-    name: kiln-sim-helix-config
-    external: true
-  helix-1024x600:
-  helix-800x480:
+  helix-kiln-480x272:
+  helix-kiln-1024x600:
+  helix-kiln-800x480:
+  helix-dev-480x272:
+  helix-dev-1024x600:
+  helix-dev-800x480:

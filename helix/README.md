@@ -8,9 +8,9 @@ browser tab:
 tab: klippy (Pyodide) ── /dev/kiln-api ── worker ── websocket /kiln-bridge/
                                                           │ (the page's server)
 container kiln-sim-moonraker: bridge.py ── klippy_uds ── Moonraker :7125
-containers kiln-sim-helix*: HelixScreen (home server build) ── Moonraker,
-                          one per panel size, shared on :7130-7132
-                          ── /helixscreen/<w>x<h>/ (the page's server) ── iframe in the bezel
+containers kiln-sim-helix-*: HelixScreen (home server build) ── Moonraker,
+                          one per version and panel size, on :7130-7135
+                          ── /helixscreen/<ver>/<w>x<h>/ (the page's server) ── iframe in the bezel
 ```
 
 - `bridge.py` serves `klippy_uds` to Moonraker and passes the bytes to and
@@ -25,38 +25,38 @@ containers kiln-sim-helix*: HelixScreen (home server build) ── Moonraker,
 ## Run
 
 ```
-docker volume create kiln-sim-helix-config
 docker compose -f helix/docker-compose.yml up -d --build
 ```
 
 HelixScreen picks its layout at start, so there is one for each panel
-size: `480x272` (the T1) on :7130, `1024x600` (the V400) on :7131,
-`800x480` (the Creator 5) on :7132, all on the one Moonraker. Idle, each
-takes about 30 MB and under 1% of a core. The page's server passes
-`/helixscreen/<w>x<h>/` and `/kiln-bridge/` (to :7127) through
-(`vite.config.ts`), the screens with the page's cross-origin isolation
-headers, since the page frames them. The page frames the one its
-printer's profile names (`screen`) in the bezel, in place of its own
-panel.
+size, and one set for each version the page offers:
 
-It is off unless asked for. On an emulated printer, tick **Real
-HelixScreen** in the top bar (the page reloads with `&helix`), or open
-one with `&helix`, for example `/?engine=emulated&printer=flsunt1&helix`.
-Untick it (or leave `&helix` out) and the page runs as before: no
-`/dev/kiln-api`, no websocket, nothing for Moonraker to reach. With it on
-and the containers stopped, the printer runs as before too; the worker
-tries the bridge again every 5 s. Stop the containers with
-`docker compose -f helix/docker-compose.yml stop`. Its worker connects to the
-bridge; Moonraker connects to its klippy within a few seconds; the screen
-is at `/helixscreen/`.
+| version | 480x272 (T1) | 1024x600 (V400) | 800x480 (Creator 5) |
+| --- | --- | --- | --- |
+| `kiln`: Kiln OS's (kiln-os `HELIXSCREEN_VERSION`, now 1.2.0-beta.1) | :7130 | :7131 | :7132 |
+| `dev`: HelixScreen's dev builds | :7133 | :7134 | :7135 |
+
+All of them are on the one Moonraker all the time. Idle, each takes about
+30 MB and under 1% of a core. The page's server passes
+`/helixscreen/<ver>/<w>x<h>/`, `/kiln-bridge/` (to :7127) and `/moonraker/`
+through (`vite.config.ts`), the screens with the page's cross-origin
+isolation headers, since the page frames them.
+
+An emulated printer's tab always connects to the bridge (tried again every
+5 s while the containers are down, which changes nothing else). In the
+page, the Screen card's **Sim screen | HelixScreen** switch and the
+Settings card's **HelixScreen** version only change what the bezel shows:
+the printer, Moonraker and every HelixScreen keep running, mid print too.
+`&helix` opens the page on HelixScreen. Stop the containers with
+`docker compose -f helix/docker-compose.yml stop`.
 
 ## The screen outside the page
 
 Each HelixScreen is also on its own, for a browser window, a tablet or a
 phone on the LAN: the page's **Open it in its own window** link
-(`/helixscreen/<w>x<h>/` on the page's server), or each container's
-Screen Sharing directly: `http://<sim host IP>:7130/` (T1, 480x272),
-`:7131` (V400, 1024x600), `:7132` (Creator 5, 800x480). Touch needs the
+(`/helixscreen/<ver>/<w>x<h>/` on the page's server), or each container's
+Screen Sharing directly: `http://<sim host IP>:<port>/` (the table above).
+Touch needs the
 host as an IP address: HelixScreen refuses it with a host name.
 
 ## Files and slicers
@@ -70,14 +70,15 @@ server).
 Moonraker is on the LAN at port 7125, with `[octoprint_compat]`. To send
 prints from OrcaSlicer as to a real printer: in the printer's connection
 settings pick **Octo/Klipper** and the host `http://<sim host>:7125`.
-**Upload and Print** starts the job on the printer open in the tab (with
-`&helix`).
+**Upload and Print** starts the job on the emulated printer open in the
+tab.
 
 The slicer's start G-code needs the macros it calls (`PRINT_START` ...).
-The emulated printers' own configs are bare hardware; tick **Kiln OS
-config** (`&config=kiln`) for Kiln OS's config of that printer, with its
-`PRINT_START`, macros and extras (the T1's and V400's from
-`py/kiln_flsun_config.py`, the Creator 5's tool changer).
+The deltas run Kiln OS's config of that printer by default, with its
+`PRINT_START`, macros and extras (`py/kiln_flsun_config.py`); the Settings
+card's **Printer config** switches to the bare hardware config
+(`&config=stock`), and on the Creator 5 to Kiln's tool changer
+(`&config=kiln`). That one restarts the printer.
 
 ## Which printer HelixScreen shows
 
