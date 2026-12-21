@@ -40,6 +40,7 @@ if [ ! -f .kiln-sim-patched ]; then
 		patch -p1 --no-backup-if-mismatch -s < "$p"
 	done
 	patch -d lib/lvgl -p1 --no-backup-if-mismatch -s < wasm/lvgl-sdl-mouse-emscripten.patch
+	patch -d lib/libhv -p1 --no-backup-if-mismatch -s < wasm/libhv-wasm-http.patch
 	touch .kiln-sim-patched
 fi
 

@@ -20,6 +20,7 @@ HelixScreen is GPLv3. The build comes from these public sources (`SOURCES`):
    - `MoonrakerClient`'s WebSocket as a transport the page answers
      (`HELIX_PLATFORM_WASM`); no mDNS, outside HTTPS or Wi-Fi supplicant in
      a browser;
+   - libhv's HTTP requests answered by the page (REST, files, thumbnails);
    - a fix to LVGL's SDL mouse wheel on Emscripten.
 
 `build.sh` does all of it from a clean checkout, with emsdk at the version in

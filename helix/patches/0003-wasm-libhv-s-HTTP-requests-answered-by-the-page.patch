@@ -1,0 +1,186 @@
+From 4b1fba636bbae2a76ffcd0a503395adf6c324a3b Mon Sep 17 00:00:00 2001
+From: Hunter Laux <hunterlaux@gmail.com>
+Date: Sun, 20 Dec 2026 18:06:07 -0700
+Subject: [PATCH 3/3] wasm: libhv's HTTP requests answered by the page
+
+Every requests:: and hv::HttpClient call ends in http_client_send; in the
+browser build it hands the request to hv_wasm_http_exec (libhv patch
+wasm/libhv-wasm-http.patch), which waits on its worker thread while the
+main thread asks Module.helixHttp. Streamed downloads get the parser's
+events with the whole body. A request on the main thread fails.
+---
+ wasm/CMakeLists.txt        |   5 +-
+ wasm/libhv-wasm-http.patch |  25 +++++++++
+ wasm/wasm_http.cpp         | 108 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 136 insertions(+), 2 deletions(-)
+ create mode 100644 wasm/libhv-wasm-http.patch
+ create mode 100644 wasm/wasm_http.cpp
+
+diff --git a/wasm/CMakeLists.txt b/wasm/CMakeLists.txt
+index cbfedc7a..11c53b6b 100644
+--- a/wasm/CMakeLists.txt
++++ b/wasm/CMakeLists.txt
+@@ -59,7 +59,7 @@ target_compile_definitions(main PRIVATE
+ )
+ target_compile_definitions(lvgl PRIVATE HELIX_PLATFORM_WASM)
+ target_compile_options(main PRIVATE -sUSE_ZLIB=1)
+-target_sources(main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/wasm_stubs.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wasm_ws_client.cpp")
++target_sources(main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/wasm_stubs.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wasm_ws_client.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wasm_http.cpp")
+ # wasm_ws_client.h: MoonrakerClient's transport, included from include/ and src/
+ target_include_directories(main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+ 
+@@ -78,7 +78,8 @@ target_link_options(main PRIVATE
+     -sEXPORT_NAME=createHelixScreen
+     -sENVIRONMENT=web,worker
+     -Wl,--error-limit=0
+-    "-sEXPORTED_RUNTIME_METHODS=['FS','ENV','callMain']"
++    "-sEXPORTED_RUNTIME_METHODS=['FS','ENV','callMain','HEAPU8','stringToNewUTF8','UTF8ToString']"
++    "-sEXPORTED_FUNCTIONS=['_main','_malloc','_free']"
+     -sINVOKE_RUN=0
+     -sEXIT_RUNTIME=0
+ )
+diff --git a/wasm/libhv-wasm-http.patch b/wasm/libhv-wasm-http.patch
+new file mode 100644
+index 00000000..cb7b4112
+--- /dev/null
++++ b/wasm/libhv-wasm-http.patch
+@@ -0,0 +1,25 @@
++--- a/http/client/HttpClient.cpp
+++++ b/http/client/HttpClient.cpp
++@@ -711,12 +711,22 @@
++     return 0;
++ }
++ 
+++#ifdef __EMSCRIPTEN__
+++// In a browser there are no sockets to a printer: the app provides the
+++// request's transport (HelixScreen's wasm/wasm_http.cpp, kiln-sim's page)
+++extern int hv_wasm_http_exec(HttpRequest* req, HttpResponse* resp);
+++#endif
+++
++ int http_client_send(http_client_t* cli, HttpRequest* req, HttpResponse* resp) {
++     if (!cli || !req || !resp) return ERR_NULL_POINTER;
++ 
++     http_client_make_request(cli, req);
++ 
++     if (req->http_cb) resp->http_cb = std::move(req->http_cb);
+++
+++#ifdef __EMSCRIPTEN__
+++    return hv_wasm_http_exec(req, resp);
+++#endif
++ 
++ #if WITH_CURL
++     int ret = http_client_exec_curl(cli, req, resp);
+diff --git a/wasm/wasm_http.cpp b/wasm/wasm_http.cpp
+new file mode 100644
+index 00000000..a37d0340
+--- /dev/null
++++ b/wasm/wasm_http.cpp
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// HelixScreen in WebAssembly (kiln-sim): libhv's HTTP requests (REST,
++// files, thumbnails: every requests:: and hv::HttpClient call ends in
++// http_client_send, wasm/libhv-wasm-http.patch) answered by the page.
++//
++// A request runs on the thread that makes it (HelixScreen's HTTP lanes are
++// worker threads), which waits; the browser's main thread hands it to
++// Module.helixHttp.request(method, url, contentType, body, done) and, when
++// the page calls done(status, contentType, bodyBytes), finishes it. A
++// request made on the main thread itself can't wait there: it fails.
++#include "hv/HttpMessage.h"
++#include "hv/hbase.h"
++#include "hv/herr.h"
++#include "hv/httpdef.h"
++
++#include <emscripten.h>
++#include <emscripten/proxying.h>
++#include <emscripten/threading.h>
++#include <spdlog/spdlog.h>
++
++#include <cstdlib>
++#include <cstring>
++#include <string>
++
++namespace {
++
++struct Call {
++    // in
++    std::string method, url, content_type, body;
++    // out
++    int status = 0;
++    std::string resp_type, resp_body;
++};
++
++EM_JS(void, js_http_request, (em_proxying_ctx * ctx, Call* call, const char* method, const char* url,
++                              const char* ctype, const char* body, int body_len),
++      {
++          const http = Module.helixHttp;
++          const done = (status, type, bytes) => {
++              const b = bytes ?? new Uint8Array(0);
++              const ptr = _malloc(Math.max(1, b.length));
++              HEAPU8.set(b, ptr);
++              const t = stringToNewUTF8(type ?? '');
++              _hv_wasm_http_done(ctx, call, status, ptr, b.length, t);
++          };
++          if (!http) return done(0, '', null);
++          const bytes = HEAPU8.slice(body, body + body_len);
++          try {
++              http.request(UTF8ToString(method), UTF8ToString(url), UTF8ToString(ctype), bytes, done);
++          } catch (e) {
++              console.error('helixHttp', e);
++              done(0, '', null);
++          }
++      });
++
++void start_on_main(em_proxying_ctx* ctx, void* arg) {
++    auto* c = static_cast<Call*>(arg);
++    js_http_request(ctx, c, c->method.c_str(), c->url.c_str(), c->content_type.c_str(),
++                    c->body.data(), static_cast<int>(c->body.size()));
++}
++
++} // namespace
++
++// The page's answer (on the main thread): the waiting request goes on
++extern "C" EMSCRIPTEN_KEEPALIVE void hv_wasm_http_done(em_proxying_ctx* ctx, Call* call, int status,
++                                                      char* body, int len, char* type) {
++    call->status = status;
++    call->resp_body.assign(body, static_cast<size_t>(len));
++    call->resp_type = type;
++    std::free(body);
++    std::free(type);
++    emscripten_proxy_finish(ctx);
++}
++
++int hv_wasm_http_exec(HttpRequest* req, HttpResponse* resp) {
++    if (emscripten_is_main_runtime_thread()) {
++        spdlog::warn("[wasm http] {} {} on the main thread: not supported in the browser",
++                     http_method_str(req->method), req->url);
++        return ERR_CONNECT;
++    }
++    Call c;
++    c.method = http_method_str(req->method);
++    c.url = req->url;
++    c.content_type = req->GetHeader("Content-Type");
++    c.body = req->body;
++    if (!emscripten_proxy_sync_with_ctx(emscripten_proxy_get_system_queue(),
++                                        emscripten_main_runtime_thread_id(), start_on_main, &c)) {
++        return ERR_CONNECT;
++    }
++    if (c.status == 0)
++        return ERR_CONNECT; // nothing answered: as a refused connection
++    resp->status_code = static_cast<http_status>(c.status);
++    if (!c.resp_type.empty())
++        resp->headers["Content-Type"] = c.resp_type;
++    resp->headers["Content-Length"] = std::to_string(c.resp_body.size());
++    resp->content_length = c.resp_body.size();
++    if (resp->http_cb) {
++        // a streamed download (http_cb): the parser's events, the body whole
++        resp->http_cb(resp, HP_MESSAGE_BEGIN, nullptr, 0);
++        resp->http_cb(resp, HP_HEADERS_COMPLETE, nullptr, 0);
++        if (!c.resp_body.empty())
++            resp->http_cb(resp, HP_BODY, c.resp_body.data(), c.resp_body.size());
++        resp->http_cb(resp, HP_MESSAGE_COMPLETE, nullptr, 0);
++    } else {
++        resp->body = std::move(c.resp_body);
++    }
++    return 0;
++}

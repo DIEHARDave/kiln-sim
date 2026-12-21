@@ -1,7 +1,7 @@
 From d224eee89d030e1c37b38a2a6899931d6616f786 Mon Sep 17 00:00:00 2001
 From: Hunter Laux <hunterlaux@gmail.com>
 Date: Sun, 20 Dec 2026 17:51:29 -0700
-Subject: [PATCH 2/2] wasm: LVGL's SDL mouse wheel fix (lib/lvgl), as a patch
+Subject: [PATCH 2/3] wasm: LVGL's SDL mouse wheel fix (lib/lvgl), as a patch
 
 The Emscripten branch of lv_sdl_mouse.c counts the wheel on dsc, which it
 doesn't have; indev_dev is the driver data.
