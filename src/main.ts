@@ -49,7 +49,7 @@ const engineParam = params.get('engine')
   ?? (params.has('printer') && params.get('printer') !== 'creator5pro' ? 'sim' : 'klipper');
 const screenParam = params.get('screen') ?? (engineParam === 'klipper' ? 'helix' : 'sim');
 // HelixScreen needs shared memory: on a host that doesn't isolate the page,
-// isolate it first (a service worker and one reload: src/coi.ts). Until
+// isolate it first (a service worker and a reload: src/coi.ts). Until
 // that reload neither klippy nor HelixScreen starts (they'd be thrown away,
 // and HelixScreen would report it can't run)
 const reloading = screenParam === 'helix' && engineParam === 'klipper' && klipperSupported()
