@@ -74,9 +74,12 @@ localhost); where neither works the sim's own touchscreen takes its place.
 `src/motor/`: Kiln OS's step glue simulation (the glue, SimpleFOC and the
 hybrid stepper model; `klipper/creator5/motor/sim` in Kiln OS), compiled
 unmodified to WebAssembly by `motor/build.sh`, with the Creator 5 board's
-22.08 V limit. The panel under the touchscreen runs it on the next 1.5 s
-of one CoreXY motor's motion (A = X + Y, B = X − Y), with a lead-in from
-rest and a lead-out to rest shaded on the charts, or on a test move (50 mm
+22.08 V limit. The panel under the touchscreen runs it on 1.5 s of one
+CoreXY motor's motion (A = X + Y, B = X − Y): on Kiln OS's Klipper the
+last 1.5 s, as the world recorded the head every lockstep step; on the
+simulated printer (`?engine=sim`) the next 1.5 s its planner has. A
+lead-in from rest and a lead-out to rest are shaded on the charts. It also
+runs on a test move (50 mm
 at 150 mm/s, out and back: 13.2 / 55.3 µm rms / max error, 1.50 A peak,
 the native simulation's figures within a micron). `src/motor/wasm/BUILD.txt`
 names the Kiln OS commit it was built from. To rebuild:
@@ -236,6 +239,8 @@ the emulated chip. Real time, or about 12x with "Run as fast as possible"
 on). `spike/lockstep_klippy.mjs` runs the same under Node.
 
 ## Next
+
+`docs/feature-gaps.md` lists what the default page doesn't do yet.
 
 - Stage B in lockstep: the motors under klippy's moves, shown in the 3D
   view; the screen panel on klippy's objects.
