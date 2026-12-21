@@ -31,8 +31,11 @@ const QUANTUM = 0.002;
  *   up to date before each run of the boards
  * @param {(emulated: number) => Promise<void> | void} [o.pace]  called before each run of the board
  *   with the time it will run to (s); may wait (to hold the printer to wall time)
+ * @param {(msg: Record<string, unknown>) => void} [o.onApi]  messages from Klipper's API server
+ *   (webhooks: responses, subscriptions' updates), as Moonraker receives them; with it, klippy
+ *   gets one API client on /dev/kiln-api (kiln_lockstep.py) and api() sends it requests
  */
-export async function setupKlippyHost({ py, board, boards, files, onResponse = () => {}, onStatus = () => {}, pace, world }) {
+export async function setupKlippyHost({ py, board, boards, files, onResponse = () => {}, onStatus = () => {}, pace, world, onApi }) {
   boards = boards ?? [{ board, path: '/dev/kiln' }];
   const FS = py.FS;
   for (const [path, data] of Object.entries(files)) {
@@ -100,6 +103,41 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
   });
   FS.mkdev('/dev/kiln-gcode', tty);
 
+  // Klipper's API server's one client (Moonraker's side of its Unix
+  // socket): JSON messages, each ending in 0x03
+  const aq = [];
+  let abuf = new Uint8Array(0), apartial = new Uint8Array(0);
+  if (onApi) {
+    const api = FS.makedev(64, 2);
+    FS.registerDevice(api, {
+      open() {}, close() {},
+      read(stream, buffer, offset, length) {
+        if (!abuf.length && aq.length) abuf = aq.shift();
+        if (!abuf.length) throw new FS.ErrnoError(EAGAIN);
+        const n = Math.min(length, abuf.length);
+        buffer.set(abuf.subarray(0, n), offset);
+        abuf = abuf.slice(n);
+        return n;
+      },
+      write(stream, buffer, offset, length) {
+        const all = new Uint8Array(apartial.length + length);
+        all.set(apartial);
+        all.set(buffer.subarray(offset, offset + length), apartial.length);
+        let start = 0;
+        for (let i = 0; i < all.length; i++) {
+          if (all[i] !== 3) continue;
+          const text = dec.decode(all.subarray(start, i));
+          start = i + 1;
+          try { onApi(JSON.parse(text)); } catch (e) { console.error('klippy API message', e, text); }
+        }
+        apartial = all.slice(start);
+        return length;
+      },
+      poll() { return POLLOUT | (aq.length || abuf.length ? POLLIN : 0); },
+    });
+    FS.mkdev('/dev/kiln-api', api);
+  }
+
   // The clock: klippy works while the boards are parked. Its time is the
   // earliest of theirs: a board that sends a lot parks soon after each
   // send and would fall further behind every step if the others set the
@@ -131,6 +169,12 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
     gcode(line) {
       for (const l of String(line).split('\n')) if (l.trim()) gq.push(l.trim() + '\n');
       boards.forEach(({ board: bd }) => bd.setFlag(ATTENTION, true)); // park soon, so klippy reads it
+      wake();
+    },
+    /** A request to Klipper's API server ({id, method, params}: webhooks' endpoints) */
+    api(msg) {
+      aq.push(enc.encode(JSON.stringify(msg) + '\x03'));
+      boards.forEach(({ board: bd }) => bd.setFlag(ATTENTION, true));
       wake();
     },
     /** Run klippy on `config` (a path in Pyodide's FS); resolves when it exits */

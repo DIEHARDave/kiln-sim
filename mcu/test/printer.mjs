@@ -29,6 +29,7 @@ const head = () => p.world.position();
 
 let shutdown = '';
 let readies = 0;
+const apiMsgs = [];
 const responses = [];
 // --foc: the main board's real motor control (SimpleFOC, stage C) on the
 // fast motor plant; --model: on Kiln's own motor model. Else the demo board
@@ -38,6 +39,7 @@ console.log(`motors: ${motors === 'demo' ? "demo (Kiln's glue, ideal motors)" : 
 p = await startPrinter({
   motors,
   model: useModel,
+  onApi: (m) => apiMsgs.push(m),
   log: process.env.VERBOSE ? (s) => console.log(s) : () => {},
   onResponse: (s) => {
     if (/MCU '.*' shutdown/.test(s) && !shutdown) shutdown = s;
@@ -46,6 +48,32 @@ p = await startPrinter({
   },
 });
 check(true, `klippy ready on the three boards (printer time ${p.now().toFixed(1)} s)`);
+
+// Klipper's API server, as Moonraker uses it (the page's HelixScreen goes
+// through it): info, the objects, a subscription's updates
+{
+  const reply = async (id, timeout = 5) => {
+    const t = p.now();
+    while (p.now() - t < timeout) {
+      const m = apiMsgs.find((x) => x.id === id);
+      if (m) return m;
+      await p.wait(0.05);
+    }
+    return null;
+  };
+  p.host.api({ id: 1, method: 'info', params: {} });
+  const info = await reply(1);
+  p.host.api({ id: 2, method: 'objects/list', params: {} });
+  const list = await reply(2);
+  p.host.api({ id: 3, method: 'objects/subscribe', params: { objects: { extruder: ['temperature'], toolhead: null }, response_template: { method: 'status' } } });
+  const sub = await reply(3);
+  const before = apiMsgs.filter((m) => m.method === 'status').length;
+  await p.wait(1);
+  const updates = apiMsgs.filter((m) => m.method === 'status').length - before;
+  check(info?.result?.state === 'ready' && list?.result?.objects?.includes('creator5_motor stepper_x')
+        && typeof sub?.result?.status?.extruder?.temperature === 'number' && updates > 0,
+    `API: info ${info?.result?.state}, ${list?.result?.objects?.length} objects, subscription ${updates} updates in 1 s`);
+}
 
 // The lockstep reactor's pause to exactly now waits 1 us (kiln_lockstep.py):
 // Klipper's probing moves pause to now + a wait under the clock's resolution,

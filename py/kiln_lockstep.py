@@ -291,11 +291,36 @@ def _publish_status(printer):
         return eventtime + STATUS_PERIOD
     printer.get_reactor().register_timer(publish, printer.get_reactor().NOW)
 
+# Klipper's API server (webhooks), as Moonraker reaches it: one client on
+# /dev/kiln-api (the page's Moonraker stand-in), JSON messages ending in
+# 0x03 as on klippy's Unix socket, through webhooks' own ClientConnection
+class _ApiSock:
+    def __init__(self, fd):
+        self.fd = fd
+    def fileno(self):
+        return self.fd
+    def recv(self, n):
+        return os.read(self.fd, n)
+    def send(self, data):
+        return os.write(self.fd, data)
+    def setblocking(self, flag):
+        pass
+    def close(self):
+        pass
+
+def _connect_api(printer, api_fd):
+    import webhooks
+    sconn = printer.lookup_object('webhooks').sconn
+    client = webhooks.ClientConnection(sconn, _ApiSock(api_fd))
+    sconn.clients[client.uid] = client
+
 def run(config_file):
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format='%(message)s')
     # klippy's G-code terminal: the page's lines in, responses out
     gcode_fd = os.open('/dev/kiln-gcode', os.O_RDWR | os.O_NONBLOCK)
+    api_fd = (os.open('/dev/kiln-api', os.O_RDWR | os.O_NONBLOCK)
+              if os.path.exists('/dev/kiln-api') else None)
     start_args = {'config_file': config_file, 'start_reason': 'startup',
                   'gcode_fd': gcode_fd, 'software_version': 'kiln-sim',
                   'cpu_info': 'Pyodide', 'device': 'browser',
@@ -304,6 +329,8 @@ def run(config_file):
         r = LockstepReactor()
         printer = klippy.Printer(r, None, start_args)
         _publish_status(printer)
+        if api_fd is not None:
+            _connect_api(printer, api_fd)
         res = printer.run()
         if res in ['exit', 'error_exit']:
             return res

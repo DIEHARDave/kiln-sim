@@ -27,8 +27,9 @@ const W = path.join(SIM, 'src/mcu/wasm');
  * @param {'demo'|'foc'} [o.motors]  the main board: Kiln's glue on ideal motors (demo, the default)
  *   or SimpleFOC and stage C on a motor plant (foc)
  * @param {boolean} [o.model]  foc on Kiln's own motor model (slow) instead of the fast plant
+ * @param {(msg: object) => void} [o.onApi]  Klipper's API server's messages (printer.host.api sends)
  */
-export async function startPrinter({ log = () => {}, onResponse = () => {}, motors = 'demo', model = false } = {}) {
+export async function startPrinter({ log = () => {}, onResponse = () => {}, motors = 'demo', model = false, onApi } = {}) {
   if (model) motors = 'foc';
   const board = async (name, file = name) => WasmBoard.create({
     name,
@@ -48,7 +49,7 @@ export async function startPrinter({ log = () => {}, onResponse = () => {}, moto
   let ready, pending = null;
   const isReady = new Promise((r) => { ready = r; });
   const host = await setupKlippyHost({
-    py, files: {}, world,
+    py, files: {}, world, onApi,
     boards: [{ board: main, path: '/dev/ttyS2' }, { board: eboard, path: '/dev/ttyS5' }, { board: heater, path: '/dev/ttyS4' }],
     onResponse: (s) => {
       onResponse(s);
