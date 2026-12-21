@@ -28,6 +28,7 @@ import { klipperSupported, startKlipperSession, type KlipperSession } from './em
 import { helixSupported } from './helix/helixscreen';
 import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard } from './cards';
+import { testsCard } from './tests';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
 
@@ -486,6 +487,17 @@ const hostRow = emulated && ownHost ? settingRow('Printer host',
   segment([['off', 'Off'], ['on', 'On']], () => (printerHost === 'off' ? 'off' : 'on'), pickHost, 'Printer host'),
   `On: klippy's work takes printer time as on the ${HOST_NAMES[ownHost]} (measured on it): a host too slow for what it runs is late, as on the printer. With server/, Moonraker and HelixScreen get its CPU and memory too. Live: nothing restarts`) : null;
 const loadCard = emulated ? cards.add('hostload', 'Host load', ICONS.load) : null;
+// The Tests card (tests.ts): tests in this page, so the 3D view, the
+// console and HelixScreen show them; on server/'s Moonraker
+if (emulated && !klipperEngine) {
+  const testCard = cards.add('tests', 'Tests', ICONS.tests);
+  const page = { printer: powerKey, powerOff, cut: pullThePlug, plugIn: plugBackIn };
+  if (powerOff) testsCard(testCard, page);
+  else void serverReady.then((on) => {
+    if (on) testsCard(testCard, page);
+    else testCard.body.textContent = 'The tests print through server/\'s Moonraker (server/README.md): it isn\'t running.';
+  });
+}
 if (loadCard) {
   hostLoadCard(loadCard, {
     klippy: () => (klippyLoad && performance.now() - klippyLoad.at < 5000 ? klippyLoad : null),
@@ -523,6 +535,22 @@ void hostRow;
   mark();
 }
 
+// The power button's actions (also the Tests card's): the plug pulled
+// (the printer stopped dead, its disk kept, the page reloads unplugged) and
+// plugged back in (the page reloads, the printer boots on that disk)
+async function pullThePlug(): Promise<void> {
+  const s = session ?? ksession;
+  if (!s) throw new Error('the printer is still starting: nothing to unplug yet');
+  (document.getElementById('power') as HTMLButtonElement).disabled = true;
+  const files = await s.powerOff();
+  await power.pullPlug(powerKey, files);
+  location.reload();
+}
+function plugBackIn(): void {
+  power.plugIn(powerKey);
+  location.reload();
+}
+
 // The power button (power.ts): pull the plug on the printer, the
 // firmware and klippy stopped dead mid-move, its disk as it was; plug it
 // back in and it boots on that disk (Kiln's power-loss recovery)
@@ -537,17 +565,12 @@ void hostRow;
   mark(!powerOff);
   btn.addEventListener('click', async () => {
     if (powerOff) {
-      power.plugIn(powerKey);
-      location.reload();
+      plugBackIn();
       return;
     }
-    const s = session ?? ksession;
-    if (!s) { panel.notify('The printer is still starting: nothing to unplug yet.'); return; }
+    if (!(session ?? ksession)) { panel.notify('The printer is still starting: nothing to unplug yet.'); return; }
     if (!confirm('Pull the plug? The printer stops dead, as in a power cut. The files on its disk stay for when it comes back on.')) return;
-    btn.disabled = true;
-    const files = await s.powerOff();
-    await power.pullPlug(powerKey, files);
-    location.reload();
+    await pullThePlug();
   });
   if (powerOff) {
     // no printer: a dark screen, and the way back on

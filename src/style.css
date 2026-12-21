@@ -742,3 +742,66 @@ body.dropping::after {
   color: #e5534b;
   font-style: normal;
 }
+
+/* The Tests card (src/tests.ts) */
+.tests-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.tests-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.tests-row strong {
+  font-size: 13px;
+}
+.tests-row p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.tests-row button,
+.tests-stop {
+  flex: none;
+  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #262c35;
+  color: var(--ink);
+  cursor: pointer;
+}
+.tests-row button:hover:not(:disabled),
+.tests-stop:hover {
+  border-color: var(--accent);
+}
+.tests-row button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.tests-stop {
+  align-self: flex-start;
+}
+.tests-log {
+  width: 100%;
+  max-height: 180px;
+  overflow: auto;
+  margin: 0;
+  padding: 6px 8px 6px 26px;
+  border-radius: 6px;
+  background: #12151a;
+  font: 12px/1.45 ui-monospace, monospace;
+}
+.tests-log:empty {
+  display: none;
+}
+.tests-log .tests-passed {
+  color: #7fd18b;
+  font-weight: 700;
+}
+.tests-log .tests-failed {
+  color: #ef7a6c;
+  font-weight: 700;
+}
