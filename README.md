@@ -167,6 +167,39 @@ one core, or about 25x real time free-running.
 stops QEMU waking its main loop on every timer deadline under icount
 (the vCPU thread runs those timers itself).
 
+### The FLSun T1 mainboard
+
+`qemu/hw/arm/kiln_flsun_t1.c` (`kiln-flsun-t1`) is the FLSun T1 / T1 Pro
+mainboard: one STM32F103VE (Cortex-M3, 72 MHz), built on the Creator 5's
+N32G455 machine. Its link is USART3 (PB11/PB10, 250000 baud), and its
+application sits at 0x08007000, after the MKS boot loader, which isn't
+emulated. Also modeled: GPIO A-G in the STM32F1 layout, ADC1 and ADC2 in
+the STM32F1 layout (calibration done at once, the chip's temperature
+sensor on channel 16), the independent watchdog and the DWT cycle
+counter. The hotend (heater PA5, thermistor PA4 with a 510 Ohm pullup)
+and the bed (heater PA2, thermistor PA1) are thermal models, not yet
+fitted to a real T1. The tower endstops (PD4, PD14, PE10) and the probe
+(PA3) read open, and the filament sensor (PE7) reads "present". Pins come
+from FLSun's stock printer.cfg.
+
+The image is the `klipper.bin` that DeltaKit and Kiln OS flash
+(`stm32f103xe`, 8 MHz crystal, USART3, 28 KiB boot loader).
+`qemu/flsun_t1_image.sh` puts it in a flash image:
+
+```sh
+make OUT=<out>/ KCONFIG_CONFIG=<deltakit-klipper>/mcu/firmware/klipper.config   # in a Klipper tree
+qemu/flsun_t1_image.sh <out>/klipper.bin t1-flash.bin
+KILN_VCLOCK=/tmp/t1.vclock ICOUNT=shift=0,align=off,sleep=on qemu/run_flsun_t1.sh t1-flash.bin
+```
+
+`py/config/t1-stage-a.cfg` is the first config (no motion yet): with
+klippy on the emulated clock (`KILN_VCLOCK`), the board configures, the
+hotend reaches 200 C and holds it, the bed heats, and `mcu_temp` reads
+35 C. DeltaKit's released image (v0.13.0-816) and one built from Kiln's
+Klipper tree both run. Next: the delta's motion (step counting on the
+three towers, the endstops and the probe from the effector's position),
+the TMC5160s on software SPI, then the page.
+
 ### In the browser
 
 `qemu/wasm/build.sh <QEMU v11.1.4 checkout>` builds the same machine for
