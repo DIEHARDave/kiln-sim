@@ -7,6 +7,7 @@
 //   runs the same image)
 //   MACHINE: kiln-flsun-t1 (default) or kiln-flsun-v400
 //   GCODE='G28|PROBE|...' is sent once klippy is ready
+//   GCODE_FILE: a file SDCARD_PRINT_FILE can print
 //   CONFIG: the klippy config (default /config/t1-stage-b.cfg, or
 //   /config/v400-stage-b.cfg on the V400)
 import fs from 'node:fs';
@@ -38,7 +39,11 @@ py.unpackArchive(new Uint8Array(fs.readFileSync(path.join(SIM, 'public/klippy/kl
 const GCODE = (process.env.GCODE ?? 'G28|GET_POSITION').split('|').filter(Boolean);
 let sent = false;
 const host = await setupKlippyHost({
-  py, files: {},
+  py,
+  // GCODE_FILE: a G-code file for virtual_sdcard (SDCARD_PRINT_FILE), in
+  // both configs' folders (/gcodes, Kiln's printer_data/gcodes)
+  files: process.env.GCODE_FILE ? Object.fromEntries(['/gcodes', '/home/klipper/printer_data/gcodes'].map(
+    (d) => [`${d}/${path.basename(process.env.GCODE_FILE)}`, fs.readFileSync(process.env.GCODE_FILE)])) : {},
   boards: [{ board, path: '/dev/kiln' }],
   onResponse: (s) => {
     console.log(`[${wall()}] [gcode]`, s);

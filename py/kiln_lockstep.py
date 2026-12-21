@@ -336,9 +336,42 @@ def _wrap_load_file(printer):
         return load(gcmd, filename, check_subdirs)
     vsd._load_file = _load_file
 
+def _no_resource():
+    # Pyodide has no resource module; Kiln's ad5x_mlock imports it and
+    # takes an OSError from getrlimit as 'no limit known'
+    if 'resource' in sys.modules:
+        return
+    try:
+        import resource  # noqa: F401
+    except ImportError:
+        m = types.ModuleType('resource')
+        m.RLIMIT_MEMLOCK, m.RLIM_INFINITY = 8, -1
+        def getrlimit(which):
+            raise OSError('no rlimits in the browser')
+        m.getrlimit = getrlimit
+        sys.modules['resource'] = m
+
+def _config_extras(config_file):
+    # a config that brings Kiln extras of its own (its first line:
+    # "# kiln-sim: extras <dir>", py/kiln_flsun_config.py): them over
+    # klippy's, before klippy loads any (this tab's FS only)
+    import shutil
+    with open(config_file) as f:
+        first = f.readline().split()
+    if first[:3] != ['#', 'kiln-sim:', 'extras'] or len(first) < 4:
+        return
+    src = os.path.join(os.path.dirname(config_file), first[3])
+    dst = os.path.join(os.path.dirname(klippy.__file__), 'extras')
+    for name in sorted(os.listdir(src)):
+        if name.endswith('.py'):
+            shutil.copy(os.path.join(src, name), os.path.join(dst, name))
+    logging.info("kiln: extras from %s", src)
+
 def run(config_file, hostname=None):
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format='%(message)s')
+    _no_resource()
+    _config_extras(config_file)
     if hostname:
         # the printer's own host name (klippy's info, as Moonraker shows it)
         import socket

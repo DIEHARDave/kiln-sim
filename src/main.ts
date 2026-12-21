@@ -115,7 +115,14 @@ if (helixOn) {
   bezel.appendChild(frame);
   const note = document.querySelector('.screen-note') as HTMLElement;
   note.textContent = "The real HelixScreen, on a real Moonraker serving this printer's klippy (helix/). "
-    + "Untick Real HelixScreen for the page's own panel.";
+    + "Untick Real HelixScreen for the page's own panel. ";
+  // the same screen on its own, in a window or on another device
+  const open = document.createElement('a');
+  open.href = frame.src;
+  open.target = '_blank';
+  open.rel = 'noopener';
+  open.textContent = 'Open it in its own window';
+  note.append(open, '.');
 }
 
 // Kiln's motor control (the Creator 5's): not on the deltas' stepper drivers
@@ -140,6 +147,7 @@ function openPrinter(emu: boolean, id: string): void {
   else {
     params.delete('engine');
     params.delete('helix'); // the real HelixScreen is on emulated printers only
+    params.delete('config'); // and Kiln OS's config
   }
   params.set('printer', id);
   location.search = params.toString();
@@ -176,6 +184,18 @@ helixToggle.checked = params.has('helix');
 helixToggle.addEventListener('change', () => {
   if (helixToggle.checked) params.set('helix', '');
   else params.delete('helix');
+  location.search = params.toString().replace(/helix=(&|$)/, 'helix$1');
+});
+// Kiln OS's own config (?config=kiln) on an emulated printer that has one
+// (the Creator 5's tool changer, the FLSun printers' PRINT_START):
+// switching reloads the page, klippy reads its config at start
+const kilnBox = document.getElementById('kiln-toggle-box') as HTMLElement;
+const kilnToggle = document.getElementById('kiln-toggle') as HTMLInputElement;
+kilnBox.hidden = !emulated || (!!deltaProfile && !deltaProfile.board?.kilnConfig);
+kilnToggle.checked = params.get('config') === 'kiln';
+kilnToggle.addEventListener('change', () => {
+  if (kilnToggle.checked) params.set('config', 'kiln');
+  else params.delete('config');
   location.search = params.toString().replace(/helix=(&|$)/, 'helix$1');
 });
 function updateTitle(): void {
@@ -320,6 +340,9 @@ Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer
 if (delta && klippy && deltaProfile?.board) {
   startSession({
     ...deltaProfile.board,
+    // ?config=kiln: Kiln OS's own config (its PRINT_START and macros)
+    config: params.get('config') === 'kiln' && deltaProfile.board.kilnConfig
+      ? deltaProfile.board.kilnConfig : deltaProfile.board.config,
     printerName: `${deltaProfile.name} (sim)`,
     realTime: speed === 1,
     bridge: params.has('helix'), // ?helix: a real Moonraker and HelixScreen on this klippy (helix/)

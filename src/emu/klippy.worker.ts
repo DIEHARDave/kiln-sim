@@ -135,8 +135,14 @@ function openBridge(origin: string, onMoonraker: () => void) {
         if (e.data === 'open') onMoonraker();
       } else host?.apiIn(new Uint8Array(e.data as ArrayBuffer));
     };
-    w.onclose = () => {
+    w.onclose = (e) => {
       if (ws === w) { ws = null; host?.apiIn(null); }
+      // a newer tab has the bridge now: this one leaves it (else the two
+      // would take it from each other every 5 s)
+      if (e.reason === 'another tab took over') {
+        post({ kind: 'log', text: 'bridge: another tab has HelixScreen now; reload this one to take it back' });
+        return;
+      }
       setTimeout(connect, 5000);
     };
   };

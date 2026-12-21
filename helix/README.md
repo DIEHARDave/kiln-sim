@@ -50,6 +50,15 @@ tries the bridge again every 5 s. Stop the containers with
 bridge; Moonraker connects to its klippy within a few seconds; the screen
 is at `/helixscreen/`.
 
+## The screen outside the page
+
+Each HelixScreen is also on its own, for a browser window, a tablet or a
+phone on the LAN: the page's **Open it in its own window** link
+(`/helixscreen/<w>x<h>/` on the page's server), or each container's
+Screen Sharing directly: `http://<sim host IP>:7130/` (T1, 480x272),
+`:7131` (V400, 1024x600), `:7132` (Creator 5, 800x480). Touch needs the
+host as an IP address: HelixScreen refuses it with a host name.
+
 ## Files and slicers
 
 Moonraker keeps the G-code files. A file dropped on the page is uploaded to
@@ -63,6 +72,12 @@ prints from OrcaSlicer as to a real printer: in the printer's connection
 settings pick **Octo/Klipper** and the host `http://<sim host>:7125`.
 **Upload and Print** starts the job on the printer open in the tab (with
 `&helix`).
+
+The slicer's start G-code needs the macros it calls (`PRINT_START` ...).
+The emulated printers' own configs are bare hardware; tick **Kiln OS
+config** (`&config=kiln`) for Kiln OS's config of that printer, with its
+`PRINT_START`, macros and extras (the T1's and V400's from
+`py/kiln_flsun_config.py`, the Creator 5's tool changer).
 
 ## Which printer HelixScreen shows
 
