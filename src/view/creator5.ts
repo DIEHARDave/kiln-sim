@@ -440,6 +440,7 @@ export class Creator5Model {
     this.buildZ();
     this.buildGantry();
     this.buildDocks();
+    this.buildPurgeWiper();
     this.buildHeads();
     this.buildSpools();
     this.root.add(this.bed, this.beam, this.head);
@@ -1486,6 +1487,42 @@ export class Creator5Model {
     const c = cableCurve({ pos: [x + CBOOT[0], y + CBOOT[1], z0], dir: [0, 0, 1] }, { pos: [px, py, pz], dir }, CABLE_LEN, 48, this.TOP - 2 - 4);
     const pts = c.points.map(([X, Y, Z]) => new THREE.Vector3(X, Z, -Y));
     this.setGeom(this.headCable, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 64, 4, 8, false));
+  }
+
+  // An owner's add-on, not stock: a purge bin with a nozzle wiper pad beside
+  // the purge spot, a generic stand-in (plain boxes, sizes estimated), not
+  // any published model. Placed where OpenCreator's purge wipe expects such
+  // a pad: its strokes run along Y from Y 246 to 258, stepping from X 265.5
+  // to 267, the pad outside the bed's footprint (right of X 262.5). The bin
+  // hangs under the purge spot (X 274-276, Y 246-255) from a clip in the
+  // corner of the back wall and the dock wall. The pad's top sits just under
+  // a held tool's nozzle tip, which it wipes. Drawing only: no collisions
+  private buildPurgeWiper(): void {
+    const { M, Yb } = this;
+    const b = new Batch();
+    const tip = this.nozzleY - D.drop; // a held tool's nozzle tip
+    const silicone = mat(0x111214, { roughness: 0.9, metalness: 0 });
+    // the pad: a silicone block over the strokes' strip with a margin, its
+    // top 0.8 mm under the tip
+    b.box(silicone, 264, 268.5, 244, 260, tip - 12, tip - 0.8);
+    // the pad's holder, open at the top, on the bin's inboard (-X) side
+    b.box(M.bodyDark, 262.6, 264, 242.5, 261.5, tip - 16, tip - 4);
+    b.box(M.bodyDark, 268.5, 269.5, 242.5, 261.5, tip - 16, tip - 4);
+    b.box(M.bodyDark, 264, 268.5, 242.5, 244, tip - 16, tip - 4);
+    b.box(M.bodyDark, 264, 268.5, 260, 261.5, tip - 16, tip - 4);
+    b.box(M.bodyDark, 264, 268.5, 244, 260, tip - 16, tip - 12);
+    // the bin: an open box under the purge spot, its back against the back
+    // wall, its +X side against the dock wall's back step
+    const bx0 = 269.5, bx1 = D.stepX - 0.5, by0 = 238, by1 = Yb - 0.5;
+    const top = tip - 6, bot = tip - 70, w = 2;
+    b.box(M.black, bx0, bx1, by0, by1, bot, bot + w); // the floor
+    b.box(M.black, bx0, bx0 + w, by0, by1, bot, top);
+    b.box(M.black, bx1 - w, bx1, by0, by1, bot, top);
+    b.box(M.black, bx0, bx1, by0, by0 + w, bot, top);
+    b.box(M.black, bx0, bx1, by1 - w, by1, bot, top);
+    // the clip in the corner, flush with the back wall and the step
+    b.box(M.bodyDark, bx1 - 14, bx1, by1, Yb, top - 14, top + 16);
+    b.into(this.root);
   }
 
   private buildHeads(): void {
