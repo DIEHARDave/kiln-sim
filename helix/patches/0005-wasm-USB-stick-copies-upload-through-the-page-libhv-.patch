@@ -1,0 +1,44 @@
+From f8844e9ef2a20091bda5f0ba45bd1ff7a64d7b60 Mon Sep 17 00:00:00 2001
+From: Hunter Laux <hunterlaux@gmail.com>
+Date: Sun, 20 Dec 2026 20:10:28 -0700
+Subject: [PATCH 5/6] wasm: USB-stick copies upload through the page (libhv's
+ form upload)
+
+---
+ wasm/libhv-wasm-http.patch | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/wasm/libhv-wasm-http.patch b/wasm/libhv-wasm-http.patch
+index cb7b4112..75c3aa96 100644
+--- a/wasm/libhv-wasm-http.patch
++++ b/wasm/libhv-wasm-http.patch
+@@ -23,3 +23,26 @@
+  
+  #if WITH_CURL
+      int ret = http_client_exec_curl(cli, req, resp);
++--- a/http/client/requests.h
+++++ b/http/client/requests.h
++@@ -238,6 +238,20 @@
++         for (auto& h : headers) req->SetHeader(h.first.c_str(), h.second);
++     }
++ 
+++#ifdef __EMSCRIPTEN__
+++    // No sockets in a browser: the whole form in one request, through
+++    // http_client_send like any other (the app's transport)
+++    std::string body = preamble;
+++    body.resize(preamble.size() + file_size);
+++    if (file.read(&body[preamble.size()], file_size) != file_size) return NULL;
+++    body += epilogue;
+++    req->body = std::move(body);
+++    req->headers.erase("Content-Length");
+++    Response sent = request(req);
+++    if (sent && progress_cb) progress_cb(file_size, file_size);
+++    return sent;
+++#endif
+++
++     req->ParseUrl();
++     if (cli.connect(req->host.c_str(), req->port, req->IsHttps(), req->connect_timeout) < 0) {
++         return NULL;
+-- 
+2.43.0
+

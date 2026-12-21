@@ -1,0 +1,24 @@
+From dd575509c2279b5b52a0382752d8541ce8c4d2c3 Mon Sep 17 00:00:00 2001
+From: Hunter Laux <hunterlaux@gmail.com>
+Date: Sun, 20 Dec 2026 20:29:19 -0700
+Subject: [PATCH 6/6] wasm: link IDBFS (the page keeps the config directory)
+
+---
+ wasm/CMakeLists.txt | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/wasm/CMakeLists.txt b/wasm/CMakeLists.txt
+index 6a238583..fd203e13 100644
+--- a/wasm/CMakeLists.txt
++++ b/wasm/CMakeLists.txt
+@@ -80,6 +80,7 @@ target_link_options(main PRIVATE
+     -sSTACK_SIZE=1MB
+     -sUSE_ZLIB=1
+     -sFORCE_FILESYSTEM=1
++    -lidbfs.js
+     -sMODULARIZE=1
+     -sEXPORT_ES6=1
+     -sEXPORT_NAME=createHelixScreen
+-- 
+2.43.0
+

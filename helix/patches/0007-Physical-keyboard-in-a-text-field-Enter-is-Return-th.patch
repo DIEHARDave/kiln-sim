@@ -1,0 +1,131 @@
+From 57f8be60b21b80c3b45efaa86fc4a365ed279730 Mon Sep 17 00:00:00 2001
+From: Hunter Laux <hunterlaux@gmail.com>
+Date: Sun, 20 Dec 2026 20:38:34 -0700
+Subject: [PATCH] Physical keyboard in a text field: Enter is Return, the field
+ edits
+
+With the on-screen keyboard open, a physical Enter moved focus onto the
+keyboard and Backspace closed it: the field the keyboard serves now takes
+its editing keys, and Enter does what the keyboard's Return does
+(KeyboardManager::press_return).
+---
+ include/ui_keyboard_manager.h             | 14 ++++++++
+ src/ui/components/ui_keyboard_manager.cpp | 42 ++++++++++++++---------
+ src/ui/ui_key_nav.cpp                     | 16 +++++++++
+ 3 files changed, 55 insertions(+), 17 deletions(-)
+
+diff --git a/include/ui_keyboard_manager.h b/include/ui_keyboard_manager.h
+index e514c4af..9e52fa66 100644
+--- a/include/ui_keyboard_manager.h
++++ b/include/ui_keyboard_manager.h
+@@ -115,6 +115,20 @@ class KeyboardManager {
+      */
+     bool is_visible() const;
+ 
++    /**
++     * @brief The text field the keyboard is typing into, or NULL
++     */
++    lv_obj_t* target() const;
++
++    /**
++     * @brief The keyboard's Return: a newline in a multi-line field; in a
++     * one-line field READY (Enter-to-submit, or to the next field), then the
++     * keyboard hides unless a handler moved it to another field
++     *
++     * The on-screen key and a physical keyboard's Enter both come here.
++     */
++    void press_return();
++
+     /**
+      * @brief Whether the textarea the keyboard is driving is masked
+      *
+diff --git a/src/ui/components/ui_keyboard_manager.cpp b/src/ui/components/ui_keyboard_manager.cpp
+index d1ad564a..7b85c826 100644
+--- a/src/ui/components/ui_keyboard_manager.cpp
++++ b/src/ui/components/ui_keyboard_manager.cpp
+@@ -725,23 +725,7 @@ void KeyboardManager::keyboard_event_cb(lv_event_t* e) {
+                 mgr.apply_keyboard_mode();
+ 
+             } else if (btn_text && strcmp(btn_text, ICON_KEYBOARD_RETURN) == 0) {
+-                if (mgr.context_textarea_) {
+-                    if (!lv_textarea_get_one_line(mgr.context_textarea_)) {
+-                        lv_textarea_add_char(mgr.context_textarea_, '\n');
+-                        spdlog::debug("[KeyboardManager] Enter: newline inserted (multiline)");
+-                        return;
+-                    }
+-                    // Single-line: fire READY so forms can handle Enter-to-next-field.
+-                    // Save current textarea — if a handler switches to another field via
+-                    // show(), context_textarea_ will change and we should NOT hide.
+-                    lv_obj_t* ta_before = mgr.context_textarea_;
+-                    lv_obj_send_event(ta_before, LV_EVENT_READY, nullptr);
+-                    if (mgr.context_textarea_ != ta_before) {
+-                        spdlog::debug("[KeyboardManager] Enter: advanced to next field");
+-                        return;
+-                    }
+-                }
+-                mgr.hide();
++                mgr.press_return();
+ 
+             } else if (btn_text && strcmp(btn_text, ICON_KEYBOARD_CLOSE) == 0) {
+                 spdlog::debug("[KeyboardManager] Close button pressed");
+@@ -1542,6 +1526,30 @@ void KeyboardManager::hide() {
+     slide_page(screen, keyboard_, lv_anim_path_ease_in, [](lv_obj_t*) { return 0; });
+ }
+ 
++lv_obj_t* KeyboardManager::target() const {
++    return context_textarea_;
++}
++
++void KeyboardManager::press_return() {
++    if (context_textarea_) {
++        if (!lv_textarea_get_one_line(context_textarea_)) {
++            lv_textarea_add_char(context_textarea_, '\n');
++            spdlog::debug("[KeyboardManager] Enter: newline inserted (multiline)");
++            return;
++        }
++        // Single-line: fire READY so forms can handle Enter-to-next-field.
++        // Save current textarea — if a handler switches to another field via
++        // show(), context_textarea_ will change and we should NOT hide.
++        lv_obj_t* ta_before = context_textarea_;
++        lv_obj_send_event(ta_before, LV_EVENT_READY, nullptr);
++        if (context_textarea_ != ta_before) {
++            spdlog::debug("[KeyboardManager] Enter: advanced to next field");
++            return;
++        }
++    }
++    hide();
++}
++
+ bool KeyboardManager::is_visible() const {
+     if (keyboard_ == nullptr) {
+         return false;
+diff --git a/src/ui/ui_key_nav.cpp b/src/ui/ui_key_nav.cpp
+index 4a9fcc0e..3668dbeb 100644
+--- a/src/ui/ui_key_nav.cpp
++++ b/src/ui/ui_key_nav.cpp
+@@ -768,6 +768,22 @@ bool KeyNavigator::on_key(lv_indev_t* indev, uint32_t key) {
+                           (focused != root || root_is_control(root)) &&
+                           visible_inside(focused, root);
+ 
++    // A physical keyboard typing into the field the on-screen keyboard serves: the field
++    // takes its editing keys, and Enter is the keyboard's Return (a browser, a desk)
++    KeyboardManager& field_kb = KeyboardManager::instance();
++    if (focused != nullptr && is_text_field(focused) && field_kb.is_visible() &&
++        field_kb.target() == focused) {
++        if (key == LV_KEY_ENTER) {
++            field_kb.press_return();
++            scope_changed();
++            return true;
++        }
++        if (key == LV_KEY_BACKSPACE || key == LV_KEY_DEL || key == LV_KEY_LEFT ||
++            key == LV_KEY_RIGHT || key == LV_KEY_HOME || key == LV_KEY_END) {
++            return false; // the field edits
++        }
++    }
++
+     if (key == LV_KEY_ESC || (key == LV_KEY_BACKSPACE && !(in_scope && is_text_field(focused)))) {
+         if (in_scope && is_type(focused, &lv_dropdown_class) && lv_dropdown_is_open(focused)) {
+             return false; // the dropdown closes its own list on Escape
+-- 
+2.43.0
+

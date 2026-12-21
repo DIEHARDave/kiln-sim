@@ -1,0 +1,517 @@
+From 8553acb066e76d05ba104a1ec0e4cec84929f44d Mon Sep 17 00:00:00 2001
+From: Hunter Laux <hunterlaux@gmail.com>
+Date: Sun, 20 Dec 2026 19:59:29 -0700
+Subject: [PATCH 4/6] wasm: simulated Wi-Fi and USB stick, memory, brightness,
+ sound buffer, network test, discovery, wheel scrolling
+
+---
+ include/ipv4_config.h                      |  2 +-
+ src/diagnostics/memory_utils.cpp           | 23 +++++++++++++++
+ src/network/ipv4_config.cpp                |  2 +-
+ src/network/ipv4_config_system.cpp         |  2 +-
+ src/network/network_tester.cpp             | 16 ++++++++++
+ src/network/wifi_backend.cpp               |  9 +++++-
+ src/network/wifi_backend_mock.cpp          | 29 +++++++++++++++++-
+ src/platform/display/backlight_backend.cpp | 34 ++++++++++++++++++++++
+ src/platform/usb/usb_backend.cpp           |  9 ++++--
+ src/platform/usb/usb_backend_mock.cpp      | 16 ++++++++++
+ src/sound/sdl_sound_backend.cpp            |  4 +++
+ wasm/CMakeLists.txt                        | 13 +++++++--
+ wasm/lvgl-sdl-mouse-emscripten.patch       | 22 +++++++++++---
+ wasm/wasm_stubs.cpp                        | 34 +++++++++++++++-------
+ 14 files changed, 191 insertions(+), 24 deletions(-)
+
+diff --git a/include/ipv4_config.h b/include/ipv4_config.h
+index abf8822e..c7179a98 100644
+--- a/include/ipv4_config.h
++++ b/include/ipv4_config.h
+@@ -211,7 +211,7 @@ class Ipv4Configurable {
+     }
+ };
+ 
+-#ifdef HELIX_ENABLE_MOCKS
++#if defined(HELIX_ENABLE_MOCKS) || defined(HELIX_PLATFORM_WASM)
+ /**
+  * @brief An in-memory IPv4 configuration, for the mock backends
+  *
+diff --git a/src/diagnostics/memory_utils.cpp b/src/diagnostics/memory_utils.cpp
+index bae17942..9723bdaa 100644
+--- a/src/diagnostics/memory_utils.cpp
++++ b/src/diagnostics/memory_utils.cpp
+@@ -35,6 +35,13 @@
+ #include <unistd.h>
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++// the browser: memory is the wasm heap (its size now, its ceiling, malloc's
++// free blocks inside it)
++#include <emscripten/heap.h>
++#include <malloc.h>
++#endif
++
+ #ifdef __APPLE__
+ #include <mach/mach.h>
+ #include <mach/mach_host.h>
+@@ -107,6 +114,13 @@ bool read_memory_stats(int64_t& rss_kb, int64_t& hwm_kb) {
+     }
+     return rss_kb > 0;
+ 
++#elif defined(__EMSCRIPTEN__)
++    // the heap in use stands for the resident set; its size so far for the peak
++    struct mallinfo mi = mallinfo();
++    rss_kb = static_cast<int64_t>(mi.uordblks / 1024);
++    hwm_kb = static_cast<int64_t>(emscripten_get_heap_size() / 1024);
++    return rss_kb > 0;
++
+ #elif defined(__APPLE__)
+     mach_task_basic_info_data_t info;
+     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+@@ -459,6 +473,15 @@ MemoryInfo get_system_memory_info() {
+         info.available_kb = info.free_kb; // Conservative estimate
+     }
+ 
++#elif defined(__EMSCRIPTEN__)
++    // the heap can grow to its ceiling; free = what malloc holds unused plus
++    // the growth left
++    struct mallinfo mi = mallinfo();
++    const size_t max = emscripten_get_heap_max(), size = emscripten_get_heap_size();
++    info.total_kb = max / 1024;
++    info.free_kb = (max - size + mi.fordblks) / 1024;
++    info.available_kb = info.free_kb;
++
+ #elif defined(HELIX_PLATFORM_ESP32)
+     // General allocations (LVGL draw buffers and image decodes included) come
+     // from PSRAM, so PSRAM is the memory "available" heuristics are about.
+diff --git a/src/network/ipv4_config.cpp b/src/network/ipv4_config.cpp
+index 6be7056b..2b203034 100644
+--- a/src/network/ipv4_config.cpp
++++ b/src/network/ipv4_config.cpp
+@@ -327,7 +327,7 @@ Ipv4Config ipv4_keep_unshown(const Ipv4Config& current, Ipv4Config next) {
+     return next;
+ }
+ 
+-#ifdef HELIX_ENABLE_MOCKS
++#if defined(HELIX_ENABLE_MOCKS) || defined(HELIX_PLATFORM_WASM)
+ // Mock store
+ 
+ Ipv4Result MockIpv4Config::get(Ipv4Config& out) const {
+diff --git a/src/network/ipv4_config_system.cpp b/src/network/ipv4_config_system.cpp
+index 07724a5f..3cc35061 100644
+--- a/src/network/ipv4_config_system.cpp
++++ b/src/network/ipv4_config_system.cpp
+@@ -316,7 +316,7 @@ std::unique_ptr<Ipv4SystemStore> make_network_manager_ipv4_store() {
+     return nullptr;
+ }
+ Ipv4Result restore_ipv4_snapshot(const Ipv4Snapshot& snapshot) {
+-#ifdef HELIX_ENABLE_MOCKS
++#if defined(HELIX_ENABLE_MOCKS) || defined(HELIX_PLATFORM_WASM)
+     if (snapshot.store == "mock") {
+         return restore_mock_ipv4_snapshot(snapshot);
+     }
+diff --git a/src/network/network_tester.cpp b/src/network/network_tester.cpp
+index b65dfe18..435a895e 100644
+--- a/src/network/network_tester.cpp
++++ b/src/network/network_tester.cpp
+@@ -9,6 +9,12 @@
+ #include "helix_thread.h"
+ #include "spdlog/spdlog.h"
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten/em_asm.h>
++
++#include <chrono>
++#include <thread>
++#endif
+ #ifdef __APPLE__
+ #include "core/run_capture.h"
+ #endif
+@@ -102,9 +108,19 @@ bool NetworkTester::is_running() const {
+ void NetworkTester::run_test() {
+     spdlog::debug("[NetworkTester] Worker thread started");
+ 
++#ifdef __EMSCRIPTEN__
++    // kiln-sim (the browser): no ping; the sim's network's gateway answers
++    // after a moment, the internet does when the browser is online
++    Probes probes{[] { return std::string("10.42.0.1"); },
++                  [](const std::string& host, int) {
++                      std::this_thread::sleep_for(std::chrono::milliseconds(host == "10.42.0.1" ? 350 : 600));
++                      return host == "10.42.0.1" || MAIN_THREAD_EM_ASM_INT({ return navigator.onLine ? 1 : 0; }) != 0;
++                  }};
++#else
+     Probes probes{
+         [this] { return get_default_gateway(); },
+         [this](const std::string& host, int timeout) { return ping_host(host, timeout); }};
++#endif
+     result_ = run_sequence(
+         probes,
+         [this](TestState state, const TestResult& result) {
+diff --git a/src/network/wifi_backend.cpp b/src/network/wifi_backend.cpp
+index e6ecf972..8f59e285 100644
+--- a/src/network/wifi_backend.cpp
++++ b/src/network/wifi_backend.cpp
+@@ -13,7 +13,7 @@
+ #include <string_view>
+ #include <unistd.h>
+ #include <unordered_map>
+-#ifdef HELIX_ENABLE_MOCKS
++#if defined(HELIX_ENABLE_MOCKS) || defined(HELIX_PLATFORM_WASM)
+ #include "wifi_backend_mock.h"
+ #endif
+ 
+@@ -209,6 +209,13 @@ std::unique_ptr<WifiBackend> WifiBackend::create(bool silent) {
+ #elif defined(ESP_PLATFORM)
+     // Embedded: the platform tree owns the backend (esp_wifi).
+     return helix::create_platform_wifi_backend(silent);
++#elif defined(HELIX_PLATFORM_WASM)
++    // kiln-sim (the browser): no radio, the mock's neighbourhood instead,
++    // joined to the simulated printer's network (wifi_backend_mock.cpp)
++    spdlog::info("[WifiBackend] Browser build - simulated Wi-Fi");
++    auto mock = std::make_unique<WifiBackendMock>();
++    mock->set_silent(silent);
++    return mock;
+ #elif defined(HELIX_SANDBOXED_APP_BUILD)
+     // Android or iOS app: WiFi managed by the OS, not by us
+     spdlog::info("[WifiBackend] App build - WiFi not managed natively");
+diff --git a/src/network/wifi_backend_mock.cpp b/src/network/wifi_backend_mock.cpp
+index 5def7158..af28fc5c 100644
+--- a/src/network/wifi_backend_mock.cpp
++++ b/src/network/wifi_backend_mock.cpp
+@@ -23,6 +23,12 @@ WifiBackendMock::WifiBackendMock()
+     if (const char* country = std::getenv("HELIX_MOCK_WIFI_COUNTRY")) {
+         country_ = helix::wifi::country::normalize(country);
+     }
++#ifdef HELIX_PLATFORM_WASM
++    // kiln-sim: the printer is on its network from the start (the address the
++    // sim's Moonraker reports for wlan0), the network saved, so Forget works
++    saved_networks_["Printers-WiFi"] = "12345678";
++    set_connected_state(true, "Printers-WiFi", "10.42.0.17", 85);
++#endif
+ }
+ 
+ WifiBackendMock::~WifiBackendMock() {
+@@ -325,7 +331,13 @@ void WifiBackendMock::connect_thread_func() {
+             return;
+         }
+ 
+-        if (connecting_password_ != net->password) {
++#ifdef HELIX_PLATFORM_WASM
++        // kiln-sim: any WPA passphrase (8 to 63 characters) joins
++        const bool wrong = connecting_password_.size() < 8 || connecting_password_.size() > 63;
++#else
++        const bool wrong = connecting_password_ != net->password;
++#endif
++        if (wrong) {
+             spdlog::debug("[WifiBackend] Mock: Auth failed - wrong password for '{}'",
+                           connecting_ssid_); // PII_OK: mock backend, fixture SSIDs
+             dispatch_event("AUTH_FAILED", "reason=wrong_password");
+@@ -339,9 +351,16 @@ void WifiBackendMock::connect_thread_func() {
+     // Generate mock IP address; none while DHCP is held pending.
+     int subnet = 100 + static_cast<int>(roll(155)); // 192.168.1.100-255
+     const char* dhcp_pending = std::getenv("HELIX_MOCK_WIFI_DHCP_PENDING");
++#ifdef HELIX_PLATFORM_WASM
++    // kiln-sim: the address the sim's Moonraker reports for wlan0
++    (void)subnet;
++    const std::string ip = "10.42.0.17";
++    (void)dhcp_pending;
++#else
+     const std::string ip = (dhcp_pending && std::string(dhcp_pending) == "1")
+                                ? std::string()
+                                : "192.168.1." + std::to_string(subnet);
++#endif
+     set_connected_state(true, connecting_ssid_, ip, net->network.signal_strength);
+ 
+     spdlog::info("[WifiBackend] Mock: Connected to '{}', IP: {}", connecting_ssid_,
+@@ -355,7 +374,11 @@ void WifiBackendMock::connect_thread_func() {
+ WifiBackend::ConnectionStatus WifiBackendMock::get_status() {
+     ConnectionStatus status = {};
+     std::unique_lock<std::mutex> lock(status_mutex_);
++#ifndef HELIX_PLATFORM_WASM
++    // (tests only; in the browser the home screen's polling would grow it
++    // without end)
+     status_callers_.push_back(std::this_thread::get_id());
++#endif
+     status.connected = connected_;
+     status.ssid = connected_ssid_;
+     status.ip_address = connected_ip_;
+@@ -367,7 +390,11 @@ WifiBackend::ConnectionStatus WifiBackendMock::get_status() {
+     }
+     status.awaiting_ipv4 = status.connected && status.ip_address.empty();
+     status.signal_strength = connected_signal_;
++#ifdef HELIX_PLATFORM_WASM
++    status.mac_address = "02:00:00:4b:49:01"; // kiln-sim: the sim's Moonraker's wlan0
++#else
+     status.mac_address = "de:ad:be:ef:ca:fe"; // Mock device WiFi adapter MAC
++#endif
+ 
+     // Generate mock BSSID (access point MAC)
+     if (connected_) {
+diff --git a/src/platform/display/backlight_backend.cpp b/src/platform/display/backlight_backend.cpp
+index 7f0460a8..5da899c3 100644
+--- a/src/platform/display/backlight_backend.cpp
++++ b/src/platform/display/backlight_backend.cpp
+@@ -14,6 +14,10 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten/em_asm.h>
++#endif
++
+ #ifdef __linux__
+ #include <dirent.h>
+ #include <fstream>
+@@ -178,6 +182,32 @@ class BacklightBackendNone : public BacklightBackend {
+     int cached_brightness_;
+ };
+ 
++#ifdef __EMSCRIPTEN__
++// BacklightBackendWasm - kiln-sim (the browser): the canvas dims as the
++// panel would (a CSS brightness filter; 0 is a dark screen, as asleep)
++
++class BacklightBackendWasm : public BacklightBackend {
++  public:
++    bool set_brightness(int percent) override {
++        brightness_ = std::clamp(percent, 0, 100);
++        MAIN_THREAD_ASYNC_EM_ASM(
++            {
++                const c = Module['canvas'];
++                if (c) c.style.filter = $0 >= 100 ? '' : 'brightness(' + $0 + '%)';
++            },
++            brightness_);
++        return true;
++    }
++    int get_brightness() const override { return brightness_; }
++    bool is_available() const override { return true; }
++    const char* name() const override { return "Browser"; }
++    bool supports_dimming() const override { return true; }
++
++  private:
++    int brightness_ = 100;
++};
++#endif
++
+ // BacklightBackendSysfs - Linux sysfs interface (/sys/class/backlight/*)
+ 
+ #ifdef __linux__
+@@ -679,6 +709,10 @@ std::unique_ptr<BacklightBackend> BacklightBackend::create() {
+     }
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++    return std::make_unique<BacklightBackendWasm>();
++#endif
++
+     // 2. Environment variable override
+     const char* env = std::getenv("HELIX_BACKLIGHT_DEVICE");
+     if (env != nullptr) {
+diff --git a/src/platform/usb/usb_backend.cpp b/src/platform/usb/usb_backend.cpp
+index 62bae848..25a17327 100644
+--- a/src/platform/usb/usb_backend.cpp
++++ b/src/platform/usb/usb_backend.cpp
+@@ -3,7 +3,7 @@
+ 
+ #include "usb_backend.h"
+ 
+-#ifdef HELIX_ENABLE_MOCKS
++#if defined(HELIX_ENABLE_MOCKS) || defined(HELIX_PLATFORM_WASM)
+ #include "usb_backend_mock.h"
+ #endif
+ 
+@@ -23,7 +23,12 @@ std::unique_ptr<UsbBackend> UsbBackend::create(bool force_mock) {
+     (void)force_mock;
+ #endif
+ 
+-#if defined(__linux__) && !defined(__ANDROID__)
++#if defined(HELIX_PLATFORM_WASM)
++    // kiln-sim (the browser): a stick in the printer's port, its files the
++    // page wrote under /media/usb0 (usb_backend_mock.cpp)
++    spdlog::info("[UsbBackend] Browser build - simulated USB stick");
++    return std::make_unique<UsbBackendMock>();
++#elif defined(__linux__) && !defined(__ANDROID__)
+     // Returned unstarted: the owner attaches its event callback first, and
+     // UsbManager::start() reports a backend that fails to start.
+     spdlog::debug("[UsbBackend] Linux platform detected - using native backend");
+diff --git a/src/platform/usb/usb_backend_mock.cpp b/src/platform/usb/usb_backend_mock.cpp
+index 9aa9f067..b5dee189 100644
+--- a/src/platform/usb/usb_backend_mock.cpp
++++ b/src/platform/usb/usb_backend_mock.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <filesystem>
+ 
+ UsbBackendMock::UsbBackendMock() : running_(false) {
+     spdlog::debug("[UsbBackendMock] Created");
+@@ -196,6 +197,20 @@ void UsbBackendMock::add_demo_drives() {
+     simulate_drive_insert(demo_drive);
+ 
+     int64_t now = std::time(nullptr);
++#ifdef HELIX_PLATFORM_WASM
++    // kiln-sim: the files really on the stick (the page writes them), so a
++    // print from it copies real G-code to the printer
++    std::vector<UsbGcodeFile> demo_files;
++    std::error_code ec;
++    for (auto it = std::filesystem::recursive_directory_iterator(demo_drive.mount_path, ec);
++         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
++        if (!it->is_regular_file() || it->path().extension() != ".gcode")
++            continue;
++        demo_files.push_back({it->path().string(), it->path().filename().string(),
++                              static_cast<uint64_t>(it->file_size()), now - 86400});
++    }
++    (void)now;
++#else
+     std::vector<UsbGcodeFile> demo_files = {
+         {"/media/usb0/benchy.gcode", "benchy.gcode", 2ULL * 1024 * 1024, now - 86400},
+         {"/media/usb0/calibration_cube.gcode", "calibration_cube.gcode", 512 * 1024, now - 172800},
+@@ -208,6 +223,7 @@ void UsbBackendMock::add_demo_drives() {
+         {"/media/usb0/projects/enclosure_bottom.gcode", "enclosure_bottom.gcode",
+          12ULL * 1024 * 1024, now - 518400},
+     };
++#endif
+ 
+     set_mock_files(demo_drive.mount_path, demo_files);
+ 
+diff --git a/src/sound/sdl_sound_backend.cpp b/src/sound/sdl_sound_backend.cpp
+index 93027963..0d49bd54 100644
+--- a/src/sound/sdl_sound_backend.cpp
++++ b/src/sound/sdl_sound_backend.cpp
+@@ -81,7 +81,11 @@ void SDLSoundBackend::resume() {
+     desired.freq = sample_rate_;
+     desired.format = AUDIO_F32SYS;
+     desired.channels = 1;
++#ifdef __EMSCRIPTEN__
++    desired.samples = 1024; // the browser: WebAudio's script processor takes 256..16384
++#else
+     desired.samples = 64; // Very low latency buffer — keeps callback period ~1.5ms
++#endif
+     desired.callback = audio_callback;
+     desired.userdata = this;
+ 
+diff --git a/wasm/CMakeLists.txt b/wasm/CMakeLists.txt
+index 11c53b6b..6a238583 100644
+--- a/wasm/CMakeLists.txt
++++ b/wasm/CMakeLists.txt
+@@ -2,9 +2,9 @@
+ #
+ # HelixScreen in WebAssembly, for kiln-sim (the Kiln printer simulator):
+ # cmake/helix_app.cmake builds what the Android and iOS apps build, and this
+-# file adds the browser's part. Single-threaded (GitHub Pages can't send the
+-# headers SharedArrayBuffer needs), JSPI for the main loop's waits (wasm
+-# exceptions rule out Asyncify). Configure with
++# file adds the browser's part: pthreads on Web Workers (the page is
++# cross-origin isolated), JSPI for the main loop's waits (wasm exceptions rule
++# out Asyncify). Configure with
+ #   source ~/.local/emsdk/emsdk_env.sh
+ #   emcmake cmake -S wasm -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+ 
+@@ -60,6 +60,13 @@ target_compile_definitions(main PRIVATE
+ target_compile_definitions(lvgl PRIVATE HELIX_PLATFORM_WASM)
+ target_compile_options(main PRIVATE -sUSE_ZLIB=1)
+ target_sources(main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/wasm_stubs.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wasm_ws_client.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wasm_http.cpp")
++# The printer's Wi-Fi and USB stick in the browser are HelixScreen's own mock
++# backends (wifi_backend.cpp and usb_backend.cpp pick them under
++# HELIX_PLATFORM_WASM); helix_app.cmake leaves mocks out of Release builds
++target_sources(main PRIVATE
++    "${PROJECT_ROOT}/src/network/wifi_backend_mock.cpp"
++    "${PROJECT_ROOT}/src/platform/usb/usb_backend_mock.cpp"
++)
+ # wasm_ws_client.h: MoonrakerClient's transport, included from include/ and src/
+ target_include_directories(main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+ 
+diff --git a/wasm/lvgl-sdl-mouse-emscripten.patch b/wasm/lvgl-sdl-mouse-emscripten.patch
+index 1b94473f..9740140e 100644
+--- a/wasm/lvgl-sdl-mouse-emscripten.patch
++++ b/wasm/lvgl-sdl-mouse-emscripten.patch
+@@ -2,14 +2,28 @@ diff --git a/src/drivers/sdl/lv_sdl_mouse.c b/src/drivers/sdl/lv_sdl_mouse.c
+ index 1131e90..786c55f 100644
+ --- a/src/drivers/sdl/lv_sdl_mouse.c
+ +++ b/src/drivers/sdl/lv_sdl_mouse.c
+-@@ -189,8 +189,8 @@ void lv_sdl_mouse_handler(SDL_Event * event)
++@@ -188,9 +188,21 @@
++         case SDL_MOUSEWHEEL:
+  #if LV_SDL_MOUSEWHEEL_MODE == LV_SDL_MOUSEWHEEL_MODE_CROWN
+  #ifdef __EMSCRIPTEN__
+-             /*Emscripten scales it wrong*/
++-            /*Emscripten scales it wrong*/
+ -            if(event->wheel.y < 0) dsc->diff++;
+ -            if(event->wheel.y > 0) dsc->diff--;
+-+            if(event->wheel.y < 0) indev_dev->diff++;
+-+            if(event->wheel.y > 0) indev_dev->diff--;
+++            /*The browser: the wheel scrolls what is under the pointer, a
+++             *step at a time (crown mode would scroll the last pressed object
+++             *by about a pixel)*/
+++            {
+++                lv_point_t pt = {indev_dev->last_x, indev_dev->last_y};
+++                lv_obj_t * layers[] = {lv_display_get_layer_sys(disp), lv_display_get_layer_top(disp),
+++                                       lv_display_get_screen_active(disp)
+++                                      };
+++                lv_obj_t * o = NULL;
+++                for(int i = 0; i < 3 && o == NULL; i++) o = lv_indev_search_obj(layers[i], &pt);
+++                while(o && !(lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE) &&
+++                             (lv_obj_get_scroll_top(o) > 0 || lv_obj_get_scroll_bottom(o) > 0)))
+++                    o = lv_obj_get_parent(o);
+++                if(o && event->wheel.y != 0) lv_obj_scroll_by_bounded(o, 0, event->wheel.y > 0 ? 64 : -64, LV_ANIM_ON);
+++            }
+  #else
+              indev_dev->diff = -event->wheel.y;
+  #endif  /*__EMSCRIPTEN__*/
+diff --git a/wasm/wasm_stubs.cpp b/wasm/wasm_stubs.cpp
+index 405b5c29..3ef1a713 100644
+--- a/wasm/wasm_stubs.cpp
++++ b/wasm/wasm_stubs.cpp
+@@ -13,16 +13,34 @@ namespace helix {
+ // No framebuffer: the canvas is the browser's
+ void clear_framebuffer_signal_safe() {}
+ 
+-// No mDNS in a browser: the simulated printer is the only one, and the
+-// page connects to it directly
+-class MdnsDiscovery::Impl {};
+-
+-MdnsDiscovery::MdnsDiscovery(std::string) : impl_(std::make_unique<Impl>()) {}
++// No mDNS in a browser: what a scan of the sim's network finds is the
++// simulated printer's Moonraker (the page answers 127.0.0.1:7125); label
++// printers and the rest find nothing
++class MdnsDiscovery::Impl {
++  public:
++    std::string service;
++};
++
++MdnsDiscovery::MdnsDiscovery(std::string service_type) : impl_(std::make_unique<Impl>()) {
++    impl_->service = std::move(service_type);
++}
+ MdnsDiscovery::~MdnsDiscovery() = default;
+ 
++std::vector<DiscoveredPrinter> MdnsDiscovery::get_discovered_printers() const {
++    if (impl_->service.rfind("_moonraker._tcp", 0) != 0)
++        return {};
++    DiscoveredPrinter p;
++    p.name = "Creator 5 Pro (kiln-sim)";
++    p.hostname = "kiln-sim.local";
++    p.ip_address = "127.0.0.1";
++    p.port = 7125;
++    p.model = "Creator 5 Pro";
++    return {p};
++}
++
+ void MdnsDiscovery::start_discovery(DiscoveryCallback on_update) {
+     if (on_update)
+-        on_update({});
++        on_update(get_discovered_printers());
+ }
+ 
+ void MdnsDiscovery::stop_discovery() {}
+@@ -31,10 +49,6 @@ bool MdnsDiscovery::is_discovering() const {
+     return false;
+ }
+ 
+-std::vector<DiscoveredPrinter> MdnsDiscovery::get_discovered_printers() const {
+-    return {};
+-}
+-
+ } // namespace helix
+ 
+ // HTTPS to the outside (update checks, telemetry, camera snapshots): none
+-- 
+2.43.0
+
