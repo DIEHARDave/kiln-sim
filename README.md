@@ -71,7 +71,7 @@ localhost); where neither works the sim's own touchscreen takes its place.
 - The right column is cards (`src/cards.ts`; the top bar's **Cards**
   menu shows, hides and folds them): the screen, klippy's **Console**,
   **Simulator Settings** (speed, pause, and on an emulated printer its
-  config and, with `server/`, the HelixScreen version), the motor model.
+  config and, with `server/`, the HelixScreen version), the motor model. Drag a card by the grip at its header's left (or press Up/Down on the grip) to change the order; the page remembers it.
   Pause holds the whole printer: the boards wait on klippy, so firmware,
   klippy and the printer's clock all stop.
 - **Printer host** (Simulator Settings: Off, T1 host, V400 host) charges

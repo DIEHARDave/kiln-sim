@@ -1,7 +1,9 @@
 // The page's right column as cards (after PrintWarden's monitor rows): a
 // header with a chevron, an icon and a name that folds the card, its status
 // when folded, its own tools on the right. The Cards menu in the top bar
-// shows or hides each one. Folded and hidden cards are remembered.
+// shows or hides each one. The grip at a header's left drags its card up or
+// down (or Up/Down keys on it). Folded, hidden and the order are remembered.
+// The order is CSS order, never a DOM move: an iframe that moves reloads.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -10,14 +12,14 @@ import type { ConsoleLine } from './sim/printer';
 
 const KEY = 'kiln-sim.cards';
 
-interface CardState { off: string[]; folded: string[] }
+interface CardState { off: string[]; folded: string[]; order: string[] }
 
 function load(): CardState {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    return { off: s.off ?? [], folded: s.folded ?? [] };
+    return { off: s.off ?? [], folded: s.folded ?? [], order: s.order ?? [] };
   } catch {
-    return { off: [], folded: [] };
+    return { off: [], folded: [], order: [] };
   }
 }
 
@@ -31,6 +33,7 @@ export interface Card {
 export class Cards {
   private state = load();
   private menuList: HTMLElement;
+  private ids: string[] = [];   // the cards in the page's order
 
   constructor(private host: HTMLElement, menuHost: HTMLElement) {
     const menu = document.createElement('details');
@@ -47,11 +50,81 @@ export class Cards {
     localStorage.setItem(KEY, JSON.stringify(this.state));
   }
 
+  // the saved order first, then cards it doesn't know yet, as added
+  private place(): void {
+    const saved = this.state.order.filter((x) => this.ids.includes(x));
+    this.ids = saved.concat(this.ids.filter((x) => !saved.includes(x)));
+    this.ids.forEach((x, i) => {
+      const el = this.host.querySelector<HTMLElement>(`:scope > .card[data-card="${x}"]`);
+      if (el) el.style.order = String(i);
+    });
+  }
+
+  private move(id: string, to: number): void {
+    const from = this.ids.indexOf(id);
+    to = Math.max(0, Math.min(this.ids.length - 1, to));
+    if (from < 0 || from === to) return;
+    this.ids.splice(from, 1);
+    this.ids.splice(to, 0, id);
+    this.state.order = this.ids.slice();
+    this.save();
+    this.place();
+    window.dispatchEvent(new Event('resize'));
+  }
+
+  // drag by the grip: the card takes the place of the one under the pointer
+  private grip(grip: HTMLElement, root: HTMLElement, id: string): void {
+    grip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      root.classList.add('dragging');
+      this.host.classList.add('dragging-cards');
+      const over = (ev: PointerEvent) => {
+        const shown = this.ids.map((x) => this.host.querySelector<HTMLElement>(`:scope > .card[data-card="${x}"]`))
+          .filter((el): el is HTMLElement => !!el && !el.hidden);
+        let to = shown.indexOf(root);
+        for (const [i, el] of shown.entries()) {
+          if (el === root) continue;
+          const r = el.getBoundingClientRect();
+          if (i < to && ev.clientY < r.top + r.height / 2) { to = i; break; }
+          if (i > to && ev.clientY > r.top + r.height / 2) to = i;
+        }
+        const target = shown[to];
+        if (target && target !== root) this.move(id, this.ids.indexOf(target.dataset.card as string));
+        // keep the column scrolling while dragging near its ends
+        const h = this.host.getBoundingClientRect();
+        if (ev.clientY < h.top + 30) this.host.scrollTop -= 12;
+        else if (ev.clientY > h.bottom - 30) this.host.scrollTop += 12;
+      };
+      const up = () => {
+        grip.removeEventListener('pointermove', over);
+        grip.removeEventListener('pointerup', up);
+        grip.removeEventListener('pointercancel', up);
+        root.classList.remove('dragging');
+        this.host.classList.remove('dragging-cards');
+      };
+      grip.addEventListener('pointermove', over);
+      grip.addEventListener('pointerup', up);
+      grip.addEventListener('pointercancel', up);
+    });
+    grip.addEventListener('click', (e) => e.stopPropagation());
+    grip.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const shown = this.ids.filter((x) => !this.host.querySelector<HTMLElement>(`:scope > .card[data-card="${x}"]`)?.hidden);
+      const next = shown[shown.indexOf(id) + (e.key === 'ArrowUp' ? -1 : 1)];
+      if (next) this.move(id, this.ids.indexOf(next));
+      grip.focus();
+    });
+  }
+
   add(id: string, title: string, icon: string): Card {
     const root = document.createElement('section');
     root.className = 'card';
     root.dataset.card = id;
-    root.innerHTML = `<header class="card-head"><span class="card-arr"></span>`
+    root.innerHTML = `<header class="card-head"><span class="card-grip" tabindex="0" role="button" aria-label="Move the ${title} card (drag, or Up and Down keys)" title="Drag to move this card"></span><span class="card-arr"></span>`
       + `<svg class="card-icon" viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`
       + `<span class="card-name"></span><span class="card-stat"></span><span class="card-tools"></span></header>`
       + `<div class="card-body"></div>`;
@@ -81,6 +154,9 @@ export class Cards {
     head.setAttribute('aria-expanded', String(!root.classList.contains('folded')));
     root.hidden = this.state.off.includes(id);
     this.host.appendChild(root);
+    this.ids.push(id);
+    this.place();
+    this.grip(root.querySelector('.card-grip') as HTMLElement, root, id);
 
     const item = document.createElement('label');
     item.innerHTML = '<input type="checkbox"> ';

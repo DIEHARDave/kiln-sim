@@ -407,6 +407,38 @@ body.dropping::after {
 .card-arr::before {
   content: '▾';
 }
+/* the grip that drags a card up or down the column */
+.card-grip {
+  flex: none;
+  width: 10px;
+  height: 16px;
+  margin-right: 2px;
+  cursor: grab;
+  touch-action: none;
+  opacity: .45;
+  background: radial-gradient(circle, currentColor 1.2px, transparent 1.6px) 0 0 / 5px 5px;
+}
+.card-head:hover .card-grip,
+.card-grip:focus-visible {
+  opacity: 1;
+}
+.card-grip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.card.dragging {
+  outline: 2px solid var(--accent);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+}
+.dragging-cards,
+.dragging-cards .card-grip {
+  cursor: grabbing;
+  user-select: none;
+}
+/* an iframe under the pointer would take the drag's events */
+.dragging-cards iframe {
+  pointer-events: none;
+}
 .card.folded .card-arr::before {
   content: '▸';
 }
