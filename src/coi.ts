@@ -9,6 +9,16 @@
 
 const TRIED = 'kiln-coi-reload';
 
+/**
+ * Will ensureIsolated() load the page again? (Not isolated yet, and a
+ * service worker can do it, and it hasn't been tried this session.) A page
+ * that reloads starts nothing that needs isolation meanwhile.
+ */
+export function isolationReloadPending(): boolean {
+  return !globalThis.crossOriginIsolated && 'serviceWorker' in navigator && window.isSecureContext
+    && !sessionStorage.getItem(TRIED);
+}
+
 export async function ensureIsolated(): Promise<boolean> {
   if (globalThis.crossOriginIsolated) {
     sessionStorage.removeItem(TRIED);
@@ -17,8 +27,13 @@ export async function ensureIsolated(): Promise<boolean> {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return false;
   if (sessionStorage.getItem(TRIED)) return false; // reloaded already and still not isolated
   const base = import.meta.env.BASE_URL;
-  await navigator.serviceWorker.register(`${base}coi-sw.js`, { scope: base });
-  await navigator.serviceWorker.ready;
+  try {
+    await navigator.serviceWorker.register(`${base}coi-sw.js`, { scope: base });
+    await navigator.serviceWorker.ready;
+  } catch {
+    // no worker after all: the page loads again without isolation (and,
+    // tried, starts what it can), as isolationReloadPending() promised
+  }
   sessionStorage.setItem(TRIED, '1');
   location.reload();
   return new Promise(() => {}); // the page goes away

@@ -6,15 +6,33 @@ sample files or drop your own G-code on the page.
 
 ```sh
 npm install
+# HelixScreen's built files (helix/README.md builds them from source)
+gh release download "$(cat helix/RELEASE)" -R kilnos-labs/kiln-sim -D public/helix
 npm run dev      # http://localhost:5173
 npm test         # the engine's tests
 npm run build    # static site in dist/
 ```
 
-`?printer=ad5x` or `?printer=creator5pro` and `?speed=20` set the printer
-and the simulation speed at load; the touchscreen's Settings change both.
+Without `public/helix/` the page shows the sim's own touchscreen on Kiln
+OS's Klipper and says HelixScreen didn't start.
 
-## What is simulated
+The page opens on the Creator 5 Pro running Kiln OS's own Klipper (its
+three boards in WebAssembly, Kiln's klippy and config) with Kiln's
+HelixScreen on the touchscreen (`helix/`). Klipper needs WebAssembly JSPI
+(Chrome 137 or later, Edge); other browsers get the simulated printer.
+HelixScreen also needs the page cross-origin isolated (shared memory for
+its threads): the dev server sends the headers, and on a host that can't,
+a service worker does on the first visit (one reload, over HTTPS or
+localhost); where neither works the sim's own touchscreen takes its place.
+
+- `?engine=sim`: the simulated printer below (TypeScript, any printer);
+  `?printer=ad5x` implies it.
+- `?screen=sim`: the sim's own touchscreen instead of HelixScreen.
+- `?printer=ad5x` or `?printer=creator5pro` and `?speed=20` set the
+  printer and the simulation speed at load; the touchscreen's Settings
+  change both.
+
+## What is simulated (`?engine=sim`)
 
 - **Motion** (`src/sim/planner.ts`): Klipper's model. Trapezoid moves,
   corner speed from `square_corner_velocity` (junction deviation and the

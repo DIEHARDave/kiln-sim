@@ -1,7 +1,7 @@
 # HelixScreen in the simulator
 
-The page's touchscreen with `?engine=klipper&screen=helix` is Kiln OS's
-HelixScreen, the program the Creator 5 runs, built for WebAssembly. It talks
+The page's touchscreen (the default; `?screen=sim` shows the sim's own) is
+Kiln OS's HelixScreen, the program the Creator 5 runs, built for WebAssembly. It talks
 to the simulated printer's Moonraker (`src/emu/moonshim.ts`), which answers
 from Kiln OS's klippy running in the same page.
 
@@ -43,7 +43,6 @@ echo helixscreen-wasm-<n> > helix/RELEASE
 
 ## Running it locally
 
-`py/stage_helix.sh`, then `npm run dev` and open
-`/?engine=klipper&screen=helix`. The dev server isolates the page; on
+`py/stage_helix.sh`, then `npm run dev` and open `/`. The dev server isolates the page; on
 kilnos.org a service worker does (`src/site/coi-sw.js`, `src/coi.ts`). It
 needs a browser with JSPI (Chrome 137 or later).
