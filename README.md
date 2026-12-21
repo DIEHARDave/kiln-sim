@@ -222,13 +222,28 @@ qemu/flsun_t1_image.sh <out>/klipper.bin t1-flash.bin
 KILN_VCLOCK=/tmp/t1.vclock ICOUNT=shift=0,align=off,sleep=on qemu/run_flsun_t1.sh t1-flash.bin
 ```
 
-`py/config/t1-stage-a.cfg` is the first config (no motion yet): with
+`py/config/t1-stage-a.cfg` is the first config (no motion): with
 klippy on the emulated clock (`KILN_VCLOCK`), the board configures, the
 hotend reaches 200 C and holds it, the bed heats, and `mcu_temp` reads
 35 C. DeltaKit's released image (v0.13.0-816) and one built from Kiln's
-Klipper tree both run. Next: the delta's motion (step counting on the
-three towers, the endstops and the probe from the effector's position),
-the TMC5160s on software SPI, then the page.
+Klipper tree both run.
+
+The delta: the machine counts the step pulses (rising edges with the
+driver enabled) and moves the three carriages and the extruder. It uses
+FLSun's factory calibration (delta_radius 171.22, arms 335, the towers at
+210.82, 329.33 and 90 degrees, position_endstop 332) and 0.009375 mm a
+step. The endstops close at the top of the towers. The effector comes
+from the carriages as in Klipper's delta kinematics, and the probe closes
+0.18 mm into a flat bed at z 0 (FLSun's z_offset -0.18). The carriages
+start 50 mm below the top and keep their places over a reset. The
+switches' changes are logged (`-D`) with the effector's position, and the
+carriages' heights and the filament moved (mm) go to the bridge's
+`motor_angle[0-3]`. Step pins send no level events. With
+`py/config/t1-stage-b.cfg` (the stock pins and calibration, no TMC5160s),
+G28 homes in two touches to X0 Y0 Z332, and PROBE at the center and at
+X60 Y40 reports contact at z -0.014 and -0.010, within one tower step of
+the bed. Next: the TMC5160s on software SPI (and their double-edge
+stepping), then the page.
 
 ### In the browser
 
