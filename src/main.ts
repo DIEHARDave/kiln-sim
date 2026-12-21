@@ -410,14 +410,6 @@ const kilnConfig = deltaProfile
   settingRow('Speed', segment(SPEEDS.map((v) => [String(v), `${v}×`] as const),
     () => String(speed), (v) => setSpeed(Number(v)), 'Simulation speed'),
     emulated ? "What the printer's time aims for against the wall clock (it runs as fast as it can when it can't)" : '');
-  const pause = document.createElement('button');
-  pause.type = 'button';
-  pause.className = 'set-button';
-  const label = () => { pause.textContent = paused ? 'Resume' : 'Pause'; pause.classList.toggle('on', paused); };
-  pause.addEventListener('click', () => { paused = !paused; applyPace(); });
-  paceListeners.push(label);
-  label();
-  settingRow('Simulation', pause, emulated ? 'Holds the whole printer still: firmware, klippy and its clock' : '');
   {
     const row = settingRow('HelixScreen', segment(HELIX_VERSIONS, () => helixVersion, (v) => {
       helixVersion = v as HelixVersion;
@@ -459,6 +451,25 @@ const kilnConfig = deltaProfile
   const v = document.getElementById('sim-version') as HTMLElement;
   v.textContent = `v${__SIM_VERSION__}`;
   v.title = `Kiln printer simulator ${__SIM_VERSION__}, ${__SIM_COMMIT__}`;
+}
+
+// The pause button (top bar, by the power button): holds the whole printer
+// still (on an emulated printer the boards wait on klippy, so the firmware,
+// klippy and its clock all stop)
+{
+  const btn = document.getElementById('sim-pause') as HTMLButtonElement;
+  const PAUSE = '<path d="M9 5v14M15 5v14"/>';
+  const PLAY = '<path d="M8 5l11 7-11 7z"/>';
+  const mark = () => {
+    btn.querySelector('svg')!.innerHTML = paused ? PLAY : PAUSE;
+    btn.classList.toggle('on', paused);
+    btn.setAttribute('aria-pressed', String(paused));
+    btn.title = paused ? 'Resume the simulation' : 'Pause the simulation: the whole printer holds still';
+  };
+  btn.hidden = powerOff;
+  btn.addEventListener('click', () => { paused = !paused; applyPace(); });
+  paceListeners.push(mark);
+  mark();
 }
 
 // The power button (power.ts): pull the plug on the printer, the
