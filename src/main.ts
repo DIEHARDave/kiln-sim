@@ -47,6 +47,12 @@ const SITE = import.meta.env.VITE_SITE === '1';
 // (src/emu/klipper.worker.ts); on any page, in a browser with JSPI. Its
 // files (Pyodide, about 4 MB compressed) load only then
 const wantKlipper = params.get('engine') === 'klipper';
+// its main board's motors: &motors=foc the real motor control (SimpleFOC,
+// stage C) on a motor plant, &plant=model on Kiln's own motor model; else
+// the demo, Kiln's step glue on ideal motors
+const motorsMode: 'demo' | 'foc' = params.get('motors') === 'foc' || params.get('plant') === 'model' ? 'foc' : 'demo';
+const motorsLabel = motorsMode === 'demo' ? 'ideal motors (demo)'
+  : params.get('plant') === 'model' ? "motor control on Kiln's motor model" : 'motor control on a fast motor model';
 const klipperEngine = wantKlipper && klipperSupported();
 const emulated = klipperEngine || (!SITE && params.get('engine') === 'emulated');
 if (SITE) {
@@ -185,7 +191,7 @@ function updateEmuReadout(e: EmulatedPrinter): void {
   const state = emuStage || String(st?.state ?? 'starting');
   const turns = e.angles.map((a) => a / (Math.PI * 2));
   readout.innerHTML = `
-    <div><span>Firmware</span><b>${klipperEngine ? "3 MCUs, Klipper's code" : '3 MCUs, emulated'}</b><small>${state}</small></div>
+    <div><span>Firmware</span><b>${klipperEngine ? "3 MCUs, Klipper's code" : '3 MCUs, emulated'}</b><small>${klipperEngine ? `${state}; ${motorsLabel}` : state}</small></div>
     <div><span>Motor A</span><b>${turns[0].toFixed(3)} rev</b></div>
     <div><span>Motor B</span><b>${turns[1].toFixed(3)} rev</b></div>
     <div><span>Motor Z</span><b>${turns[2].toFixed(3)} rev</b></div>
@@ -274,8 +280,7 @@ if (klipperEngine && emu && klippy) {
   ksession = startKlipperSession({
     pyodide: new URL(`${import.meta.env.BASE_URL}pyodide/`, location.href).href,
     speed,
-    // &plant=model: the motors on Kiln's own motor model (slow, for
-    // debugging motor control); else the fast plant
+    motors: motorsMode,
     plantModel: params.get('plant') === 'model',
     onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
     onLog: log,

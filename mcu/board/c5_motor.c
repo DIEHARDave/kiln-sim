@@ -10,6 +10,11 @@
 // glue wrote the period before (pwm_delay 1), and the sense reads its
 // phase currents in the board's 10 A / 4096 steps.
 //
+// The demo build (mcu/build.sh: SIM_CONTROL_HZ=2000, sim_demo.c in place
+// of SimpleFOC, stage C's period and the model) runs the control call at
+// 2 kHz; the zero measurement and motor_probe's counts stay in the
+// board's own time (51 ms; 50 us periods), the dictionary the same.
+//
 // Copyright (C) 2026  Hunter Laux
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -30,9 +35,17 @@
 #define EXPORT
 #endif
 
-#define CONTROL_HZ 20000
+#define BOARD_HZ 20000 // the board's PWM and control rate
+#ifdef SIM_CONTROL_HZ
+#define CONTROL_HZ SIM_CONTROL_HZ
+#else
+#define CONTROL_HZ BOARD_HZ
+#endif
+_Static_assert(BOARD_HZ % CONTROL_HZ == 0 && CONFIG_CLOCK_FREQ % CONTROL_HZ == 0,
+               "the control rate divides the board's");
+#define BOARD_PER_CONTROL (BOARD_HZ / CONTROL_HZ) // board periods per control call
 #define PERIOD_TICKS (CONFIG_CLOCK_FREQ / CONTROL_HZ)
-#define CAL_SAMPLES 1024 // the zero measurement: 51 ms of periods, as the board's
+#define CAL_SAMPLES (1024 / BOARD_PER_CONTROL) // the zero measurement: 51 ms, as the board's
 // The board's probe limits (in its 300 MHz timer's ticks)
 #define PWM_PERIOD 15000
 #define WINDOW_MIN 750
@@ -91,10 +104,14 @@ control_event(struct timer *t)
     uint32_t sample_clock = t->waketime;
     if (st.cal_count < CAL_SAMPLES)
         st.cal_count++;
-    if (probe.state == PROBE_RUN && ++probe.count > probe.settle) {
-        probe.used++;
-        if (probe.count >= (uint32_t)probe.settle + probe.periods)
-            probe_finish(PROBE_OK);
+    // (counted in the board's 50 us periods, as the host sizes them)
+    if (probe.state == PROBE_RUN) {
+        probe.count += BOARD_PER_CONTROL;
+        if (probe.count > probe.settle) {
+            probe.used += BOARD_PER_CONTROL;
+            if (probe.count >= (uint32_t)probe.settle + probe.periods)
+                probe_finish(PROBE_OK);
+        }
     }
     stepglue_control(sample_clock);
     // the motors for one period, on the previous period's duties

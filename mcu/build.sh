@@ -36,6 +36,80 @@ declare -A KCONF=([main]=creator5-mainboard-stageb [eboard]=creator5-eboard [hea
 declare -A DICT=([main]=mainboard-stageb [eboard]=eboard [heater]=heaterboard)
 mkdir -p "$DEST"
 
+# One board's WebAssembly module from its native build's sources: board,
+# build dir, variant (one; the main board's demo or foc), C flags
+link_variant() {
+    local b=$1 W=$2 v=$3 CFLAGS=$4
+    local VW=$W/wasm-$v name=$b vflags=""
+    [ "$v" = foc ] && name=$b-foc
+    [ "$v" = demo ] && vflags="-DSIM_CONTROL_HZ=2000"
+    mkdir -p "$VW"
+    local objs=() o rel src obj
+    while read -r o; do
+        rel=${o#"$W/native/"}
+        src=$W/tree/${rel%.o}.c
+        obj=$VW/$(echo "$rel" | tr / _)
+        # sched.c: run_tasks kept out of sched_main, whose setjmp makes
+        # Emscripten send every call in it through JS (invoke_*): the
+        # scheduler's loop then calls irq_wait and irq_poll directly
+        local fl=""
+        [ "$rel" = src/sched.o ] && fl=-fno-inline
+        # the demo: the glue's stage C calls to sim_demo.c's (only here)
+        [ "$v" = demo ] && [ "$rel" = src/stepglue/stepglue.o ] && \
+            fl="-Dstagec_create=sim_demo_stagec_create -Dstagec_run=sim_demo_stagec_run -Dstagec_voltage=sim_demo_stagec_voltage"
+        # shellcheck disable=SC2086
+        emcc $CFLAGS $vflags $fl -c "$src" -o "$obj" &
+        objs+=("$obj")
+    done < <(find "$W/native/src" -name '*.o' | sort)
+    # The main board's motors. The demo: sim_demo.c. Else the C++: Kiln's
+    # SimpleFOC side of the step glue, SimpleFOC itself (pinned and
+    # patched, firmware/builds/simplefoc: Kiln's tools/fetch_simplefoc.sh)
+    # with Kiln's Arduino shim, as Kiln's firmware.mk builds them, and the
+    # motor model
+    if [ "$v" = demo ]; then
+        # shellcheck disable=SC2086
+        emcc $CFLAGS $vflags -I$HERE/board -c "$HERE/board/sim_demo.c" -o "$VW/sim_demo.o" &
+        objs+=("$VW/sim_demo.o")
+    elif [ "$v" = foc ]; then
+        local FOC=$SIMPLEFOC/Arduino-FOC/src DRV=$SIMPLEFOC/Arduino-FOC-drivers/src
+        local CXXFLAGS="-std=c++17 -O2 -fno-exceptions -fno-rtti -fno-threadsafe-statics
+ -DSIMPLEFOC_DISABLE_DEBUG -I$MOTOR/shim -I$FOC -I$DRV -I$MOTOR/stepglue -I$MOTOR/stagec
+ -I$MOTOR/sim -I$HERE/board"
+        for src in "$FOC"/common/base_classes/FOCMotor.cpp "$FOC"/common/base_classes/CurrentSense.cpp \
+                   "$FOC"/common/base_classes/Sensor.cpp "$FOC"/common/foc_utils.cpp \
+                   "$FOC"/common/lowpass_filter.cpp "$FOC"/common/pid.cpp "$FOC"/common/time_utils.cpp \
+                   "$FOC"/communication/SimpleFOCDebug.cpp "$FOC"/StepperMotor.cpp \
+                   "$FOC"/drivers/StepperDriver4PWM.cpp "$FOC"/current_sense/GenericCurrentSense.cpp \
+                   "$FOC"/sensors/GenericSensor.cpp \
+                   "$DRV"/encoders/MXLEMMING_observer/MXLEMMINGObserverSensor.cpp \
+                   "$MOTOR"/shim/arduino_shim.cpp "$MOTOR"/stepglue/stepglue_foc.cpp \
+                   "$MOTOR"/stagec/stagec_foc.cpp "$MOTOR"/sim/hybrid_stepper.cpp \
+                   "$HERE"/board/sim_plant.cpp; do
+            obj=$VW/cxx_$(basename "${src%.cpp}").o
+            # shellcheck disable=SC2086
+            em++ $CXXFLAGS -c "$src" -o "$obj" &
+            objs+=("$obj")
+        done
+    fi
+    wait
+    # shellcheck disable=SC2086
+    emcc $CFLAGS -c "$W/native/compile_time_request.c" -o "$VW/ctr.o"
+    local exports=_wasm_main,_wasm_grant,_wasm_now,_wasm_rx,_wasm_tx,_wasm_events,_wasm_events_lost,_wasm_set_input,_wasm_set_adc,_wasm_get_output,_malloc,_free
+    grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && exports+=,_wasm_motor_position,_wasm_motor_on,_wasm_motor_angle,_wasm_plant_model
+    grep -q '^CONFIG_SIM_FREQCOUNT=y' "$W/.config" && exports+=,_wasm_set_freq
+    # Asyncify: only the scheduler's path to irq_wait (the one place a board
+    # waits for the host) and command_reset unwind; the timer code (the
+    # motor control) needs no instrumentation
+    local noasync="['irq_poll','timer_dispatch_many','sched_timer_dispatch','*_event','FOCMotor::*','StepperMotor::*','Sensor::*','GenericSensor::*','MXLEMMINGObserverSensor::*','GenericCurrentSense::*','StepperDriver4PWM::*','stagec_*','stepglue_*','trsync_*','trigger_analog_update']"
+    # shellcheck disable=SC2086
+    em++ -O2 ${MCU_LDFLAGS:-} "${objs[@]}" "$VW/ctr.o" \
+        -sASYNCIFY "-sASYNCIFY_REMOVE=$noasync" -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKlipperMcu \
+        -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=262144 \
+        -sEXPORTED_FUNCTIONS=$exports \
+        -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF64,ccall \
+        -o "$DEST/$name.mjs"
+}
+
 build_board() {
     local b=$1 W=$HERE/../build/mcu/$1
     local kconf=$KILN/klipper/mcu-configs/${KCONF[$b]}.mainline.config
@@ -50,6 +124,11 @@ build_board() {
     cp "$HERE"/board/*.c "$HERE"/board/*.h "$HERE/board/Kconfig" "$HERE/board/Makefile" "$W/tree/src/simulator/"
     python3 "$HERE/gen_board.py" "$dict" > "$W/tree/src/simulator/board_dict.c"
     mkdir -p "$W/tree/src/stepglue"
+    # the demo maps these calls of the glue (sim_demo.c): they must be there
+    local fn
+    for fn in stagec_create stagec_run stagec_voltage; do
+        grep -q "$fn(ch, " "$MOTOR/stepglue/stepglue.c" || { echo "stepglue.c no longer calls $fn" >&2; exit 1; }
+    done
     for f in stepglue/stepglue.c stepglue/stepglue_klipper.c stagec/stagec.c \
              stepglue/stepglue.h stepglue/stepglue_hw.h stepglue/stepglue_klipper.h \
              stepglue/stepglue_foc.h stagec/stagec.h stagec/stagec_foc.h; do
@@ -90,65 +169,21 @@ build_board() {
         extra="-I$W/tree/src/stepglue -DSTEPGLUE_VPIN_BASE=192 -DSTEPGLUE_STAGEC=1"
     local CFLAGS="-std=gnu11 -O2 -Wall -Wno-unused-function -ffunction-sections -fdata-sections
  -fno-delete-null-pointer-checks -Wno-unknown-attributes -I$W/native/ -I$W/tree/src -I$W/native/board-generic/ $extra"
-    mkdir -p "$W/wasm"
-    local objs=() o rel src obj
-    while read -r o; do
-        rel=${o#"$W/native/"}
-        src=$W/tree/${rel%.o}.c
-        obj=$W/wasm/$(echo "$rel" | tr / _)
-        # sched.c: run_tasks kept out of sched_main, whose setjmp makes
-        # Emscripten send every call in it through JS (invoke_*): the
-        # scheduler's loop then calls irq_wait and irq_poll directly
-        local fl=""
-        [ "$rel" = src/sched.o ] && fl=-fno-inline
-        # shellcheck disable=SC2086
-        emcc $CFLAGS $fl -c "$src" -o "$obj" &
-        objs+=("$obj")
-    done < <(find "$W/native/src" -name '*.o' | sort)
-    # The main board's C++: Kiln's SimpleFOC side of the step glue, SimpleFOC
-    # itself (pinned and patched, firmware/builds/simplefoc: Kiln's
-    # tools/fetch_simplefoc.sh) with Kiln's Arduino shim, as Kiln's
-    # firmware.mk builds them, and the motor model
-    if grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config"; then
-        local FOC=$SIMPLEFOC/Arduino-FOC/src DRV=$SIMPLEFOC/Arduino-FOC-drivers/src
-        local CXXFLAGS="-std=c++17 -O2 -fno-exceptions -fno-rtti -fno-threadsafe-statics
- -DSIMPLEFOC_DISABLE_DEBUG -I$MOTOR/shim -I$FOC -I$DRV -I$MOTOR/stepglue -I$MOTOR/stagec
- -I$MOTOR/sim -I$HERE/board"
-        for src in "$FOC"/common/base_classes/FOCMotor.cpp "$FOC"/common/base_classes/CurrentSense.cpp \
-                   "$FOC"/common/base_classes/Sensor.cpp "$FOC"/common/foc_utils.cpp \
-                   "$FOC"/common/lowpass_filter.cpp "$FOC"/common/pid.cpp "$FOC"/common/time_utils.cpp \
-                   "$FOC"/communication/SimpleFOCDebug.cpp "$FOC"/StepperMotor.cpp \
-                   "$FOC"/drivers/StepperDriver4PWM.cpp "$FOC"/current_sense/GenericCurrentSense.cpp \
-                   "$FOC"/sensors/GenericSensor.cpp \
-                   "$DRV"/encoders/MXLEMMING_observer/MXLEMMINGObserverSensor.cpp \
-                   "$MOTOR"/shim/arduino_shim.cpp "$MOTOR"/stepglue/stepglue_foc.cpp \
-                   "$MOTOR"/stagec/stagec_foc.cpp "$MOTOR"/sim/hybrid_stepper.cpp \
-                   "$HERE"/board/sim_plant.cpp; do
-            obj=$W/wasm/cxx_$(basename "${src%.cpp}").o
-            # shellcheck disable=SC2086
-            em++ $CXXFLAGS -c "$src" -o "$obj" &
-            objs+=("$obj")
-        done
-    fi
-    wait
-    # shellcheck disable=SC2086
-    emcc $CFLAGS -c "$W/native/compile_time_request.c" -o "$W/wasm/ctr.o"
-    local exports=_wasm_main,_wasm_grant,_wasm_now,_wasm_rx,_wasm_tx,_wasm_events,_wasm_events_lost,_wasm_set_input,_wasm_set_adc,_wasm_get_output,_malloc,_free
-    grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && exports+=,_wasm_motor_position,_wasm_motor_on,_wasm_motor_angle,_wasm_plant_model
-    grep -q '^CONFIG_SIM_FREQCOUNT=y' "$W/.config" && exports+=,_wasm_set_freq
-    # Asyncify: only the scheduler's path to irq_wait (the one place a board
-    # waits for the host) and command_reset unwind; the timer code (the
-    # motor control at 20 kHz) needs no instrumentation
-    local noasync="['irq_poll','timer_dispatch_many','sched_timer_dispatch','*_event','FOCMotor::*','StepperMotor::*','Sensor::*','GenericSensor::*','MXLEMMINGObserverSensor::*','GenericCurrentSense::*','StepperDriver4PWM::*','stagec_*','stepglue_*','trsync_*','trigger_analog_update']"
-    # shellcheck disable=SC2086
-    em++ -O2 ${MCU_LDFLAGS:-} "${objs[@]}" "$W/wasm/ctr.o" \
-        -sASYNCIFY "-sASYNCIFY_REMOVE=$noasync" -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createKlipperMcu \
-        -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=262144 \
-        -sEXPORTED_FUNCTIONS=$exports \
-        -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF64,ccall \
-        -o "$DEST/$b.mjs"
+    # The main board twice: main (the demo: Kiln's glue at 2 kHz on ideal
+    # motors, sim_demo.c) and main-foc (SimpleFOC, stage C and the motor
+    # model, the real board's control path); the others once
+    local variants=(one)
+    grep -q '^CONFIG_SIM_C5_MOTORS=y' "$W/.config" && variants=(demo foc)
+    local v
+    for v in "${variants[@]}"; do
+        link_variant "$b" "$W" "$v" "$CFLAGS"
+    done
     cp "$W/native/klipper.dict" "$DEST/$b.dict"
-    echo "$b: Kiln $(git -C "$KILN" rev-parse --short HEAD), Klipper $(git -C "$KLIPPER" describe --always --tags 2>/dev/null), real dict $(basename "$DICTS")/${DICT[$b]}.dict, emcc $(emcc --version | head -1 | sed 's/.*) //')" >> "$DEST/BUILD.txt.new"
+    local names=("$b") n
+    [ "$b" = main ] && names+=("$b-foc")
+    for n in "${names[@]}"; do
+        echo "$n: Kiln $(git -C "$KILN" rev-parse --short HEAD), Klipper $(git -C "$KLIPPER" describe --always --tags 2>/dev/null), real dict $(basename "$DICTS")/${DICT[$b]}.dict, emcc $(emcc --version | head -1 | sed 's/.*) //')"
+    done >> "$DEST/BUILD.txt.new"
 }
 
 rm -f "$DEST/BUILD.txt.new"
@@ -157,7 +192,7 @@ for b in "${BOARDS[@]}"; do
     build_board "$b"
 done
 # the boards not rebuilt keep their lines
-for b in main eboard heater; do
+for b in main main-foc eboard heater; do
     grep -q "^$b: " "$DEST/BUILD.txt.new" || grep "^$b: " "$DEST/BUILD.txt" >> "$DEST/BUILD.txt.new" 2>/dev/null || true
 done
 sort -o "$DEST/BUILD.txt" "$DEST/BUILD.txt.new"

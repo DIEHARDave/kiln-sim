@@ -24,17 +24,20 @@ const W = path.join(SIM, 'src/mcu/wasm');
  * @param {object} [o]
  * @param {(s: string) => void} [o.log]  klippy's and the boards' output
  * @param {(s: string) => void} [o.onResponse]  every G-code response line
- * @param {boolean} [o.model]  the motors on Kiln's own model (slow) instead of the fast plant
+ * @param {'demo'|'foc'} [o.motors]  the main board: Kiln's glue on ideal motors (demo, the default)
+ *   or SimpleFOC and stage C on a motor plant (foc)
+ * @param {boolean} [o.model]  foc on Kiln's own motor model (slow) instead of the fast plant
  */
-export async function startPrinter({ log = () => {}, onResponse = () => {}, model = false } = {}) {
-  const board = async (name) => WasmBoard.create({
+export async function startPrinter({ log = () => {}, onResponse = () => {}, motors = 'demo', model = false } = {}) {
+  if (model) motors = 'foc';
+  const board = async (name, file = name) => WasmBoard.create({
     name,
-    factory: (await import(path.join(W, `${name}.mjs`))).default,
+    factory: (await import(path.join(W, `${file}.mjs`))).default,
     dict: JSON.parse(fs.readFileSync(path.join(W, `${name}.dict`))),
-    module: await WebAssembly.compile(fs.readFileSync(path.join(W, `${name}.wasm`))),
+    module: await WebAssembly.compile(fs.readFileSync(path.join(W, `${file}.wasm`))),
     log: (s) => log(`[${name}] ${s}`),
   });
-  const main = await board('main'), eboard = await board('eboard'), heater = await board('heater');
+  const main = await board('main', motors === 'foc' ? 'main-foc' : 'main'), eboard = await board('eboard'), heater = await board('heater');
   main.setPlantModel(model);
   const py = await loadPyodide({ stdout: (s) => !s.startsWith('Stats') && log(`[klippy] ${s}`) });
   await py.loadPackage(['cffi', 'jinja2']);

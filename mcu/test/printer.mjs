@@ -30,10 +30,13 @@ const head = () => p.world.position();
 let shutdown = '';
 let readies = 0;
 const responses = [];
-// --model: the motors on Kiln's own model instead of the fast plant
+// --foc: the main board's real motor control (SimpleFOC, stage C) on the
+// fast motor plant; --model: on Kiln's own motor model. Else the demo board
 const useModel = process.argv.includes('--model');
-console.log(`motors: ${useModel ? "Kiln's model" : 'the fast plant'}`);
+const motors = useModel || process.argv.includes('--foc') ? 'foc' : 'demo';
+console.log(`motors: ${motors === 'demo' ? "demo (Kiln's glue, ideal motors)" : useModel ? "SimpleFOC on Kiln's model" : 'SimpleFOC on the fast plant'}`);
 p = await startPrinter({
+  motors,
   model: useModel,
   log: process.env.VERBOSE ? (s) => console.log(s) : () => {},
   onResponse: (s) => {
@@ -77,6 +80,19 @@ for (const [x, y] of [[10, 200], [250, 20], [10, 20], [130, 130]]) {
   check(ok(r) && !shutdown && near(h[0], x, 0.1) && near(h[1], y, 0.1),
     `travel to ${x}, ${y} at 600 mm/s${shutdown ? `: ${shutdown}` : ''}`);
   if (shutdown) process.exit(1);
+}
+
+// The X motor's status from its board: energized near its run current
+// (1.8 A; the trip is 2.5 A), no stall or fallback; stage C closed its loop on the real
+// control path (foc), and never on the demo's ideal motors
+r = await gcode('MOTOR_STATUS STEPPER=stepper_x');
+{
+  const st = r.join(' ');
+  const peak = +(/peak ([\d.]+) A/.exec(st)?.[1] ?? 0);
+  const handovers = +(/handovers (\d+)/.exec(st)?.[1] ?? -1);
+  check(ok(r) && /energized/.test(st) && peak >= 1.5 && peak <= 2.0 && /fallbacks 0, stalls 0/.test(st)
+        && (motors === 'foc' ? handovers > 0 : handovers === 0),
+    `MOTOR_STATUS X: energized, peak ${peak} A, ${handovers} stage C handovers, no fallback or stall`);
 }
 
 r = await gcode('T0');

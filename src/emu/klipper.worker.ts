@@ -15,6 +15,7 @@ import { C5World } from './world.js';
 import { C5Thermal } from './thermal.js';
 import klippyZip from '../kiln/klippy.zip?url';
 import mainWasm from '../mcu/wasm/main.wasm?url';
+import mainFocWasm from '../mcu/wasm/main-foc.wasm?url';
 import eboardWasm from '../mcu/wasm/eboard.wasm?url';
 import heaterWasm from '../mcu/wasm/heater.wasm?url';
 import mainDict from '../mcu/wasm/main.dict?raw';
@@ -22,7 +23,7 @@ import eboardDict from '../mcu/wasm/eboard.dict?raw';
 import heaterDict from '../mcu/wasm/heater.dict?raw';
 
 export type ToKlipper =
-  | { kind: 'start'; pyodide: string; speed: number; plantModel?: boolean }
+  | { kind: 'start'; pyodide: string; speed: number; motors: 'demo' | 'foc'; plantModel?: boolean }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'speed'; speed: number };
@@ -57,8 +58,15 @@ function writeFile(name: string, text: string) {
   pyFS.writeFile(`${GCODES}/${name}`, text);
 }
 
-const BOARDS = [
-  { name: 'main', path: '/dev/ttyS2', load: () => import('../mcu/wasm/main.mjs'), wasm: mainWasm, dict: mainDict },
+// The main board: demo (Kiln's glue on ideal motors, the default) or foc
+// (SimpleFOC, stage C, the motor plant: mcu/build.sh). Only the one used
+// is fetched
+const MAIN = {
+  demo: { load: () => import('../mcu/wasm/main.mjs'), wasm: mainWasm },
+  foc: { load: () => import('../mcu/wasm/main-foc.mjs'), wasm: mainFocWasm },
+};
+const boardsFor = (motors: 'demo' | 'foc') => [
+  { name: 'main', path: '/dev/ttyS2', ...MAIN[motors], dict: mainDict },
   { name: 'eboard', path: '/dev/ttyS5', load: () => import('../mcu/wasm/eboard.mjs'), wasm: eboardWasm, dict: eboardDict },
   { name: 'heater', path: '/dev/ttyS4', load: () => import('../mcu/wasm/heater.mjs'), wasm: heaterWasm, dict: heaterDict },
 ];
@@ -67,7 +75,7 @@ async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
   speed = m.speed;
   const log = (text: string) => post({ kind: 'log', text });
   post({ kind: 'stage', text: 'Starting the three boards…' });
-  const boards = await Promise.all(BOARDS.map(async (b) => ({
+  const boards = await Promise.all(boardsFor(m.motors).map(async (b) => ({
     path: b.path,
     board: await WasmBoard.create({
       name: b.name,
