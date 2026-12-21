@@ -7,6 +7,7 @@
 import { KilnBoard, LOCKSTEP } from './kilnboard.js';
 import type { FromWorker, ToWorker } from './klippy.worker';
 import type { Status } from '../sim/moonraker';
+import type { DiskFiles } from './disk';
 
 const QEMU_JS = '/qemu/qemu-system-arm.js';
 
@@ -16,6 +17,10 @@ export interface SessionOptions {
   boards?: { machine: string; image: string; path: string }[]; // the printer's other MCUs
   config: string;              // klippy's config, a path in the bundle
   speed: number;               // printer seconds per wall second, at most (as fast as it goes when it can't)
+  bridge?: boolean;            // serve klippy's API to a real Moonraker (server/bridge.py), when it runs
+  hostname?: string;           // klippy's host name (what Moonraker and HelixScreen see)
+  printerName?: string;        // the name Moonraker's clients show (bridged only)
+  disk?: DiskFiles;            // back on after a power cut: the disk as the plug left it (disk.ts)
   onStage?: (s: string) => void;
   onLog?: (s: string) => void;
   onResponse?: (s: string) => void;
@@ -32,6 +37,9 @@ export interface Session {
   addFile(name: string, text: string): void;  // into klippy's virtual_sdcard
   time(): number;              // the printer's time (s)
   setSpeed(speed: number): void;
+  setPaused(paused: boolean): void;
+  /** Pull the plug: the disk as it is (the session is dead after) */
+  powerOff(): Promise<DiskFiles>;
 }
 
 export async function startSession(o: SessionOptions): Promise<Session> {
@@ -64,9 +72,12 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'status') o.onStatus?.(m.status);
     else if (m.kind === 'exit') o.onExit?.(m.result);
     else if (m.kind === 'world') o.onWorld?.(m);
+    else if (m.kind === 'disk') onDisk?.(m.files);
   };
+  let onDisk: ((f: DiskFiles) => void) | null = null;
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
-         config: o.config, speed: o.speed, origin: location.origin });
+         config: o.config, speed: o.speed, origin: location.origin,
+         bridge: o.bridge, hostname: o.hostname, printerName: o.printerName, disk: o.disk });
   return {
     board,
     boards: Object.fromEntries(specs.map((sp, i) => [sp.machine, all[i].board])),
@@ -74,5 +85,10 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     addFile: (name, text) => send({ kind: 'file', name, text }),
     time: () => board.parkTime() / 1e9,
     setSpeed: (speed) => send({ kind: 'speed', speed }),
+    setPaused: (paused) => send({ kind: 'pause', paused }),
+    powerOff: () => new Promise((resolve) => {
+      onDisk = (files) => { worker.terminate(); resolve(files); };
+      send({ kind: 'power-off' });
+    }),
   };
 }

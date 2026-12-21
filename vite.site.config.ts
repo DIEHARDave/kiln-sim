@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { pyodideAssets } from './vite.pyodide';
+import { simVersion } from './vite.version';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -51,7 +52,7 @@ export default defineConfig({
     },
   ],
   worker: { format: 'es' },
-  define: { 'import.meta.env.VITE_SITE': JSON.stringify('1') },
+  define: { 'import.meta.env.VITE_SITE': JSON.stringify('1'), ...simVersion() },
   build: {
     outDir: 'dist-site',
     emptyOutDir: true,

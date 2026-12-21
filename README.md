@@ -68,6 +68,20 @@ localhost); where neither works the sim's own touchscreen takes its place.
 - The readout over the 3D view shows the CoreXY motors' turn and step
   rates and, on the Creator 5, the belt speed against Kiln's open-loop
   speed cap.
+- The right column is cards (`src/cards.ts`; the top bar's **Cards**
+  menu shows, hides and folds them): the screen, klippy's **Console**,
+  **Simulator Settings** (speed, pause, and on an emulated printer its
+  config and, with `server/`, the HelixScreen version), the motor model.
+  Pause holds the whole printer: the boards wait on klippy, so firmware,
+  klippy and the printer's clock all stop.
+- The top bar shows the page's version and build commit, and on the
+  Klipper and emulated printers a power button: it pulls the plug. The
+  printer stops dead mid-move with no shutdown, and what its disk held
+  (`~/printer_data`, the G-code files: `src/emu/disk.ts`) is kept in the
+  browser (`src/power.ts`) until it is plugged back in, when it boots on
+  that disk. Off stays off across a reload. On the FLSun deltas Kiln's
+  power-loss recovery then offers the interrupted print
+  (`RESUME_INTERRUPTED`), as on the printer.
 
 ## The motor model
 
@@ -313,6 +327,19 @@ reports contact at z 0.000 and -0.008, G1 E10 moves 10 mm, and DUMP_TMC
 reads version 0x21. In the page, `/?engine=emulated&printer=flsunv400`
 runs it (the same view, scaled by its geometry); G28 homes to Z417 and a
 square at Z40 prints.
+
+The deltas run Kiln OS's config of that printer by default (its
+`PRINT_START`, macros and extras, from a Kiln OS tree with the FLSun
+printers: `py/kiln_flsun_config.py`, `KILN_FLSUN=<tree> py/stage.sh`);
+`&config=stock` runs the stock hardware config. The page gives klippy the
+printer's stock host name (`FLSunT1Pro`, `flsun-v400`).
+
+With `server/` running (`docker compose -f server/docker-compose.yml up -d
+--build`, `server/README.md`), an emulated printer also has a real
+Moonraker on the LAN (:7125, OctoPrint-compatible: OrcaSlicer's **Upload
+and Print** starts the print in the tab) and the real HelixScreen in its
+bezel. Without it the page is as before; the kilnos.org build never
+looks for it.
 
 ### In the browser
 
