@@ -330,7 +330,10 @@ async function showHelix(session: KlipperSession) {
     return;
   }
   const canvas = document.createElement('canvas');
-  canvas.id = 'helix-screen';
+  // SDL 2's Emscripten window is the element "#canvas" (SDL_emscriptenvideo.c,
+  // no hint to change it in SDL 2): it hangs its mouse, touch and resize
+  // handlers there, so any other id draws but never gets a click
+  canvas.id = 'canvas';
   canvas.width = 800;
   canvas.height = 480;
   canvas.tabIndex = 0;
