@@ -176,6 +176,11 @@ check(true, `klippy ready on the three boards (printer time ${p.now().toFixed(1)
         && thumb.status === 200 && thumb.type === 'image/png' && !listed.some((f) => f.path.includes('.thumbs')),
     `files: copy announced, metadata ${meta?.result?.slicer} ${meta?.result?.estimated_time} s ${meta?.result?.filament_type}, thumbnail ${thumb.status}, .thumbs hidden`);
 
+  // the temperature store holds the idle printer's last 20 minutes at once
+  const temps = await rpc('server.temperature_store');
+  check(temps?.result?.extruder?.temperatures?.length >= 1199 && temps?.result?.heater_bed?.targets?.every((v) => v === 0),
+    `temperature store: ${temps?.result?.extruder?.temperatures?.length} extruder samples at ${temps?.result?.extruder?.temperatures?.[0]} °C`);
+
   // Spoolman behind Moonraker: status, the active spool, the proxy
   const sst = await rpc('server.spoolman.status');
   const spools = await rpc('server.spoolman.proxy', { request_method: 'GET', path: '/v1/spool?limit=1000' });

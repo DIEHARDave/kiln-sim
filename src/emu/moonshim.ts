@@ -223,6 +223,7 @@ export class MoonShim implements StoreClient {
         setTimeout(() => store.host.hostEvent?.('moonraker'), 300);
         return 'ok';
       case 'server.temperature_store': {
+        store.seedTemps();
         const out: Json = {};
         for (const [k, v] of store.temps) out[k] = p.include_monitors === false ? { temperatures: v.temperatures } : v;
         return out;

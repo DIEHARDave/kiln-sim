@@ -387,13 +387,31 @@ export class MoonStore {
     };
   }
 
-  private tick() {
-    // temperature store: one sample a second
+  /**
+   * The temperature store's series for heaters and sensors it has none for
+   * yet: the printer sat idle before the page came, so Moonraker's store
+   * already holds its last 20 minutes, flat at the first reading, heaters
+   * off (asked before the first sample, too: HelixScreen's chart at connect)
+   */
+  seedTemps(): void {
     for (const name of this.tempObjects) {
       const s = this.status[name];
-      if (!s || typeof s.temperature !== 'number') continue;
-      let t = this.temps.get(name);
-      if (!t) this.temps.set(name, (t = { temperatures: [], targets: [], powers: [] }));
+      if (this.temps.has(name) || !s || typeof s.temperature !== 'number') continue;
+      const n = TEMP_STORE - 1;
+      this.temps.set(name, {
+        temperatures: Array(n).fill(Math.round((s.temperature as number) * 100) / 100),
+        targets: Array(n).fill(0), powers: Array(n).fill(0),
+      });
+    }
+  }
+
+  private tick() {
+    // temperature store: one sample a second
+    this.seedTemps();
+    for (const name of this.tempObjects) {
+      const s = this.status[name];
+      const t = this.temps.get(name);
+      if (!s || !t || typeof s.temperature !== 'number') continue;
       t.temperatures.push(Math.round((s.temperature as number) * 100) / 100);
       t.targets.push(Number(s.target ?? 0));
       t.powers.push(Number(s.power ?? 0));
