@@ -23,7 +23,26 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SOCK = os.environ.get('DOCKER_SOCK', '/var/run/docker.sock')
 PORT = int(os.environ.get('LIMITS_PORT', '7128'))
-PREFIX = 'kiln-sim-'
+# the stack's containers (docker-compose.yml's KS_PREFIX: kiln-sim- for the
+# page's, another for a second stack such as the tests'); the page names
+# them kiln-sim-*, so /stats takes and gives those names
+PREFIX = os.environ.get('KS_PREFIX', 'kiln-sim-')
+PAGE = 'kiln-sim-'
+PROJECT = os.environ.get('KS_PROJECT', 'kiln-sim-helix')
+LABEL = 'com.docker.compose.project'
+
+
+def ours(name, labels):
+    return (name.startswith(PREFIX) and name != PREFIX + 'limits'
+            and (labels or {}).get(LABEL, PROJECT) == PROJECT)
+
+
+def to_stack(name):
+    return PREFIX + name[len(PAGE):] if name.startswith(PAGE) else name
+
+
+def to_page(name):
+    return PAGE + name[len(PREFIX):] if name.startswith(PREFIX) else name
 STATE = os.environ.get('LIMITS_STATE', '/state/limits.json')
 
 # The printers' hosts, measured on the printers running Kiln OS (idle,
@@ -77,7 +96,7 @@ def containers():
     out = {}
     for c in cs or []:
         name = c['Names'][0].lstrip('/')
-        if not name.startswith(PREFIX) or name == PREFIX + 'limits':
+        if not ours(name, c.get('Labels')):
             continue
         out[name] = 'moonraker' if 'moonraker' in name else 'helix'
     return out
@@ -168,8 +187,9 @@ def watch():
                 if not line:
                     break
                 ev = json.loads(line)
-                name = ev.get('Actor', {}).get('Attributes', {}).get('name', '')
-                if name.startswith(PREFIX) and name != PREFIX + 'limits':
+                attrs = ev.get('Actor', {}).get('Attributes', {})
+                name = attrs.get('name', '')
+                if ours(name, attrs):
                     with _lock:
                         apply(_state['host'], only=name)
         except Exception as e:
@@ -192,10 +212,11 @@ def stats(names=None):
     '''The containers' load (`names`: only those), sampled side by side:
     Docker's one-shot stats take about a second each'''
     from concurrent.futures import ThreadPoolExecutor
+    names = names and [to_stack(n) for n in names]
     cs = {n: r for n, r in containers().items() if not names or n in names}
     with ThreadPoolExecutor(max_workers=len(cs) or 1) as ex:
         got = dict(zip(cs, ex.map(one_stat, cs.items())))
-    return {n: s for n, s in got.items() if s}
+    return {to_page(n): s for n, s in got.items() if s}
 
 
 def one_stat(item):

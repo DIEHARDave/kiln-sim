@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 import { defineConfig, configDefaults } from 'vitest/config';
 import { resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { pyodideDev } from './vite.pyodide';
 import { simVersion } from './vite.version';
 
@@ -17,6 +18,17 @@ const isolation = {
 // Host passes through: HelixScreen's touch checks need it (an IP, Origin
 // matching Host). The screens are framed in this cross-origin-isolated
 // page, so they carry its embedder policy too.
+// server/'s ports: the page's stack (docker-compose.yml's defaults), or
+// another's from its env file (KS_ENV=server/test.env: the tests' own, so
+// a test never takes the page's printer)
+const stack: Record<string, string> = {};
+if (process.env.KS_ENV && existsSync(process.env.KS_ENV))
+  for (const line of readFileSync(process.env.KS_ENV, 'utf8').split('\n')) {
+    const m = /^\s*(KS_\w+)=(\S*)/.exec(line);
+    if (m) stack[m[1]] = m[2];
+  }
+const port = (name: string, dflt: number) => Number(process.env[name] ?? stack[name] ?? dflt);
+
 const helixScreen = (at: string, port: number) => ({
   target: `http://127.0.0.1:${port}`,
   rewrite: (p: string) => p.replace(at.slice(0, -1), ''),
@@ -29,14 +41,15 @@ const server = {
   ...Object.fromEntries([['kiln', 7130], ['dev', 7133]].flatMap(([ver, base]) =>
     ['480x272', '1024x600', '800x480'].map((size, i) => {
       const at = `/helixscreen/${ver}/${size}/`;
-      return [at, helixScreen(at, Number(base) + i)];
+      const name = `KS_HELIX_${String(ver).toUpperCase()}_${size.toUpperCase()}`;
+      return [at, helixScreen(at, port(name, Number(base) + i))];
     }))),
-  '/kiln-bridge/': { target: 'ws://127.0.0.1:7127', ws: true },
+  '/kiln-bridge/': { target: `ws://127.0.0.1:${port('KS_BRIDGE', 7127)}`, ws: true },
   // the printer's host on the containers: limits and load (server/limits.py)
-  '/kiln-limits/': { target: 'http://127.0.0.1:7128', rewrite: (p: string) => p.replace(/^\/kiln-limits/, '') },
+  '/kiln-limits/': { target: `http://127.0.0.1:${port('KS_LIMITS', 7128)}`, rewrite: (p: string) => p.replace(/^\/kiln-limits/, '') },
   // its Moonraker's HTTP API: the G-code files (the worker's uploads, a
   // print's file)
-  '/moonraker/': { target: 'http://127.0.0.1:7125', rewrite: (p: string) => p.replace(/^\/moonraker/, '') },
+  '/moonraker/': { target: `http://127.0.0.1:${port('KS_MOONRAKER', 7125)}`, rewrite: (p: string) => p.replace(/^\/moonraker/, '') },
 };
 
 export default defineConfig({

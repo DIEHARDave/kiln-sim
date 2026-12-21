@@ -141,6 +141,22 @@ A container that starts (recreated, restarted) gets the chosen host's
 limits again. Docker can't take a limit away: Off gives the containers
 the whole server instead.
 
+## A second stack for tests
+
+Tests that drive a hidden page (a browser with no window) take the
+Moonraker their page bridges to, and the screens on it. So they get their
+own: the same compose file with `server/test.env`, other container names,
+volumes and ports (Moonraker :7225, the bridge :7227, limits :7228,
+HelixScreen :7230-7235). A dev server on it with `KS_ENV`:
+
+```sh
+docker compose --env-file server/test.env -f server/docker-compose.yml up -d --build
+KS_ENV=server/test.env npx vite --port 5174 --strictPort
+```
+
+The page's stack stays as it was; `limits.py` touches its own stack's
+containers only (by compose project).
+
 ## Limits
 
 - Moonraker trusts every client: a simulator on the LAN.
