@@ -23,6 +23,7 @@ import type { Transport } from './sim/moonraker';
 import { EmulatedPrinter, KlippyTransport, withActiveExtruder } from './emu/emuprinter';
 import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
+import { helixSupported } from './helix/helixscreen';
 
 const SPEEDS = [1, 5, 20, 100];
 
@@ -305,12 +306,58 @@ if (klipperEngine && emu && klippy) {
   let printTime = 0;
   klippy.time = () => (printTime = Math.max(printTime, emu.time));
   klippy.connect(ksession.gcode, ksession.addFile);
+  if (params.get('screen') === 'helix') void showHelix(ksession);
   for (const [name, text] of [['quick_cube_10mm.gcode', calibrationCube(cx, cy, 10, 3)],
                               ['calibration_cube_20mm.gcode', calibrationCube(cx, cy, 20, 20)]] as const)
     void klippy.call('server.files.upload', { filename: name, text });
 } else if (wantKlipper) {
   // no JSPI here: the simulated printer, and why
   panel.notify("This browser can't run Kiln OS's Klipper here (it needs WebAssembly JSPI: Chrome 137 or later). Showing the simulated printer.");
+}
+
+// Kiln's HelixScreen on the touchscreen (&screen=helix with the Klipper
+// engine): its canvas takes the bezel; the sim's own panel (speed, printer)
+// stays a click away. Fetched only here (src/helix/)
+async function showHelix(session: KlipperSession) {
+  const ok = helixSupported();
+  if (!ok.ok) {
+    panel.notify(`HelixScreen can't run on this page: ${ok.why}. Showing the sim's touchscreen.`);
+    return;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.id = 'helix-screen';
+  canvas.width = 800;
+  canvas.height = 480;
+  canvas.tabIndex = 0;
+  canvas.className = 'helix-screen';
+  canvas.setAttribute('aria-label', "HelixScreen, the printer's touchscreen");
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  const sim = [...screenHost.children] as HTMLElement[];
+  screenHost.append(canvas);
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'screen-toggle';
+  const show = (helix: boolean) => {
+    // (inline display: the panel's own styles would beat the hidden attribute)
+    canvas.style.display = helix ? '' : 'none';
+    for (const el of sim) el.style.display = helix ? 'none' : '';
+    toggle.textContent = helix ? "Show the sim's controls" : 'Show HelixScreen';
+    toggle.setAttribute('aria-pressed', String(!helix));
+  };
+  toggle.addEventListener('click', () => show(canvas.style.display === 'none'));
+  document.querySelector('.screen-note')?.replaceWith(toggle);
+  show(true);
+  const { startHelixScreen } = await import('./helix/helixscreen');
+  try {
+    await startHelixScreen({
+      canvas, session,
+      onLog: (l) => console.log('[helix]', l),
+      onStage: (st) => { if (st) klippy?.console(st, 'response'); },
+    });
+  } catch (e) {
+    show(false);
+    panel.notify(`HelixScreen didn't start: ${e}`);
+  }
 }
 
 // The emulated printer: boot the board and klippy

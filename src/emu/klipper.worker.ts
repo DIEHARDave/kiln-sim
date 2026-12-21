@@ -13,6 +13,7 @@ import { WasmBoard } from './wasmboard.js';
 import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
 import { C5Thermal } from './thermal.js';
+import { MoonShim } from './moonshim';
 import klippyZip from '../kiln/klippy.zip?url';
 import mainWasm from '../mcu/wasm/main.wasm?url';
 import mainFocWasm from '../mcu/wasm/main-foc.wasm?url';
@@ -26,7 +27,10 @@ export type ToKlipper =
   | { kind: 'start'; pyodide: string; speed: number; motors: 'demo' | 'foc'; plantModel?: boolean }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
-  | { kind: 'speed'; speed: number };
+  | { kind: 'speed'; speed: number }
+  // HelixScreen's WebSocket to Moonraker (src/helix/): a client opens,
+  // sends a JSON-RPC frame, closes
+  | { kind: 'moon'; client: number; op: 'open' | 'send' | 'close'; text?: string };
 
 export type FromKlipper =
   | { kind: 'stage'; text: string }
@@ -37,7 +41,9 @@ export type FromKlipper =
   // the printer, every 50 ms of wall time: the head (world X, Y, Z), the
   // main board's motor angles (rad), the printer's time, the toolhead
   // board's events, the tool held, its log
-  | { kind: 'world'; time: number; position: number[]; angles: number[]; events: number[][]; tool: number; log: string[] };
+  | { kind: 'world'; time: number; position: number[]; angles: number[]; events: number[][]; tool: number; log: string[] }
+  // Moonraker's side of a HelixScreen client: 'o' open, 'm' a frame, 'c' closed
+  | { kind: 'moon'; client: number; ev: 'o' | 'm' | 'c'; text?: string };
 
 // the config as the image has it (py/stage_kiln.sh)
 const CONFIG = '/home/klipper/printer_data/config/printer.cfg';
@@ -45,13 +51,72 @@ const CONFIG = '/home/klipper/printer_data/config/printer.cfg';
 const GCODES = '/home/klipper/printer_data/gcodes';
 
 const post = (m: FromKlipper) => (self as unknown as Worker).postMessage(m);
-let host: { gcode(l: string): void; run(c: string): Promise<unknown> } | null = null;
+let host: { gcode(l: string): void; run(c: string): Promise<unknown>; api(m: unknown): void } | null = null;
 const pending: string[] = [];
 let speed = 1; // printer seconds per wall second, at most
 let base = { wall: 0, emu: 0 };
 let main: WasmBoard | null = null;
 let pyFS: { mkdirTree(p: string): void; writeFile(p: string, d: string): void } | null = null;
 const pendingFiles: { name: string; text: string }[] = [];
+
+// Moonraker for HelixScreen (moonshim.ts): one per client, on klippy's API
+// connection (/dev/kiln-api). Requests carry ids of their own; the rest of
+// what klippy sends are the subscriptions' messages, for every client
+const moons = new Map<number, MoonShim>();
+const apiWaiting = new Map<number, { resolve(r: Record<string, unknown>): void; reject(e: Error): void }>();
+let apiId = 1;
+function apiCall(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (!host) return Promise.reject(new Error('Klippy Disconnected'));
+  const id = apiId++;
+  return new Promise((resolve, reject) => {
+    apiWaiting.set(id, { resolve, reject });
+    host!.api({ id, method, params });
+  });
+}
+function onApi(msg: Record<string, unknown>) {
+  const id = msg.id as number | undefined;
+  if (id !== undefined && apiWaiting.has(id)) {
+    const w = apiWaiting.get(id)!;
+    apiWaiting.delete(id);
+    if (msg.error) w.reject(new Error(String((msg.error as { message?: string }).message ?? 'klippy error')));
+    else w.resolve((msg.result ?? {}) as Record<string, unknown>);
+    return;
+  }
+  for (const m of moons.values()) m.klippyPush(msg);
+}
+// klippy's state for the clients (Moonraker's klippy notifications):
+// klippy's own info, each second while a client is open. A request that
+// goes unanswered (klippy restarting) counts as startup
+let klippyState = 'startup';
+setInterval(() => {
+  if (!moons.size || !host) return;
+  const t = setTimeout(() => setState('startup'), 3000);
+  apiCall('info', {}).then((r) => { clearTimeout(t); setState(String(r.state ?? 'startup')); },
+                           () => { clearTimeout(t); setState('startup'); });
+}, 1000);
+function setState(state: string) {
+  klippyState = state;
+  for (const m of moons.values()) m.klippyState(state);
+}
+function moonMessage(m: Extract<ToKlipper, { kind: 'moon' }>) {
+  if (m.op === 'open') {
+    moons.get(m.client)?.close();
+    const shim = new MoonShim({
+      api: apiCall,
+      fs: pyFS as unknown as ConstructorParameters<typeof MoonShim>[0]['fs'],
+      send: (text) => post({ kind: 'moon', client: m.client, ev: 'm', text }),
+    }, `moon${m.client}`);
+    moons.set(m.client, shim);
+    post({ kind: 'moon', client: m.client, ev: 'o' });
+    if (klippyState !== 'startup') shim.klippyState(klippyState);
+  } else if (m.op === 'send') {
+    void moons.get(m.client)?.handle(m.text ?? '');
+  } else {
+    moons.get(m.client)?.close();
+    moons.delete(m.client);
+  }
+}
+
 function writeFile(name: string, text: string) {
   if (!pyFS) return pendingFiles.push({ name, text });
   pyFS.mkdirTree(GCODES);
@@ -139,6 +204,7 @@ async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
     py, boards, files: {}, pace, world,
     onResponse: (text: string) => post({ kind: 'response', text }),
     onStatus: (status: Record<string, Record<string, unknown>>) => post({ kind: 'status', status }),
+    onApi,
   });
   for (const l of pending.splice(0)) host.gcode(l);
   post({ kind: 'stage', text: '' });
@@ -153,6 +219,8 @@ self.onmessage = (e: MessageEvent<ToKlipper>) => {
   else if (m.kind === 'gcode') {
     if (host) host.gcode(m.line);
     else pending.push(m.line);
+  } else if (m.kind === 'moon') {
+    moonMessage(m);
   } else if (m.kind === 'file') {
     writeFile(m.name, m.text);
   } else if (m.kind === 'speed') {

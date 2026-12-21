@@ -30,6 +30,7 @@ const head = () => p.world.position();
 let shutdown = '';
 let readies = 0;
 const apiMsgs = [];
+let moonHook = () => {};
 const responses = [];
 // --foc: the main board's real motor control (SimpleFOC, stage C) on the
 // fast motor plant; --model: on Kiln's own motor model. Else the demo board
@@ -39,7 +40,7 @@ console.log(`motors: ${motors === 'demo' ? "demo (Kiln's glue, ideal motors)" : 
 p = await startPrinter({
   motors,
   model: useModel,
-  onApi: (m) => apiMsgs.push(m),
+  onApi: (m) => { apiMsgs.push(m); moonHook(m); },
   log: process.env.VERBOSE ? (s) => console.log(s) : () => {},
   onResponse: (s) => {
     if (/MCU '.*' shutdown/.test(s) && !shutdown) shutdown = s;
@@ -73,6 +74,59 @@ check(true, `klippy ready on the three boards (printer time ${p.now().toFixed(1)
   check(info?.result?.state === 'ready' && list?.result?.objects?.includes('creator5_motor stepper_x')
         && typeof sub?.result?.status?.extruder?.temperature === 'number' && updates > 0,
     `API: info ${info?.result?.state}, ${list?.result?.objects?.length} objects, subscription ${updates} updates in 1 s`);
+}
+
+// Moonraker for the page's HelixScreen (src/emu/moonshim.ts) on the same
+// API: its own methods, klippy's through it, the status pushes HelixScreen
+// subscribes to, G-code output, Moonraker's error for an unknown method
+{
+  const { MoonShim } = await import('../../src/emu/moonshim.ts');
+  const waiting = new Map();
+  let nextId = 5000;
+  const out = [];
+  const shim = new MoonShim({
+    api: (method, params) => new Promise((resolve, reject) => {
+      const id = nextId++;
+      waiting.set(id, { resolve, reject });
+      p.host.api({ id, method, params });
+    }),
+    fs: p.py.FS,
+    send: (text) => out.push(JSON.parse(text)),
+  }, 'moontest');
+  moonHook = (m) => {
+    const w = waiting.get(m.id);
+    if (w) { waiting.delete(m.id); m.error ? w.reject(new Error(m.error.message)) : w.resolve(m.result); }
+    else if (m.id === undefined) shim.klippyPush(m);
+  };
+  let rpcId = 1;
+  const rpc = async (method, params = {}) => {
+    const id = rpcId++;
+    const done = shim.handle(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    const t = p.now();
+    while (p.now() - t < 5 && !out.some((m) => m.id === id)) await p.wait(0.05);
+    await done;
+    return out.find((m) => m.id === id);
+  };
+  shim.klippyState('ready');
+  await p.wait(0.5); // its subscriptions for G-code output and temperatures
+  const ident = await rpc('server.connection.identify', { client_name: 'test', version: '1', type: 'display', url: '' });
+  const pinfo = await rpc('printer.info');
+  const subd = await rpc('printer.objects.subscribe', { objects: { toolhead: ['homed_axes', 'estimated_print_time'], webhooks: null } });
+  const files = await rpc('server.files.list', { root: 'gcodes' });
+  const unknown = await rpc('server.no.such.method');
+  const pushes = out.filter((m) => m.method === 'notify_status_update').length;
+  await rpc('printer.gcode.script', { script: 'M118 moonshim says hi' });
+  await p.wait(0.5);
+  const echoed = out.some((m) => m.method === 'notify_gcode_response' && String(m.params?.[0]).includes('moonshim says hi'));
+  await p.wait(1);
+  const pushed = out.filter((m) => m.method === 'notify_status_update').length - pushes;
+  shim.close();
+  moonHook = () => {};
+  check(ident?.result?.connection_id > 0 && pinfo?.result?.state === 'ready'
+        && subd?.result?.status?.webhooks?.state === 'ready' && Array.isArray(files?.result)
+        && unknown?.error?.code === -32601 && echoed && pushed > 0,
+    `Moonraker stand-in: info ${pinfo?.result?.state}, subscribed webhooks ${subd?.result?.status?.webhooks?.state}, `
+    + `${files?.result?.length} files, G-code echo ${echoed}, ${pushed} status pushes in 1 s, unknown method ${unknown?.error?.code}`);
 }
 
 // The lockstep reactor's pause to exactly now waits 1 us (kiln_lockstep.py):

@@ -22,10 +22,17 @@ export interface KlipperSessionOptions {
   onWorld?: (w: Extract<FromKlipper, { kind: 'world' }>) => void;
 }
 
+/** Moonraker's side of a HelixScreen client: 'o' open, 'm' a JSON-RPC frame, 'c' closed */
+export type MoonEvent = { client: number; ev: 'o' | 'm' | 'c'; text?: string };
+
 export interface KlipperSession {
   gcode(line: string): void;
   addFile(name: string, text: string): void;  // into klippy's virtual_sdcard
   setSpeed(speed: number): void;
+  /** HelixScreen's WebSocket to Moonraker (moonshim.ts in the worker) */
+  moon(client: number, op: 'open' | 'send' | 'close', text?: string): void;
+  /** Where Moonraker's events for HelixScreen go */
+  onMoon: ((e: MoonEvent) => void) | null;
 }
 
 /** Can this browser run it? (klippy needs JSPI: WebAssembly.Suspending) */
@@ -36,6 +43,7 @@ export function klipperSupported(): boolean {
 export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
   const worker = new Worker(new URL('./klipper.worker.ts', import.meta.url), { type: 'module' });
   const send = (m: ToKlipper) => worker.postMessage(m);
+  let session: KlipperSession;
   worker.onmessage = (e: MessageEvent<FromKlipper>) => {
     const m = e.data;
     if (m.kind === 'stage') o.onStage?.(m.text);
@@ -44,12 +52,16 @@ export function startKlipperSession(o: KlipperSessionOptions): KlipperSession {
     else if (m.kind === 'status') o.onStatus?.(m.status);
     else if (m.kind === 'exit') o.onExit?.(m.result);
     else if (m.kind === 'world') o.onWorld?.(m);
+    else if (m.kind === 'moon') session.onMoon?.(m);
   };
   worker.onerror = (e) => o.onExit?.(`could not start: ${e.message}`);
   send({ kind: 'start', pyodide: o.pyodide, speed: o.speed, motors: o.motors ?? 'demo', plantModel: !!o.plantModel });
-  return {
+  session = {
     gcode: (line) => send({ kind: 'gcode', line }),
     addFile: (name, text) => send({ kind: 'file', name, text }),
     setSpeed: (speed) => send({ kind: 'speed', speed }),
+    moon: (client, op, text) => send({ kind: 'moon', client, op, text }),
+    onMoon: null,
   };
+  return session;
 }

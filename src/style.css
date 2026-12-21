@@ -298,3 +298,8 @@ body.dropping::after {
   pointer-events: none;
   white-space: nowrap;
 }
+
+/* Kiln's HelixScreen in the bezel (src/helix/): its own pixels, 800x480 */
+.helix-screen { display: block; width: 800px; height: 480px; outline: none; image-rendering: pixelated; }
+.helix-screen[hidden] { display: none; }
+.screen-toggle { margin-top: 10px; }
