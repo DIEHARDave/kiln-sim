@@ -1490,38 +1490,58 @@ export class Creator5Model {
   }
 
   // An owner's add-on, not stock: a purge bin with a nozzle wiper pad beside
-  // the purge spot, a generic stand-in (plain boxes, sizes estimated), not
-  // any published model. Placed where OpenCreator's purge wipe expects such
-  // a pad: its strokes run along Y from Y 246 to 258, stepping from X 265.5
-  // to 267, the pad outside the bed's footprint (right of X 262.5). The bin
-  // hangs under the purge spot (X 274-276, Y 246-255) from a clip in the
-  // corner of the back wall and the dock wall. The pad's top sits just under
-  // a held tool's nozzle tip, which it wipes. Drawing only: no collisions
+  // the purge spot, hung on a hanger on the electronics bay's face under the
+  // docks. A generic stand-in, plain boxes, not any published model:
+  // - the hanger: a 3 mm plate 100 mm along Y, flush with the back glass,
+  //   on two hooks 58 mm apart in height, an 18 mm ledge resting on the
+  //   nozzle shelf at its dock end and a 10 mm hook over the back end
+  //   step's lower piece (its top 58 mm over the shelf) at the top of a
+  //   17.5 mm leg at its back end (overall sizes and hook positions only,
+  //   from an owner's hanger and photo, 12-21). Flush with the glass, its
+  //   ledge reaches about 10 mm into T3's ooze clip, which the owner's photo
+  //   shows clear: the back glass or the dock row is likely about 10 mm off
+  // - the bin: an open box on the plate, its top just under the docked
+  //   nozzles' tips, under the purge spot (X 274-276, Y 246-255); its depth
+  //   and height estimated from the photo
+  // - the pad: where OpenCreator's purge wipe expects one (strokes along Y
+  //   from Y 246 to 258, stepping from X 265.5 to 267, right of X 262.5,
+  //   outside the bed), its top just under a held nozzle's tip, in a holder
+  //   on the bin's inboard (-X) side
+  // Drawing only: no collisions
   private buildPurgeWiper(): void {
-    const { M, Yb } = this;
+    const { Yb } = this;
     const b = new Batch();
     const tip = this.nozzleY - D.drop; // a held tool's nozzle tip
+    const print = mat(0xe3c21c, { roughness: 0.6, metalness: 0 }); // printed parts (the owner's are yellow PLA)
+    const shelf = this.BASE + 2 + 300; // the nozzle shelf's top (buildDocks)
+    const face = this.BAY; // the bay's face under the docks
+    // the hanger, in its own terms: u along the plate from its back end, h
+    // up from the ledge's underside (on the shelf), d out of the face
+    const hang = (u0: number, u1: number, h0: number, h1: number, d0: number, d1: number): void =>
+      b.box(print, face - d1, face - d0, Yb - u1, Yb - u0, shelf + h0, shelf + h1);
+    hang(0, 100, -45, -10, 0, 3); // the plate's body
+    hang(82.5, 100, -10, 2, 0, 3); // its dock end, up to the ledge
+    hang(0, 17.5, -10, 60, 0, 3); // the leg
+    hang(0, 17.5, 58, 60, -10, 0); // the leg's hook over the step's lower piece
+    hang(74.3, 100, 0, 2, -18, 0); // the ledge on the nozzle shelf
     const silicone = mat(0x111214, { roughness: 0.9, metalness: 0 });
     // the pad: a silicone block over the strokes' strip with a margin, its
     // top 0.8 mm under the tip
     b.box(silicone, 264, 268.5, 244, 260, tip - 12, tip - 0.8);
     // the pad's holder, open at the top, on the bin's inboard (-X) side
-    b.box(M.bodyDark, 262.6, 264, 242.5, 261.5, tip - 16, tip - 4);
-    b.box(M.bodyDark, 268.5, 269.5, 242.5, 261.5, tip - 16, tip - 4);
-    b.box(M.bodyDark, 264, 268.5, 242.5, 244, tip - 16, tip - 4);
-    b.box(M.bodyDark, 264, 268.5, 260, 261.5, tip - 16, tip - 4);
-    b.box(M.bodyDark, 264, 268.5, 244, 260, tip - 16, tip - 12);
-    // the bin: an open box under the purge spot, its back against the back
-    // wall, its +X side against the dock wall's back step
-    const bx0 = 269.5, bx1 = D.stepX - 0.5, by0 = 238, by1 = Yb - 0.5;
-    const top = tip - 6, bot = tip - 70, w = 2;
-    b.box(M.black, bx0, bx1, by0, by1, bot, bot + w); // the floor
-    b.box(M.black, bx0, bx0 + w, by0, by1, bot, top);
-    b.box(M.black, bx1 - w, bx1, by0, by1, bot, top);
-    b.box(M.black, bx0, bx1, by0, by0 + w, bot, top);
-    b.box(M.black, bx0, bx1, by1 - w, by1, bot, top);
-    // the clip in the corner, flush with the back wall and the step
-    b.box(M.bodyDark, bx1 - 14, bx1, by1, Yb, top - 14, top + 16);
+    b.box(print, 262.6, 264, 242.5, 261.5, tip - 16, tip - 4);
+    b.box(print, 268.5, 269.5, 242.5, 261.5, tip - 16, tip - 4);
+    b.box(print, 264, 268.5, 242.5, 244, tip - 16, tip - 4);
+    b.box(print, 264, 268.5, 260, 261.5, tip - 16, tip - 4);
+    b.box(print, 264, 268.5, 244, 260, tip - 16, tip - 12);
+    // the bin: an open box in front of the plate
+    const bx0 = 269.5, bx1 = face - 3, by0 = Yb - 99, by1 = Yb - 1;
+    const top = tip - 6, bot = top - 130, w = 2;
+    b.box(print, bx0, bx1, by0, by1, bot, bot + w); // the floor
+    b.box(print, bx0, bx0 + w, by0, by1, bot, top);
+    b.box(print, bx1 - w, bx1, by0, by1, bot, top);
+    b.box(print, bx0, bx1, by0, by0 + w, bot, top);
+    b.box(print, bx0, bx1, by1 - w, by1, bot, top);
     b.into(this.root);
   }
 
