@@ -8,6 +8,7 @@
 // Copyright (C) 2026  Hunter Laux
 
 import { startPrinter } from './c5printer.mjs';
+import { bedSurface } from '../../src/emu/world.js';
 
 const t0 = performance.now();
 const wall = () => ((performance.now() - t0) / 1000).toFixed(1).padStart(6);
@@ -236,8 +237,11 @@ check(paused[0] > 1376.348996 && paused[1] > 1376.348996 && paused[2] === 0 && p
 let r = await gcode('G28');
 await gcode('M400');
 let h = head();
-check(ok(r) && near(h[0], 130, 0.1) && near(h[1], 130, 0.1) && near(h[2], 10, 0.1),
-  `G28: X, Y on their switches, Z on the probe pin at the bed's center (${h.map((v) => v.toFixed(2)).join(', ')})`);
+// Z: 10 mm above the plate where the nozzle is (the saved default mesh
+// follows its shape), less the probe's trigger depth (0.05 mm: 2 kHz at
+// 40 kHz per mm, world.js)
+check(ok(r) && near(h[0], 130, 0.1) && near(h[1], 130, 0.1) && near(h[2], 10 + bedSurface(130, 130) - 0.05, 0.03),
+  `G28: X, Y on their switches, Z on the probe pin at the bed's center (${h.map((v) => v.toFixed(3)).join(', ')})${ok(r) ? '' : `: ${last(r)}`}`);
 
 // at the config's limits: 600 mm/s, 30,000 mm/s^2 per motor (limited_corexy)
 for (const [x, y] of [[10, 200], [250, 20], [10, 20], [130, 130]]) {
@@ -247,6 +251,35 @@ for (const [x, y] of [[10, 200], [250, 20], [10, 20], [130, 130]]) {
   check(ok(r) && !shutdown && near(h[0], x, 0.1) && near(h[1], y, 0.1),
     `travel to ${x}, ${y} at 600 mm/s${shutdown ? `: ${shutdown}` : ''}`);
   if (shutdown) process.exit(1);
+}
+
+// A coarse bed mesh finds the simulated plate's shape (world.js bedSurface):
+// the probed heights differ from point to point as the surface does
+{
+  r = await gcode('BED_MESH_CALIBRATE PROBE_COUNT=3,3 PROFILE=simtest');
+  p.host.api({ id: 900, method: 'objects/query', params: { objects: { bed_mesh: ['probed_matrix', 'profile_name', 'profiles'] } } });
+  let m = null;
+  for (let t = 0; t < 100 && !m; t++) { await p.wait(0.05); m = apiMsgs.find((x) => x.id === 900); }
+  const got = m?.result?.status?.bed_mesh?.probed_matrix ?? [];
+  const xs = [0, 121, 242], ys = [0, 125, 250];
+  const want = ys.map((y) => xs.map((x) => bedSurface(x, y)));
+  const flat = (a) => a.flat();
+  const g = flat(got), w = flat(want);
+  const gm = g.reduce((a, b) => a + b, 0) / g.length, wm = w.reduce((a, b) => a + b, 0) / w.length;
+  const worst = Math.max(...g.map((v, i) => Math.abs((v - gm) - (w[i] - wm))));
+  check(ok(r) && g.length === 9 && worst < 0.02 && m?.result?.status?.bed_mesh?.profile_name === 'simtest',
+    `bed mesh 3x3: ${g.map((v) => v.toFixed(3)).join(' ')} (the plate's shape within ${worst.toFixed(3)} mm)`);
+  // the owner's saved default mesh (py/kiln_c5_user.py): the plate as the
+  // probe measures it, from where Z homed (the pin at 117, 126)
+  const saved = m?.result?.status?.bed_mesh?.profiles?.default?.points ?? [];
+  const ref = bedSurface(117, 126);
+  const off = Math.max(...saved.flatMap((row, j) => row.map((v, i) => Math.abs(v - (bedSurface(242 * i / 9, 250 * j / 9) - ref)))));
+  check(saved.length === 10 && saved[0]?.length === 10 && off < 1e-5,
+    `saved default mesh: 10 x 10, the simulated plate within ${off.toExponential(1)} mm`);
+  await gcode('BED_MESH_CLEAR');
+  await gcode('G1 Z10 F600');
+  await gcode('G1 X130 Y130 F12000');
+  await gcode('M400');
 }
 
 // The X motor's status from its board: energized near its run current

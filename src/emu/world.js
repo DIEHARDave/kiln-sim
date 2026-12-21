@@ -50,6 +50,19 @@ const EV_GPIO_LEVEL = 1;
 // trigger is at rest + 2 kHz. Here it rises 40 kHz per mm the bed pushes
 // the pin in (assumed), from where the bed meets the pin (world Z 0)
 const PROBE_REST_HZ = 1.582e6, PROBE_HZ_PER_MM = 40000, PROBE_MAX_HZ = 28000;
+// The probe pin's place from the nozzle (probe-kiln.cfg x_offset, y_offset)
+const PIN_OFFSET = [-13, -4];
+
+/**
+ * How far the bed's surface is above world Z 0 at (x, y), in mm: a plate is
+ * never flat. Here a slight tilt and a shallow bowl, about 0.2 mm from the
+ * lowest point to the highest (assumed, a plausible used plate), so a bed
+ * mesh has a shape to find.
+ */
+export function bedSurface(x, y) {
+  const u = (x - 121) / 121, v = (y - 125) / 125;
+  return 0.06 * u - 0.04 * v + 0.08 * (u * u + v * v) - 0.05;
+}
 
 export class C5World {
   /**
@@ -233,8 +246,9 @@ export class C5World {
     this._set('x', this.main, X_SWITCH, x <= 0);
     this._set('y', this.eboard, Y_SWITCH, y <= 0);
     if (this.probe) {
-      // the pin pushed in by the bed above world Z 0
-      const push = Math.max(0, -this.position()[2]);
+      // the pin pushed in by the bed's surface under it
+      const [hx, hy, hz] = this.position();
+      const push = Math.max(0, bedSurface(hx + PIN_OFFSET[0], hy + PIN_OFFSET[1]) - hz);
       this.eboard.setFrequency(PROBE_REST_HZ + Math.min(PROBE_MAX_HZ, push * PROBE_HZ_PER_MM));
     }
     this.thermal?.update();
