@@ -92,6 +92,17 @@ class InlineExecutor(aio_executor.Executor):
         pass
 aio_executor.Executor = InlineExecutor
 
+# No programs run in the browser (git for INSTALL_PLUGIN, flashing tools):
+# Kiln reports the OSError it gets, here one that says why
+import subprocess
+def _no_processes(*args, **kwargs):
+    raise OSError(38, "the simulator runs no programs and has no network"
+                      " (on a printer this works)")
+subprocess.Popen = _no_processes
+subprocess.run = _no_processes
+subprocess.check_output = _no_processes
+subprocess.call = _no_processes
+
 
 ######################################################################
 # The reactor: sleeping is letting the board run

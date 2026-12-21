@@ -9,6 +9,8 @@
 // Copyright (C) 2026  Hunter Laux
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
+import { Spoolman } from './spoolman.ts';
+
 export type Json = Record<string, unknown>;
 
 export interface StoreFS {
@@ -75,6 +77,8 @@ export class MoonStore {
   readonly queue: { state: 'ready' | 'paused' | 'loading' | 'starting'; jobs: { job_id: string; filename: string; time_added: number; time_in_queue: number }[] } = { state: 'ready', jobs: [] };
   readonly power = new Map<string, { device: string; status: 'on' | 'off'; locked_while_printing: boolean; type: string; is_shutdown: boolean }>();
   readonly webcams = new Map<string, Json>();
+  readonly spoolman = new Spoolman();
+  private filamentSeen = 0;
   webui = 'fluidd';
   /** Kiln OS's update (machine.update.*): a newer version on offer until upgraded */
   readonly versions: Record<string, { version: string; remote_version: string; channel: string; name: string; configured_type: string }> = {
@@ -174,6 +178,11 @@ export class MoonStore {
   private applyStatus(status: Record<string, Json>, initial = false) {
     const before = this.printState;
     for (const [k, v] of Object.entries(status)) this.status[k] = { ...this.status[k], ...v };
+    // Moonraker's spoolman component: what the print feeds comes off the active spool
+    const used = Number(this.status.print_stats?.filament_used ?? 0);
+    if (used < this.filamentSeen) this.filamentSeen = 0; // a new print
+    if (!initial && this.spoolman.activeSpool !== null && used > this.filamentSeen) this.spoolman.useLength(this.spoolman.activeSpool, used - this.filamentSeen);
+    this.filamentSeen = used;
     const after = this.printState;
     if (initial || before === after) return;
     const ps = this.status.print_stats ?? {};
@@ -202,19 +211,19 @@ export class MoonStore {
   private seedHistory() {
     // a printer that has been used: two weeks of jobs
     const now = Date.now() / 1000;
-    const jobs: [string, string, number, number][] = [
-      ['calibration_cube_20mm.gcode', 'completed', 13, 1980],
-      ['quick_cube_10mm.gcode', 'completed', 11, 640],
-      ['benchy_4color.gcode', 'completed', 9, 7420],
-      ['phone_stand.gcode', 'cancelled', 6, 1210],
-      ['cable_clips_x8.gcode', 'completed', 4, 2890],
-      ['tool_holder.gcode', 'error', 2, 3650],
+    const jobs: [string, string, number, number, string][] = [
+      ['calibration_cube_20mm.gcode', 'completed', 13, 1980, 'PLA'],
+      ['quick_cube_10mm.gcode', 'completed', 11, 640, 'PLA'],
+      ['benchy_4color.gcode', 'completed', 9, 7420, 'PLA'],
+      ['phone_stand.gcode', 'cancelled', 6, 1210, 'PETG'],
+      ['cable_clips_x8.gcode', 'completed', 4, 2890, 'PETG'],
+      ['tool_holder.gcode', 'error', 2, 3650, 'PLA'],
     ];
-    for (const [filename, status, daysAgo, dur] of jobs) {
+    for (const [filename, status, daysAgo, dur, filament_type] of jobs) {
       const start = now - daysAgo * 86400 - 3600 * 5;
       this.history.push({
         job_id: (this.nextJob++).toString(16).padStart(6, '0'), exists: filename.includes('cube'), end_time: start + dur * 1.08,
-        filament_used: Math.round(dur * 0.9), filename, metadata: { estimated_time: dur, filament_total: Math.round(dur * 0.9) },
+        filament_used: Math.round(dur * 0.9), filename, metadata: { estimated_time: dur, filament_total: Math.round(dur * 0.9), filament_type },
         print_duration: status === 'completed' ? dur : dur * 0.4, status, start_time: start, total_duration: dur * 1.08,
         user: '_TRUSTED_USER_', auxiliary_data: [],
       });
@@ -229,7 +238,19 @@ export class MoonStore {
     if (before) jobs = jobs.filter((j) => j.start_time < before);
     if (p.order === 'asc') jobs.reverse();
     const start = Number(p.start ?? 0), limit = Number(p.limit ?? 50);
-    return { count: jobs.length, jobs: jobs.slice(start, start + limit) };
+    return { count: jobs.length, jobs: jobs.slice(start, start + limit).map((j) => this.withFileMetadata(j)) };
+  }
+
+  /**
+   * A job's metadata as Moonraker records it at the start: the file's (its
+   * thumbnails, slicer, filament) for a seeded job whose file is on the
+   * printer, which the store can't read before the files are there
+   */
+  withFileMetadata(job: HistoryJob): HistoryJob {
+    if (!job.exists || job.metadata.thumbnails) return job;
+    const meta = this.metadataFor(job.filename);
+    if (meta) job.metadata = { ...meta, ...job.metadata, thumbnails: meta.thumbnails };
+    return job;
   }
 
   historyTotals(): Json {

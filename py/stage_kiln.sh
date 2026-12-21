@@ -11,6 +11,7 @@
 #   /usr/share/kiln/klipper/kiln.cfg, kiln-macros.cfg
 #   /usr/share/ad5x/config/            kiln-macros.cfg, kiln-print.cfg,
 #                                      kiln-tools.cfg (print.cfg's includes)
+#   /usr/share/ad5x/                   plugin-catalog.json, catalog-key.json
 #   /run/kiln/klipper/                 what the boot scripts write on a Pro
 #                                      whose toolhead runs Kiln's firmware:
 #                                      enclosure.cfg (kiln-model), probe.cfg
@@ -57,6 +58,9 @@ mkdir -p "$T/etc/kiln"
 python3 "$KILN/buildroot/board/common/kiln_device.py" json "$KILN/buildroot/board/creator5/device.toml" \
     > "$T/etc/kiln/device.json"
 cp "$KL/common/kiln-macros.cfg" "$KL/common/kiln-print.cfg" "$KL/common/kiln-tools.cfg" "$T/usr/share/ad5x/config/"
+# the plugin list this release offers and the key its updates are signed with
+# (ad5x_plugins.py: Settings > Plugins)
+cp "$KL/plugin-catalog.json" "$KL/catalog-key.json" "$T/usr/share/ad5x/"
 printf '# kiln-model: enclosure (model)\n[include /usr/share/kiln/klipper/creator5/creator5-pro.cfg]\n' \
     > "$T/run/kiln/klipper/enclosure.cfg"
 echo "[include /usr/share/kiln/klipper/creator5/probe-kiln.cfg]" > "$T/run/kiln/klipper/probe.cfg"

@@ -175,6 +175,25 @@ check(true, `klippy ready on the three boards (printer time ${p.now().toFixed(1)
         && thumb.status === 200 && thumb.type === 'image/png' && !listed.some((f) => f.path.includes('.thumbs')),
     `files: copy announced, metadata ${meta?.result?.slicer} ${meta?.result?.estimated_time} s ${meta?.result?.filament_type}, thumbnail ${thumb.status}, .thumbs hidden`);
 
+  // Spoolman behind Moonraker: status, the active spool, the proxy
+  const sst = await rpc('server.spoolman.status');
+  const spools = await rpc('server.spoolman.proxy', { request_method: 'GET', path: '/v1/spool?limit=1000' });
+  n = out.length;
+  await rpc('server.spoolman.post_spool_id', { spool_id: 3 });
+  const patched = await rpc('server.spoolman.proxy', { request_method: 'PATCH', path: '/v1/spool/3', body: { remaining_weight: 300 } });
+  const made = await rpc('server.spoolman.proxy', { request_method: 'POST', path: '/v1/spool', body: { filament_id: 1, remaining_weight: 500 } });
+  const v2 = await rpc('server.spoolman.proxy', { request_method: 'GET', path: '/v1/spool/999', use_v2_response: true });
+  const byVendor = await rpc('server.spoolman.proxy', { request_method: 'GET', path: '/v1/filament?vendor.id=1' });
+  store.spoolman.useLength(3, 1000); // a metre of 1.75 mm PLA, about 3 g
+  const used = await rpc('server.spoolman.proxy', { request_method: 'GET', path: '/v1/spool/3' });
+  check(sst?.result?.spoolman_connected === true && sst?.result?.spool_id === 1 && spools?.result?.length === 6
+        && notified("notify_active_spool_set", n)[0]?.params?.[0]?.spool_id === 3 && patched?.result?.used_weight === 700
+        && made?.result?.id === 7 && made?.result?.filament?.material === 'PLA' && made?.result?.used_weight === 500
+        && v2?.result?.error?.status_code === 404 && byVendor?.result?.every((f) => f.vendor.id === 1)
+        && near(used?.result?.remaining_weight, 300 - 2.98, 0.05),
+    `Spoolman: ${spools?.result?.length} spools, active 1 -> 3, patched used ${patched?.result?.used_weight} g, new spool ${made?.result?.id}, `
+    + `404 as ${v2?.result?.error?.status_code}, 1 m used -> ${used?.result?.remaining_weight?.toFixed(2)} g`);
+
   // Kiln's web interface switch, webcams, updates, a Moonraker restart
   const kinfo = await rpc('machine.kiln_os.info');
   const webui = await rpc('machine.kiln_os.post_webui', { name: 'mainsail' });

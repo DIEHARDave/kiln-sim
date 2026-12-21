@@ -211,7 +211,7 @@ export class MoonShim implements StoreClient {
           klippy_connected: this.state !== 'startup', klippy_state: this.state,
           components: ['klippy_connection', 'application', 'websockets', 'database', 'file_manager', 'machine',
                        'data_store', 'history', 'job_state', 'proc_stats', 'job_queue', 'update_manager', 'webcam',
-                       'power', 'announcements', 'kiln_os'],
+                       'power', 'announcements', 'kiln_os', 'spoolman'],
           failed_components: [], registered_directories: Object.keys(ROOTS), warnings: [],
           websocket_count: store.clients.size, moonraker_version: VERSION, missing_klippy_requirements: [],
           api_version: [1, 5, 0], api_version_string: '1.5.0',
@@ -373,7 +373,7 @@ export class MoonShim implements StoreClient {
       case 'server.history.get_job': {
         const job = store.history.find((j) => j.job_id === String(p.uid));
         if (!job) throw new RpcError(404, `Invalid job uid: ${p.uid}`);
-        return { job };
+        return { job: store.withFileMetadata(job) };
       }
       case 'server.history.delete_job': {
         const all = p.all === true || p.all === 'true';
@@ -533,14 +533,34 @@ export class MoonShim implements StoreClient {
       case 'server.sensors.list':
         return { sensors: {} };
       case 'server.spoolman.status':
-        return { spoolman_connected: false, pending_reports: [], spool_id: null };
+        return { spoolman_connected: true, pending_reports: [], spool_id: store.spoolman.activeSpool };
+      case 'server.spoolman.get_spool_id':
+        return { spool_id: store.spoolman.activeSpool };
+      case 'server.spoolman.post_spool_id': {
+        const id = p.spool_id == null || p.spool_id === '' ? null : Number(p.spool_id);
+        store.spoolman.activeSpool = id;
+        store.broadcast('notify_active_spool_set', [{ spool_id: id }]);
+        return { spool_id: id };
+      }
+      case 'server.spoolman.proxy': {
+        const body = typeof p.body === 'string' ? JSON.parse(p.body) : (p.body ?? null);
+        const v2 = p.use_v2_response === true || p.use_v2_response === 'true';
+        try {
+          const response = store.spoolman.request(String(p.request_method ?? 'GET'), String(p.path ?? ''), body);
+          return v2 ? { response, error: null } : response;
+        } catch (e) {
+          const code = (e as { code?: number }).code ?? 500;
+          if (v2) return { response: null, error: { status_code: code, message: (e as Error).message } };
+          throw new RpcError(code, (e as Error).message);
+        }
+      }
     }
     throw new RpcError(-32601, `Method not found: ${method}`);
   }
 }
 
 // A Creator 5 Pro's host as Moonraker describes it, its network made up
-// (the sim has none of its own): Wi-Fi and Ethernet with private addresses
+// (the sim has none of its own): Wi-Fi with a private address
 const SYSTEM_INFO = {
   cpu_info: {
     cpu_count: 2, bits: '32bit', processor: 'mips', cpu_desc: 'Ingenic X2600 (simulated)',
@@ -557,9 +577,9 @@ const SYSTEM_INFO = {
   },
   virtualization: { virt_type: 'none', virt_identifier: 'none' },
   python: { version: [3, 13, 0, 'final', 0], version_string: '3.13.0 (Pyodide)' },
+  // Wi-Fi only (Kiln's device.toml: net.ethernet = false)
   network: {
     wlan0: { mac_address: '02:00:00:4b:49:01', ip_addresses: [{ family: 'ipv4', address: '10.42.0.17', is_link_local: false }] },
-    eth0: { mac_address: '02:00:00:4b:49:02', ip_addresses: [{ family: 'ipv4', address: '10.42.1.17', is_link_local: false }] },
   },
   canbus: {},
 };
@@ -567,6 +587,10 @@ const SYSTEM_INFO = {
 // REST paths whose JSON-RPC method isn't the path's own name (Moonraker's
 // HTTP API: GET/POST/DELETE on one item)
 const REST_METHODS: Record<string, string> = {
+  'GET /server/spoolman/status': 'server.spoolman.status',
+  'GET /server/spoolman/spool_id': 'server.spoolman.get_spool_id',
+  'POST /server/spoolman/spool_id': 'server.spoolman.post_spool_id',
+  'POST /server/spoolman/proxy': 'server.spoolman.proxy',
   'GET /server/database/item': 'server.database.get_item',
   'POST /server/database/item': 'server.database.post_item',
   'DELETE /server/database/item': 'server.database.delete_item',
