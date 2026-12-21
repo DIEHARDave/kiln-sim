@@ -8,8 +8,9 @@ browser tab:
 tab: klippy (Pyodide) ── /dev/kiln-api ── worker ── websocket /kiln-bridge/
                                                           │ (the page's server)
 container kiln-sim-moonraker: bridge.py ── klippy_uds ── Moonraker :7125
-container kiln-sim-helix: HelixScreen (home server build) ── Moonraker
-                          its screen shared on :7130 ── /helixscreen/ (the page's server)
+containers kiln-sim-helix*: HelixScreen (home server build) ── Moonraker,
+                          one per panel size, shared on :7130-7132
+                          ── /helixscreen/<w>x<h>/ (the page's server) ── iframe in the bezel
 ```
 
 - `bridge.py` serves `klippy_uds` to Moonraker and passes the bytes to and
@@ -28,10 +29,15 @@ docker volume create kiln-sim-helix-config
 docker compose -f helix/docker-compose.yml up -d --build
 ```
 
-`SCREEN_SIZE` sets the panel: `480x272` (the T1, the default), `1024x600`
-(the V400), `800x480` (the Creator 5). The page's server passes
-`/helixscreen/` (to :7130) and `/kiln-bridge/` (to :7127) through
-(`vite.config.ts`).
+HelixScreen picks its layout at start, so there is one for each panel
+size: `480x272` (the T1) on :7130, `1024x600` (the V400) on :7131,
+`800x480` (the Creator 5) on :7132, all on the one Moonraker. Idle, each
+takes about 30 MB and under 1% of a core. The page's server passes
+`/helixscreen/<w>x<h>/` and `/kiln-bridge/` (to :7127) through
+(`vite.config.ts`), the screens with the page's cross-origin isolation
+headers, since the page frames them. The page frames the one its
+printer's profile names (`screen`) in the bezel, in place of its own
+panel.
 
 It is off unless asked for. On an emulated printer, tick **Real
 HelixScreen** in the top bar (the page reloads with `&helix`), or open

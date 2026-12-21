@@ -1,10 +1,15 @@
 # The real HelixScreen on kiln-sim's emulated printer (helix/README.md):
 # Moonraker with the bridge to the tab's klippy, and HelixScreen's home
-# server build on that Moonraker, its screen shared on :7130.
+# server build on that Moonraker, one for each panel size (HelixScreen
+# picks its layout at start): the T1's 480x272 on :7130, the V400's
+# 1024x600 on :7131, the Creator 5's 800x480 on :7132. The page frames the
+# one its printer has, at /helixscreen/<w>x<h>/.
 #   docker compose -f helix/docker-compose.yml up -d --build
-# SCREEN_SIZE: the panel (the T1's 480x272, the V400's 1024x600, the
-# Creator 5's 800x480).
 name: kiln-sim-helix
+x-helixscreen: &helixscreen
+  image: ghcr.io/prestonbrown/helixscreen-homeserver:latest
+  restart: unless-stopped
+  depends_on: [moonraker]
 services:
   moonraker:
     build: .
@@ -15,20 +20,40 @@ services:
       - "127.0.0.1:7127:7127"
     volumes:
       - moonraker-data:/data
-  helixscreen:
-    image: ghcr.io/prestonbrown/helixscreen-homeserver:latest
+  helix-480x272:
+    <<: *helixscreen
     container_name: kiln-sim-helix
-    restart: unless-stopped
-    depends_on: [moonraker]
     environment:
       PRINTER_URL: moonraker:7125
-      SCREEN_SIZE: ${SCREEN_SIZE:-480x272}
+      SCREEN_SIZE: 480x272
     ports:
       - "7130:7130"
     volumes:
-      - helix-config:/config
+      - helix-480x272:/config
+  helix-1024x600:
+    <<: *helixscreen
+    container_name: kiln-sim-helix-1024x600
+    environment:
+      PRINTER_URL: moonraker:7125
+      SCREEN_SIZE: 1024x600
+    ports:
+      - "7131:7130"
+    volumes:
+      - helix-1024x600:/config
+  helix-800x480:
+    <<: *helixscreen
+    container_name: kiln-sim-helix-800x480
+    environment:
+      PRINTER_URL: moonraker:7125
+      SCREEN_SIZE: 800x480
+    ports:
+      - "7132:7130"
+    volumes:
+      - helix-800x480:/config
 volumes:
   moonraker-data:
-  helix-config:
+  helix-480x272:
     name: kiln-sim-helix-config
     external: true
+  helix-1024x600:
+  helix-800x480:

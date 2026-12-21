@@ -97,6 +97,27 @@ const panel = new Panel(screenHost, transport, {
   },
 });
 
+// The real HelixScreen (helix/) in the bezel, in place of the page's own
+// panel: the container of this printer's panel size, framed at that size
+const helixOn = emulated && params.has('helix');
+const panelSize = helixOn ? profile.screen : { w: 800, h: 480 };
+if (helixOn) {
+  const frame = document.createElement('iframe');
+  frame.className = 'helix-frame';
+  frame.title = 'HelixScreen';
+  frame.width = String(panelSize.w);
+  frame.height = String(panelSize.h);
+  frame.src = `/helixscreen/${panelSize.w}x${panelSize.h}/`;
+  screenHost.style.display = 'none';
+  const bezel = screenHost.parentElement as HTMLElement;
+  bezel.style.width = `${panelSize.w + 32}px`;
+  bezel.style.height = `${panelSize.h + 32}px`;
+  bezel.appendChild(frame);
+  const note = document.querySelector('.screen-note') as HTMLElement;
+  note.textContent = "The real HelixScreen, on a real Moonraker serving this printer's klippy (helix/). "
+    + "Untick Real HelixScreen for the page's own panel.";
+}
+
 // Kiln's motor control (the Creator 5's): not on the deltas' stepper drivers
 if (!deltaProfile) new MotorLab(document.querySelector('.screen-col') as HTMLElement, () => printer);
 
@@ -256,9 +277,10 @@ function layout(): void {
   const r = canvas.parentElement!.getBoundingClientRect();
   scene.resize(Math.max(1, r.width), Math.max(1, r.height));
   const col = device.parentElement!;
-  const scale = Math.min(1, (col.clientWidth - 32) / 832);
+  const scale = Math.min(1, (col.clientWidth - 32) / (panelSize.w + 32));
   device.style.setProperty('--scale', String(scale));
-  device.style.height = `${(480 + 32) * scale}px`;
+  device.style.width = `${(panelSize.w + 32) * scale}px`;
+  device.style.height = `${(panelSize.h + 32) * scale}px`;
 }
 new ResizeObserver(layout).observe(stage);
 layout();

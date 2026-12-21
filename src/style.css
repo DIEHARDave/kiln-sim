@@ -144,6 +144,12 @@ body {
   transform: scale(var(--scale));
   transform-origin: top left;
 }
+.helix-frame {
+  display: block;
+  border: 0;
+  border-radius: 4px;
+  background: #000;
+}
 .screen-note {
   max-width: 60ch;
   margin: 0;

@@ -9,14 +9,22 @@ const isolation = {
   'Cross-Origin-Embedder-Policy': 'credentialless',
 };
 
-// The real HelixScreen (helix/): its shared screen and the bridge that
-// gives Moonraker this page's klippy, on the page's own origin. Host passes
-// through: HelixScreen's touch checks need it (an IP, Origin matching Host).
-const helix = {
-  '/helixscreen/': {
-    target: 'http://127.0.0.1:7130',
-    rewrite: (p: string) => p.replace(/^\/helixscreen/, ''),
+// The real HelixScreen (helix/): each panel size's shared screen and the
+// bridge that gives Moonraker this page's klippy, on the page's own origin.
+// Host passes through: HelixScreen's touch checks need it (an IP, Origin
+// matching Host). The screens are framed in this cross-origin-isolated
+// page, so they carry its embedder policy too.
+const helixScreen = (size: string, port: number) => ({
+  target: `http://127.0.0.1:${port}`,
+  rewrite: (p: string) => p.replace(new RegExp(`^/helixscreen/${size}`), ''),
+  configure: (proxy: { on(e: 'proxyRes', f: (r: { headers: Record<string, string> }) => void): void }) => {
+    proxy.on('proxyRes', (r) => { Object.assign(r.headers, isolation); });
   },
+});
+const helix = {
+  '/helixscreen/480x272/': helixScreen('480x272', 7130),
+  '/helixscreen/1024x600/': helixScreen('1024x600', 7131),
+  '/helixscreen/800x480/': helixScreen('800x480', 7132),
   '/kiln-bridge/': { target: 'ws://127.0.0.1:7127', ws: true },
 };
 

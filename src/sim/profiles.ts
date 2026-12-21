@@ -164,7 +164,7 @@ export const FLSUN_T1: PrinterProfile = {
   fullSteps: 200,
   microsteps: 32,
   speedCap: 0,
-  screen: { w: 800, h: 480 },
+  screen: { w: 480, h: 272 }, // the T1's 4.3" panel
 };
 
 // The FLSun V400 (emulated only): the V400's mainboard runs the T1's image
