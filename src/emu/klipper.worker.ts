@@ -14,6 +14,7 @@ import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
 import { C5Thermal } from './thermal.js';
 import { MoonShim } from './moonshim';
+import { MoonStore, type StoreFS } from './moonstore.ts';
 import klippyZip from '../kiln/klippy.zip?url';
 import mainWasm from '../mcu/wasm/main.wasm?url';
 import mainFocWasm from '../mcu/wasm/main-foc.wasm?url';
@@ -64,8 +65,9 @@ let pyFS: { mkdirTree(p: string): void; writeFile(p: string, d: string): void } 
 const pendingFiles: { name: string; text: string }[] = [];
 
 // Moonraker for HelixScreen (moonshim.ts): one per client, on klippy's API
-// connection (/dev/kiln-api). Requests carry ids of their own; the rest of
-// what klippy sends are the subscriptions' messages, for every client
+// connection (/dev/kiln-api), and what Moonraker keeps for all of them
+// (moonstore.ts: database, history, queue, power...). Requests carry ids of
+// their own; the rest of what klippy sends are the subscriptions' messages
 const moons = new Map<number, MoonShim>();
 const apiWaiting = new Map<number, { resolve(r: Record<string, unknown>): void; reject(e: Error): void }>();
 let apiId = 1;
@@ -77,6 +79,29 @@ function apiCall(method: string, params: Record<string, unknown>): Promise<Recor
     host!.api({ id, method, params });
   });
 }
+// Moonraker (or its host) going away, as HelixScreen asked: the clients are
+// dropped and reconnect (wasm_ws_client's backoff); a reboot also restarts
+// klippy and keeps them out a few seconds, a shutdown until the page reloads
+let refuseUntil = 0;
+const store = new MoonStore({
+  api: apiCall,
+  get fs() { return pyFS as unknown as StoreFS | null; },
+  hostEvent(kind) {
+    for (const [id, shim] of moons) {
+      shim.close();
+      if (id !== 0) post({ kind: 'moon', client: id, ev: 'c' });
+    }
+    moons.clear();
+    if (kind === 'reboot') {
+      refuseUntil = Date.now() + 6000;
+      post({ kind: 'log', text: '[sim] HelixScreen rebooted the printer host: klippy restarts, back in a few seconds' });
+      void apiCall('gcode/firmware_restart', {}).catch(() => {});
+    } else if (kind === 'shutdown') {
+      refuseUntil = Infinity;
+      post({ kind: 'log', text: '[sim] HelixScreen shut the printer host down: reload the page to turn it on' });
+    }
+  },
+});
 function onApi(msg: Record<string, unknown>) {
   const id = msg.id as number | undefined;
   if (id !== undefined && apiWaiting.has(id)) {
@@ -86,33 +111,25 @@ function onApi(msg: Record<string, unknown>) {
     else w.resolve((msg.result ?? {}) as Record<string, unknown>);
     return;
   }
-  for (const m of moons.values()) m.klippyPush(msg);
+  if (store.klippyPush(msg)) return;
+  for (const m of moons.values()) if (m.klippyPush(msg)) return;
 }
 // klippy's state for the clients (Moonraker's klippy notifications):
 // klippy's own info, each second while a client is open. A request that
 // goes unanswered (klippy restarting) counts as startup
-let klippyState = 'startup';
 setInterval(() => {
   if (!moons.size || !host) return;
-  const t = setTimeout(() => setState('startup'), 3000);
-  apiCall('info', {}).then((r) => { clearTimeout(t); setState(String(r.state ?? 'startup')); },
-                           () => { clearTimeout(t); setState('startup'); });
+  const t = setTimeout(() => store.klippyState('startup'), 3000);
+  apiCall('info', {}).then((r) => { clearTimeout(t); store.klippyState(String(r.state ?? 'startup')); },
+                           () => { clearTimeout(t); store.klippyState('startup'); });
 }, 1000);
-function setState(state: string) {
-  klippyState = state;
-  for (const m of moons.values()) m.klippyState(state);
-}
 function moonMessage(m: Extract<ToKlipper, { kind: 'moon' }>) {
   if (m.op === 'open') {
     moons.get(m.client)?.close();
-    const shim = new MoonShim({
-      api: apiCall,
-      fs: pyFS as unknown as ConstructorParameters<typeof MoonShim>[0]['fs'],
-      send: (text) => post({ kind: 'moon', client: m.client, ev: 'm', text }),
-    }, `moon${m.client}`);
+    if (Date.now() < refuseUntil) { post({ kind: 'moon', client: m.client, ev: 'c' }); return; }
+    const shim = new MoonShim(store, (text) => post({ kind: 'moon', client: m.client, ev: 'm', text }), `moon${m.client}`);
     moons.set(m.client, shim);
     post({ kind: 'moon', client: m.client, ev: 'o' });
-    if (klippyState !== 'startup') shim.klippyState(klippyState);
   } else if (m.op === 'send') {
     void moons.get(m.client)?.handle(m.text ?? '');
   } else {
@@ -121,18 +138,18 @@ function moonMessage(m: Extract<ToKlipper, { kind: 'moon' }>) {
   }
 }
 
-// HelixScreen's HTTP requests: a Moonraker of their own (no subscriptions),
-// the same state notifications
+// HelixScreen's HTTP requests: a Moonraker client of their own (no
+// subscriptions; its changes reach the WebSocket clients through the store)
 function restShim(): MoonShim {
   let s = moons.get(0);
-  if (!s) {
-    s = new MoonShim({ api: apiCall, fs: pyFS as unknown as ConstructorParameters<typeof MoonShim>[0]['fs'], send: () => {} }, 'rest');
-    moons.set(0, s);
-    if (klippyState !== 'startup') s.klippyState(klippyState);
-  }
+  if (!s) moons.set(0, (s = new MoonShim(store, () => {}, 'rest')));
   return s;
 }
 async function httpMessage(m: Extract<ToKlipper, { kind: 'http' }>) {
+  if (Date.now() < refuseUntil) {
+    (self as unknown as Worker).postMessage({ kind: 'http', id: m.id, status: 0, type: 'text/plain', body: new Uint8Array() } satisfies FromKlipper);
+    return;
+  }
   const r = await restShim().rest(m.method, m.url, m.contentType, m.body)
     .catch((e) => ({ status: 500, type: 'text/plain', body: new TextEncoder().encode(String(e)) }));
   (self as unknown as Worker).postMessage({ kind: 'http', id: m.id, ...r } satisfies FromKlipper, [r.body.buffer as ArrayBuffer]);

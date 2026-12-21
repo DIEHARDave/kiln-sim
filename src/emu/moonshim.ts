@@ -10,55 +10,52 @@
 // Copyright (C) 2026  Hunter Laux
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
-type Json = Record<string, unknown>;
+import { MoonStore, ROOTS, type Json, type StoreClient } from './moonstore.ts';
+
 type Rpc = { jsonrpc?: string; id?: number | string; method: string; params?: Json };
 
-export interface MoonShimHost {
-  /** A request to klippy's API server; resolves with its result, rejects with its error */
-  api(method: string, params: Json): Promise<Json>;
-  /** Pyodide's file system */
-  fs: { readFile(p: string): Uint8Array; readdir(p: string): string[]; stat(p: string): { size: number; mtime: Date | number; mode: number }; unlink(p: string): void; writeFile(p: string, d: string | Uint8Array): void; mkdirTree(p: string): void; rename(a: string, b: string): void; rmdir(p: string): void };
-  /** Each JSON-RPC message for HelixScreen (responses and notifications), as text */
-  send(text: string): void;
-}
-
-const ROOTS: Record<string, string> = {
-  gcodes: '/home/klipper/printer_data/gcodes',
-  config: '/home/klipper/printer_data/config',
-  logs: '/home/klipper/printer_data/logs',
-};
 const VERSION = 'v0.9.3-kiln-sim';
-const TEMP_OBJECTS = ['extruder', 'extruder1', 'extruder2', 'extruder3', 'heater_bed'];
-const TEMP_STORE = 1200; // samples, one a second (Moonraker's)
 
 class RpcError extends Error {
   code: number;
   constructor(code: number, message: string) { super(message); this.code = code; }
 }
+/** The store's errors ({code}) as RpcErrors */
+const rethrow = (e: unknown): never => {
+  const code = (e as { code?: number }).code;
+  throw new RpcError(typeof code === 'number' ? code : 400, (e as Error).message);
+};
 
-export class MoonShim {
-  private db = new Map<string, Map<string, unknown>>();
-  private gcodeStore: { message: string; time: number; type: 'command' | 'response' }[] = [];
-  private temps = new Map<string, { temperatures: number[]; targets: number[]; powers: number[] }>();
-  private lastStatus: Record<string, Json> = {};
+export class MoonShim implements StoreClient {
   private subscribed: Json | null = null; // the objects HelixScreen subscribed to
-  private state = 'startup';
-  private connId = 1;
-  private timer: ReturnType<typeof setInterval>;
-  private host: MoonShimHost;
+  private store: MoonStore;
+  private send: (text: string) => void;
   private tag: string;
+  private connId: number;
+  private static nextConn = 1;
   /**
+   * @param send  each JSON-RPC message for this client (responses and
+   *   notifications), as text
    * @param tag  this client's name in klippy's subscription messages (one
    *   API connection serves every client)
    */
-  constructor(host: MoonShimHost, tag = 'moon') {
-    this.host = host;
+  constructor(store: MoonStore, send: (text: string) => void, tag = 'moon') {
+    this.store = store;
+    this.send = send;
     this.tag = tag;
-    this.timer = setInterval(() => this.sampleTemps(), 1000);
+    this.connId = MoonShim.nextConn++;
+    store.clients.add(this);
   }
 
-  /** The client is gone: no more temperature samples */
-  close(): void { clearInterval(this.timer); }
+  /** The client is gone */
+  close(): void { this.store.clients.delete(this); }
+
+  private get fs() {
+    const fs = this.store.host.fs;
+    if (!fs) throw new RpcError(503, 'Klippy Disconnected');
+    return fs;
+  }
+  private get state() { return this.store.state; }
 
   /** One message from HelixScreen (JSON-RPC 2.0 text) */
   async handle(text: string): Promise<void> {
@@ -73,68 +70,29 @@ export class MoonShim {
     }
   }
 
-  /**
-   * klippy's state (webhooks.state from the engine's status): Moonraker's
-   * klippy notifications, and the subscription again after a restart
-   */
-  klippyState(state: string): void {
-    if (state === this.state) return;
-    const was = this.state;
-    this.state = state;
-    if (state === 'ready') {
-      void this.resubscribe();
-      this.notify('notify_klippy_ready');
-    } else if (state === 'shutdown') {
-      this.notify('notify_klippy_shutdown');
-    } else if (was === 'ready' || was === 'shutdown') {
-      this.notify('notify_klippy_disconnected');
-    }
-  }
+  /** klippy is (back) up: this client's objects again (StoreClient) */
+  klippyReady(): void { void this.resubscribe(); }
 
-  /** klippy's API messages that are no reply: the subscriptions' updates, G-code output */
-  klippyPush(msg: Json): void {
+  /** klippy's messages for this client's subscription */
+  klippyPush(msg: Json): boolean {
     const params = msg.params as Json | undefined;
-    if (msg.method === `${this.tag}_status` && params) {
-      const status = params.status as Record<string, Json>;
-      for (const [k, v] of Object.entries(status)) this.lastStatus[k] = { ...this.lastStatus[k], ...v };
-      this.notify('notify_status_update', [status, params.eventtime]);
-    } else if (msg.method === `${this.tag}_gcode` && params) {
-      const line = String(params.response);
-      this.gcodeStore.push({ message: line, time: Date.now() / 1000, type: 'response' });
-      if (this.gcodeStore.length > 1000) this.gcodeStore.shift();
-      this.notify('notify_gcode_response', [line]);
-    }
+    if (msg.method !== `${this.tag}_status` || !params) return false;
+    this.notify('notify_status_update', [params.status, params.eventtime]);
+    return true;
   }
 
-  private reply(m: Json) { this.host.send(JSON.stringify(m)); }
-  private notify(method: string, params?: unknown[]) {
+  private reply(m: Json) { this.send(JSON.stringify(m)); }
+  notify(method: string, params?: unknown[]): void {
     this.reply(params ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', method });
   }
   private klippy(method: string, params: Json = {}) {
     if (this.state === 'startup' && method !== 'info') return Promise.reject(new RpcError(503, 'Klippy Disconnected'));
-    return this.host.api(method, params);
+    return this.store.host.api(method, params);
   }
 
   private async resubscribe() {
-    // the G-code output and the objects, as Moonraker subscribes for its clients
-    await this.host.api('gcode/subscribe_output', { response_template: { method: `${this.tag}_gcode` } }).catch(() => {});
-    const objects = { ...(this.subscribed ?? {}) };
-    for (const t of TEMP_OBJECTS) if (!(t in objects)) objects[t] = ['temperature', 'target', 'power'];
-    const r = await this.host.api('objects/subscribe', { objects, response_template: { method: `${this.tag}_status` } }).catch(() => null);
-    if (r) for (const [k, v] of Object.entries((r.status ?? {}) as Record<string, Json>)) this.lastStatus[k] = v;
-  }
-
-  private sampleTemps() {
-    for (const name of TEMP_OBJECTS) {
-      const s = this.lastStatus[name];
-      if (!s || typeof s.temperature !== 'number') continue;
-      let t = this.temps.get(name);
-      if (!t) this.temps.set(name, (t = { temperatures: [], targets: [], powers: [] }));
-      t.temperatures.push(Math.round((s.temperature as number) * 100) / 100);
-      t.targets.push(Number(s.target ?? 0));
-      t.powers.push(Number(s.power ?? 0));
-      for (const a of [t.temperatures, t.targets, t.powers]) if (a.length > TEMP_STORE) a.shift();
-    }
+    if (!this.subscribed) return;
+    await this.store.host.api('objects/subscribe', { objects: this.subscribed, response_template: { method: `${this.tag}_status` } }).catch(() => null);
   }
 
   private path(root: string, rel = ''): string {
@@ -152,7 +110,7 @@ export class MoonShim {
   }
 
   private listDir(abs: string): { dirs: Json[]; files: Json[] } {
-    const fs = this.host.fs;
+    const fs = this.fs;
     const dirs: Json[] = [], files: Json[] = [];
     let names: string[] = [];
     try { names = fs.readdir(abs).filter((n) => n !== '.' && n !== '..'); } catch { /* no directory yet */ }
@@ -192,7 +150,7 @@ export class MoonShim {
         const abs = this.path(parts[2], parts.slice(3).join('/'));
         if (verb === 'GET') {
           let data: Uint8Array;
-          try { data = this.host.fs.readFile(abs); } catch { throw new RpcError(404, `File not found: ${parts.slice(2).join('/')}`); }
+          try { data = this.fs.readFile(abs); } catch { throw new RpcError(404, `File not found: ${parts.slice(2).join('/')}`); }
           return { status: 200, type: guessType(abs), body: data };
         }
         if (verb === 'DELETE') return json(200, { result: await this.call('server.files.delete_file', { path: parts.slice(2).join('/') }) });
@@ -231,14 +189,19 @@ export class MoonShim {
     const dir = (fields.find((f) => f.name === 'path')?.text ?? '').replace(/^\/+|\/+$/g, '');
     const rel = dir ? `${dir}/${file.filename}` : file.filename!;
     const abs = this.path(root, rel);
-    this.host.fs.mkdirTree(abs.slice(0, abs.lastIndexOf('/')));
-    this.host.fs.writeFile(abs, file.data);
+    this.fs.mkdirTree(abs.slice(0, abs.lastIndexOf('/')));
+    this.fs.writeFile(abs, file.data);
     const item = { path: rel, root, size: file.data.length, modified: Date.now() / 1000, permissions: 'rw' };
-    this.notify('notify_filelist_changed', [{ action: 'create_file', item }]);
+    this.store.broadcast('notify_filelist_changed', [{ action: 'create_file', item }]);
     return { item, action: 'create_file' };
   }
 
+  private filelist(action: string, item: Json, source?: Json) {
+    this.store.broadcast('notify_filelist_changed', [source ? { action, item, source_item: source } : { action, item }]);
+  }
+
   private async call(method: string, p: Json): Promise<unknown> {
+    const store = this.store;
     switch (method) {
       // The connection and the server
       case 'server.connection.identify':
@@ -247,29 +210,34 @@ export class MoonShim {
         return {
           klippy_connected: this.state !== 'startup', klippy_state: this.state,
           components: ['klippy_connection', 'application', 'websockets', 'database', 'file_manager', 'machine',
-                       'data_store', 'history', 'job_state', 'proc_stats', 'job_queue', 'update_manager', 'webcam'],
+                       'data_store', 'history', 'job_state', 'proc_stats', 'job_queue', 'update_manager', 'webcam',
+                       'power', 'announcements', 'kiln_os'],
           failed_components: [], registered_directories: Object.keys(ROOTS), warnings: [],
-          websocket_count: 1, moonraker_version: VERSION, missing_klippy_requirements: [],
+          websocket_count: store.clients.size, moonraker_version: VERSION, missing_klippy_requirements: [],
           api_version: [1, 5, 0], api_version_string: '1.5.0',
         };
       case 'server.config':
         return { config: { server: { host: '0.0.0.0', port: 7125 }, file_manager: {}, history: {} }, orig: {}, files: [] };
       case 'server.restart':
+        // answered, then every client is dropped and reconnects (Moonraker restarting)
+        setTimeout(() => store.host.hostEvent?.('moonraker'), 300);
         return 'ok';
       case 'server.temperature_store': {
         const out: Json = {};
-        for (const [k, v] of this.temps) out[k] = p.include_monitors === false ? { temperatures: v.temperatures } : v;
+        for (const [k, v] of store.temps) out[k] = p.include_monitors === false ? { temperatures: v.temperatures } : v;
         return out;
       }
       case 'server.gcode_store': {
         const n = Number(p.count ?? 100);
-        return { gcode_store: this.gcodeStore.slice(-n) };
+        return { gcode_store: store.gcodeStore.slice(-n) };
       }
+      case 'server.announcements.list':
+        return { entries: [], feeds: [] };
 
       // klippy
       case 'printer.info': {
         if (this.state === 'startup') return { state: 'startup', state_message: 'Klippy is starting', hostname: 'kiln-sim', software_version: 'kiln-sim', cpu_info: 'Pyodide' };
-        const r = await this.host.api('info', {});
+        const r = await store.host.api('info', {});
         return { hostname: 'kiln-sim', ...r };
       }
       case 'printer.objects.list':
@@ -278,31 +246,26 @@ export class MoonShim {
         return this.klippy('objects/query', { objects: p.objects ?? {} });
       case 'printer.objects.subscribe': {
         this.subscribed = (p.objects as Json) ?? {};
-        const objects = { ...this.subscribed };
-        for (const t of TEMP_OBJECTS) if (!(t in objects)) objects[t] = ['temperature', 'target', 'power'];
-        const r = await this.klippy('objects/subscribe', { objects, response_template: { method: `${this.tag}_status` } });
-        for (const [k, v] of Object.entries((r.status ?? {}) as Record<string, Json>)) this.lastStatus[k] = v;
-        // only what was asked for, as Moonraker answers
-        const status: Json = {};
-        for (const k of Object.keys(this.subscribed)) if (k in (r.status as Json)) status[k] = (r.status as Json)[k];
-        return { eventtime: r.eventtime, status };
+        const r = await this.klippy('objects/subscribe', { objects: this.subscribed, response_template: { method: `${this.tag}_status` } });
+        return { eventtime: r.eventtime, status: r.status ?? {} };
       }
       case 'printer.gcode.script':
-        this.gcodeStore.push({ message: String(p.script), time: Date.now() / 1000, type: 'command' });
+        store.logGcode(String(p.script), 'command');
         await this.klippy('gcode/script', { script: p.script });
         return 'ok';
       case 'printer.gcode.help':
         return this.klippy('gcode/help');
       case 'printer.emergency_stop':
-        await this.host.api('emergency_stop', {});
+        await store.host.api('emergency_stop', {});
         return 'ok';
       case 'printer.restart':
         await this.klippy('gcode/restart');
         return 'ok';
       case 'printer.firmware_restart':
-        await this.host.api('gcode/firmware_restart', {});
+        await store.host.api('gcode/firmware_restart', {});
         return 'ok';
       case 'printer.print.start':
+        if (store.printing) throw new RpcError(400, 'Printer is busy');
         await this.klippy('gcode/script', { script: `SDCARD_PRINT_FILE FILENAME="${String(p.filename).replace(/"/g, '')}"` });
         return 'ok';
       case 'printer.print.pause':
@@ -322,54 +285,66 @@ export class MoonShim {
         const root = String(p.root ?? 'gcodes');
         const out: Json[] = [];
         this.walk(root, this.path(root), '', out);
-        return out;
+        return out.filter((f) => !String(f.path).split('/').some((s) => s.startsWith('.')));
       }
       case 'server.files.get_directory': {
         const [root, rel] = this.splitPath(String(p.path ?? 'gcodes'));
         const { dirs, files } = this.listDir(this.path(root, rel));
-        return { dirs, files, disk_usage: { total: 8e9, used: 1e9, free: 7e9 }, root_info: { name: root, permissions: 'rw' } };
+        return {
+          dirs: dirs.filter((d) => !String(d.dirname).startsWith('.')), files,
+          disk_usage: store.diskUsage(), root_info: { name: root, permissions: root === 'logs' ? 'r' : 'rw' },
+        };
       }
-      case 'server.files.metadata': {
-        const abs = this.path('gcodes', String(p.filename));
-        let st;
-        try { st = this.host.fs.stat(abs); } catch { throw new RpcError(404, `Metadata not available for <${p.filename}>`); }
-        const modified = (st.mtime instanceof Date ? st.mtime.getTime() : Number(st.mtime)) / 1000;
-        return { filename: p.filename, size: st.size, modified, print_start_time: null, job_id: null, slicer: 'Unknown' };
+      case 'server.files.metadata':
+      case 'server.files.metascan': {
+        const meta = store.metadataFor(String(p.filename ?? ''));
+        if (!meta) throw new RpcError(404, `Metadata not available for <${p.filename}>`);
+        return meta;
       }
-      case 'server.files.metascan':
-        return this.call('server.files.metadata', p);
       case 'server.files.delete_file': {
         const [root, rel] = this.splitPath(String(p.path));
-        this.host.fs.unlink(this.path(root, rel));
-        this.notify('notify_filelist_changed', [{ action: 'delete_file', item: { root, path: rel } }]);
+        this.fs.unlink(this.path(root, rel));
+        this.filelist('delete_file', { root, path: rel });
         return { item: { root, path: rel }, action: 'delete_file' };
       }
       case 'server.files.post_directory': {
         const [root, rel] = this.splitPath(String(p.path));
-        this.host.fs.mkdirTree(this.path(root, rel));
-        this.notify('notify_filelist_changed', [{ action: 'create_dir', item: { root, path: rel } }]);
+        this.fs.mkdirTree(this.path(root, rel));
+        this.filelist('create_dir', { root, path: rel });
         return { item: { root, path: rel }, action: 'create_dir' };
       }
       case 'server.files.delete_directory': {
         const [root, rel] = this.splitPath(String(p.path));
-        this.host.fs.rmdir(this.path(root, rel));
-        this.notify('notify_filelist_changed', [{ action: 'delete_dir', item: { root, path: rel } }]);
+        this.fs.rmdir(this.path(root, rel));
+        this.filelist('delete_dir', { root, path: rel });
         return { item: { root, path: rel }, action: 'delete_dir' };
       }
       case 'server.files.move': {
         const [sr, sp] = this.splitPath(String(p.source));
         const [dr, dp] = this.splitPath(String(p.dest));
-        this.host.fs.rename(this.path(sr, sp), this.path(dr, dp));
-        this.notify('notify_filelist_changed', [{ action: 'move_file', item: { root: dr, path: dp }, source_item: { root: sr, path: sp } }]);
+        this.fs.rename(this.path(sr, sp), this.path(dr, dp));
+        this.filelist('move_file', { root: dr, path: dp }, { root: sr, path: sp });
         return { item: { root: dr, path: dp }, source_item: { root: sr, path: sp }, action: 'move_file' };
+      }
+      case 'server.files.copy': {
+        const [sr, sp] = this.splitPath(String(p.source));
+        const [dr, dp] = this.splitPath(String(p.dest));
+        let data: Uint8Array;
+        try { data = this.fs.readFile(this.path(sr, sp)); } catch { throw new RpcError(404, `File ${p.source} does not exist`); }
+        const abs = this.path(dr, dp);
+        this.fs.mkdirTree(abs.slice(0, abs.lastIndexOf('/')));
+        this.fs.writeFile(abs, data);
+        const item = { root: dr, path: dp, size: data.length, modified: Date.now() / 1000, permissions: 'rw' };
+        this.filelist('create_file', item);
+        return { item, action: 'create_file' };
       }
 
       // Moonraker's database (this page's run only)
       case 'server.database.list':
-        return { namespaces: [...this.db.keys()] };
+        return { namespaces: [...store.db.keys()] };
       case 'server.database.get_item': {
         const ns = String(p.namespace), key = p.key === undefined ? undefined : String(p.key);
-        const m = this.db.get(ns);
+        const m = store.db.get(ns);
         if (key === undefined) {
           if (!m) throw new RpcError(404, `Namespace '${ns}' not found`);
           return { namespace: ns, key: null, value: Object.fromEntries(m) };
@@ -379,43 +354,184 @@ export class MoonShim {
       }
       case 'server.database.post_item': {
         const ns = String(p.namespace), key = String(p.key);
-        if (!this.db.has(ns)) this.db.set(ns, new Map());
-        this.db.get(ns)!.set(key, p.value);
+        if (!store.db.has(ns)) store.db.set(ns, new Map());
+        store.db.get(ns)!.set(key, p.value);
         return { namespace: ns, key, value: p.value };
       }
       case 'server.database.delete_item': {
         const ns = String(p.namespace), key = String(p.key);
-        const value = this.db.get(ns)?.get(key);
-        if (!this.db.get(ns)?.delete(key)) throw new RpcError(404, `Key '${key}' in namespace '${ns}' not found`);
+        const value = store.db.get(ns)?.get(key);
+        if (!store.db.get(ns)?.delete(key)) throw new RpcError(404, `Key '${key}' in namespace '${ns}' not found`);
         return { namespace: ns, key, value };
       }
 
-      // History, the job queue (empty here)
+      // History (print_stats, MoonStore)
       case 'server.history.list':
-        return { count: 0, jobs: [] };
+        return store.historyList(p);
       case 'server.history.totals':
-        return { job_totals: { total_jobs: 0, total_time: 0, total_print_time: 0, total_filament_used: 0, longest_job: 0, longest_print: 0 }, auxiliary_totals: [] };
+        return store.historyTotals();
+      case 'server.history.get_job': {
+        const job = store.history.find((j) => j.job_id === String(p.uid));
+        if (!job) throw new RpcError(404, `Invalid job uid: ${p.uid}`);
+        return { job };
+      }
+      case 'server.history.delete_job': {
+        const all = p.all === true || p.all === 'true';
+        const gone = all ? store.history.filter((j) => j.status !== 'in_progress') : store.history.filter((j) => j.job_id === String(p.uid));
+        if (!gone.length && !all) throw new RpcError(404, `Invalid job uid: ${p.uid}`);
+        for (const j of gone) store.history.splice(store.history.indexOf(j), 1);
+        for (const j of gone) store.broadcast('notify_history_changed', [{ action: 'deleted', job: j }]);
+        return { deleted_jobs: gone.map((j) => j.job_id) };
+      }
+
+      // The job queue
       case 'server.job_queue.status':
-        return { queued_jobs: [], queue_state: 'ready' };
+        return store.queueStatus();
+      case 'server.job_queue.post_job': {
+        const names = Array.isArray(p.filenames) ? p.filenames.map(String) : String(p.filenames ?? '').split(',').filter(Boolean);
+        if (!names.length) throw new RpcError(400, 'No filenames');
+        if (p.reset === true) store.queue.jobs.length = 0;
+        store.queueAdd(names);
+        if (!store.printing) store.queueNext(500);
+        return store.queueStatus();
+      }
+      case 'server.job_queue.delete_job': {
+        const all = p.all === true || p.all === 'true';
+        const ids = Array.isArray(p.job_ids) ? p.job_ids.map(String) : String(p.job_ids ?? '').split(',').filter(Boolean);
+        const keep = all ? [] : store.queue.jobs.filter((j) => !ids.includes(j.job_id));
+        store.queue.jobs.splice(0, store.queue.jobs.length, ...keep);
+        store.queueChanged('jobs_removed');
+        return store.queueStatus();
+      }
+      case 'server.job_queue.pause':
+        store.setQueueState('paused');
+        return store.queueStatus();
+      case 'server.job_queue.start':
+        store.setQueueState('ready');
+        if (!store.printing) store.queueNext(500);
+        return store.queueStatus();
+      case 'server.job_queue.jump': {
+        const i = store.queue.jobs.findIndex((j) => j.job_id === String(p.job_id));
+        if (i < 0) throw new RpcError(404, `Invalid job id: ${p.job_id}`);
+        store.queue.jobs.unshift(...store.queue.jobs.splice(i, 1));
+        store.queueChanged('jobs_updated');
+        return store.queueStatus();
+      }
+
+      // Power devices
+      case 'machine.device_power.devices':
+        return { devices: [...store.power.values()].map((d) => ({ ...d })) };
+      case 'machine.device_power.get_device':
+      case 'machine.device_power.status': {
+        const names = p.device ? [String(p.device)] : Object.keys(p).length ? Object.keys(p) : [...store.power.keys()];
+        const out: Json = {};
+        for (const n of names) {
+          const d = store.power.get(n);
+          if (!d) throw new RpcError(404, `No valid power device named ${n}`);
+          out[n] = d.status;
+        }
+        return out;
+      }
+      case 'machine.device_power.post_device':
+        try { return store.setPower(String(p.device), String(p.action)); } catch (e) { return rethrow(e); }
+      case 'machine.device_power.on':
+      case 'machine.device_power.off': {
+        const action = method.endsWith('.on') ? 'on' : 'off';
+        const out: Json = {};
+        try { for (const n of Object.keys(p)) Object.assign(out, store.setPower(n, action)); } catch (e) { return rethrow(e); }
+        return out;
+      }
 
       // The machine: the simulated printer's host
       case 'machine.system_info':
         return { system_info: SYSTEM_INFO };
       case 'machine.proc_stats':
-        return {
-          moonraker_stats: [], throttled_state: { bits: 0, flags: [] }, cpu_temp: 48.2,
-          network: { lo: { rx_bytes: 0, tx_bytes: 0, bandwidth: 0 }, wlan0: { rx_bytes: 1.2e8, tx_bytes: 3.4e7, bandwidth: 2048 } },
-          system_cpu_usage: { cpu: 12, cpu0: 12 }, system_memory: { total: 1048576, available: 612000, used: 436576 },
-          system_uptime: performance.now() / 1000, websocket_connections: 1,
-        };
+        return store.procStats();
+      case 'machine.services.restart':
+      case 'machine.services.start':
+      case 'machine.services.stop': {
+        const service = String(p.service ?? '');
+        if (service === 'klipper') await store.host.api('gcode/firmware_restart', {});
+        else if (service === 'moonraker') setTimeout(() => store.host.hostEvent?.('moonraker'), 300);
+        else throw new RpcError(400, `Invalid argument for 'service': ${service}`);
+        return 'ok';
+      }
+      case 'machine.reboot':
+        setTimeout(() => store.host.hostEvent?.('reboot'), 300);
+        return 'ok';
+      case 'machine.shutdown':
+        setTimeout(() => store.host.hostEvent?.('shutdown'), 300);
+        return 'ok';
+
+      // Updates (machine.update.*)
       case 'machine.update.status':
-        return { busy: false, github_rate_limit: null, github_requests_remaining: null, github_limit_reset_time: null, version_info: {} };
-      case 'machine.device_power.devices':
-        return { devices: [] };
+      case 'machine.update.refresh':
+        return store.updateStatus();
+      case 'machine.update.upgrade':
+      case 'machine.update.full': {
+        // one updater by name; with none (or full), the first with something new
+        const pending = Object.keys(store.versions).find((k) => store.versions[k].version !== store.versions[k].remote_version);
+        const name = method === 'machine.update.upgrade' && p.name ? String(p.name) : pending;
+        if (name) try { store.upgrade(name); } catch (e) { return rethrow(e); }
+        return 'ok';
+      }
+      case 'machine.update.client':
+      case 'machine.update.system':
+        return 'ok';
+
+      // Kiln OS (its kiln_os component: the C5's device.toml features)
+      case 'machine.kiln_os.info':
+        // Kiln's _handle_info on a Creator 5 (moonraker/components/kiln_os.py):
+        // the features the sim backs (no plugins or lanes until its config
+        // has kiln_plugins / kiln_lanes)
+        return {
+          os_version: store.versions.kiln_os.version.replace(/^v/, ''), api_version: '1.22', kernel: '6.12.0-kiln-sim',
+          features: ['3mf_upload', 'print_error', 'webui'], update_channel: 'stable',
+          device: { id: 'creator5', codename: 'Creator5', name: 'Flashforge Creator 5 Pro', status: 'supported', features: {}, compatible: [], pending: [], feature_params: {} },
+        };
+      case 'machine.kiln_os.get_webui':
+        return store.webuiState();
+      case 'machine.kiln_os.post_webui': {
+        const name = String(p.name ?? '');
+        if (!name) throw new RpcError(400, 'bad_parameter: name');
+        if (!['fluidd', 'mainsail'].includes(name)) throw new RpcError(409, `not_available: ${name}`);
+        await new Promise((r) => setTimeout(r, 1000)); // Kiln's root agent switching nginx
+        const previous = store.webui;
+        store.webui = name;
+        return { ...store.webuiState(), previous, changed: previous !== name, message: `The web interface is now ${name}` };
+      }
+
+      // Webcams (the shared list; none of its own yet)
+      case 'server.webcams.list':
+        return { webcams: [...store.webcams.values()] };
+      case 'server.webcams.get_item': {
+        const cam = store.webcams.get(String(p.name ?? p.uid));
+        if (!cam) throw new RpcError(404, `Webcam ${p.name ?? p.uid} not found`);
+        return { webcam: cam };
+      }
+      case 'server.webcams.post_item': {
+        const name = String(p.name ?? '');
+        if (!name) throw new RpcError(400, 'No webcam name');
+        const cam: Json = {
+          name, location: 'printer', service: 'mjpegstreamer-adaptive', enabled: true, icon: 'mdiWebcam', target_fps: 15,
+          target_fps_idle: 5, stream_url: '', snapshot_url: '', flip_horizontal: false, flip_vertical: false, rotation: 0,
+          aspect_ratio: '4:3', extra_data: {}, source: 'database', uid: `cam-${name}`, ...store.webcams.get(name), ...p,
+        };
+        store.webcams.set(name, cam);
+        store.broadcast('notify_webcams_changed', [{ webcams: [...store.webcams.values()] }]);
+        return { webcam: cam };
+      }
+      case 'server.webcams.delete_item': {
+        const name = String(p.name ?? '');
+        const cam = store.webcams.get(name) ?? [...store.webcams.values()].find((c) => c.uid === p.uid);
+        if (!cam) throw new RpcError(404, `Webcam ${name || p.uid} not found`);
+        store.webcams.delete(String(cam.name));
+        store.broadcast('notify_webcams_changed', [{ webcams: [...store.webcams.values()] }]);
+        return { webcam: cam };
+      }
+
       case 'server.sensors.list':
         return { sensors: {} };
-      case 'server.webcams.list':
-        return { webcams: [] };
       case 'server.spoolman.status':
         return { spoolman_connected: false, pending_reports: [], spool_id: null };
     }
@@ -460,6 +576,15 @@ const REST_METHODS: Record<string, string> = {
   'GET /server/files/roots': 'server.files.roots',
   'POST /printer/print/start': 'printer.print.start',
   'GET /access/oneshot_token': 'access.oneshot_token',
+  'GET /server/history/job': 'server.history.get_job',
+  'POST /server/job_queue/job': 'server.job_queue.post_job',
+  'GET /machine/device_power/device': 'machine.device_power.get_device',
+  'POST /machine/device_power/device': 'machine.device_power.post_device',
+  'GET /machine/kiln_os/webui': 'machine.kiln_os.get_webui',
+  'POST /machine/kiln_os/webui': 'machine.kiln_os.post_webui',
+  'GET /server/webcams/item': 'server.webcams.get_item',
+  'POST /server/webcams/item': 'server.webcams.post_item',
+  'DELETE /server/webcams/item': 'server.webcams.delete_item',
 };
 
 function guessType(p: string): string {

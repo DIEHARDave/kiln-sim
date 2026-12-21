@@ -45,6 +45,9 @@ function pageSettings(kiln: Record<string, unknown>): Record<string, unknown> {
   // no first-run tour, no telemetry from the simulator
   s.tour = { completed: true, last_seen_version: 2 };
   s.telemetry_enabled = false;
+  // the HelixPrint plugin installs on the printer's host, which the sim
+  // hasn't got: its prompt stays away ("Don't ask again")
+  s.plugin_install_declined = true;
   return s;
 }
 

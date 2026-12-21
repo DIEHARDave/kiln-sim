@@ -76,27 +76,33 @@ check(true, `klippy ready on the three boards (printer time ${p.now().toFixed(1)
     `API: info ${info?.result?.state}, ${list?.result?.objects?.length} objects, subscription ${updates} updates in 1 s`);
 }
 
-// Moonraker for the page's HelixScreen (src/emu/moonshim.ts) on the same
-// API: its own methods, klippy's through it, the status pushes HelixScreen
-// subscribes to, G-code output, Moonraker's error for an unknown method
+// Moonraker for the page's HelixScreen (src/emu/moonshim.ts, its shared
+// state in moonstore.ts) on the same API: its own methods, klippy's through
+// it, the status pushes HelixScreen subscribes to, G-code output, Moonraker's
+// error for an unknown method; then history, the job queue, power devices,
+// file copy and metadata, Kiln's web interface switch, webcams, updates and
+// a Moonraker restart
 {
   const { MoonShim } = await import('../../src/emu/moonshim.ts');
+  const { MoonStore } = await import('../../src/emu/moonstore.ts');
   const waiting = new Map();
   let nextId = 5000;
   const out = [];
-  const shim = new MoonShim({
+  const events = [];
+  const store = new MoonStore({
     api: (method, params) => new Promise((resolve, reject) => {
       const id = nextId++;
       waiting.set(id, { resolve, reject });
       p.host.api({ id, method, params });
     }),
     fs: p.py.FS,
-    send: (text) => out.push(JSON.parse(text)),
-  }, 'moontest');
+    hostEvent: (kind) => events.push(kind),
+  });
+  const shim = new MoonShim(store, (text) => out.push(JSON.parse(text)), 'moontest');
   moonHook = (m) => {
     const w = waiting.get(m.id);
     if (w) { waiting.delete(m.id); m.error ? w.reject(new Error(m.error.message)) : w.resolve(m.result); }
-    else if (m.id === undefined) shim.klippyPush(m);
+    else if (m.id === undefined && !store.klippyPush(m)) shim.klippyPush(m);
   };
   let rpcId = 1;
   const rpc = async (method, params = {}) => {
@@ -107,26 +113,86 @@ check(true, `klippy ready on the three boards (printer time ${p.now().toFixed(1)
     await done;
     return out.find((m) => m.id === id);
   };
-  shim.klippyState('ready');
-  await p.wait(0.5); // its subscriptions for G-code output and temperatures
+  const notified = (method, since = 0) => out.slice(since).filter((m) => m.method === method);
+  store.klippyState('ready');
+  await p.wait(0.5); // the store's subscriptions: G-code output, print_stats, the heaters
   const ident = await rpc('server.connection.identify', { client_name: 'test', version: '1', type: 'display', url: '' });
   const pinfo = await rpc('printer.info');
   const subd = await rpc('printer.objects.subscribe', { objects: { toolhead: ['homed_axes', 'estimated_print_time'], webhooks: null } });
   const files = await rpc('server.files.list', { root: 'gcodes' });
   const unknown = await rpc('server.no.such.method');
-  const pushes = out.filter((m) => m.method === 'notify_status_update').length;
+  const pushes = notified('notify_status_update').length;
   await rpc('printer.gcode.script', { script: 'M118 moonshim says hi' });
   await p.wait(0.5);
-  const echoed = out.some((m) => m.method === 'notify_gcode_response' && String(m.params?.[0]).includes('moonshim says hi'));
+  const echoed = notified('notify_gcode_response').some((m) => String(m.params?.[0]).includes('moonshim says hi'));
   await p.wait(1);
-  const pushed = out.filter((m) => m.method === 'notify_status_update').length - pushes;
-  shim.close();
-  moonHook = () => {};
+  const pushed = notified('notify_status_update').length - pushes;
   check(ident?.result?.connection_id > 0 && pinfo?.result?.state === 'ready'
         && subd?.result?.status?.webhooks?.state === 'ready' && Array.isArray(files?.result)
         && unknown?.error?.code === -32601 && echoed && pushed > 0,
     `Moonraker stand-in: info ${pinfo?.result?.state}, subscribed webhooks ${subd?.result?.status?.webhooks?.state}, `
     + `${files?.result?.length} files, G-code echo ${echoed}, ${pushed} status pushes in 1 s, unknown method ${unknown?.error?.code}`);
+
+  // history and the job queue (paused, so nothing prints)
+  const hist = await rpc('server.history.list', { limit: 3 });
+  const totals = await rpc('server.history.totals');
+  const job = await rpc('server.history.get_job', { uid: hist?.result?.jobs?.[0]?.job_id });
+  let n = out.length;
+  await rpc('server.job_queue.pause');
+  const queued = await rpc('server.job_queue.post_job', { filenames: ['a.gcode', 'b.gcode'] });
+  const jumped = await rpc('server.job_queue.jump', { job_id: queued?.result?.queued_jobs?.[1]?.job_id });
+  const cleared = await rpc('server.job_queue.delete_job', { all: true });
+  const queueNotes = notified('notify_job_queue_changed', n).length;
+  check(hist?.result?.count >= 6 && hist?.result?.jobs?.length === 3 && totals?.result?.job_totals?.total_jobs >= 6
+        && job?.result?.job?.filename && queued?.result?.queued_jobs?.length === 2
+        && jumped?.result?.queued_jobs?.[0]?.filename === 'b.gcode' && cleared?.result?.queued_jobs?.length === 0 && queueNotes >= 4,
+    `history ${hist?.result?.count} jobs (${totals?.result?.job_totals?.total_jobs} in totals), queue 2 added, jumped, cleared, ${queueNotes} queue notifications`);
+
+  // power devices, REST and JSON-RPC
+  n = out.length;
+  const devs = await rpc('machine.device_power.devices');
+  const on = await rpc('machine.device_power.post_device', { device: 'enclosure_exhaust', action: 'on' });
+  const rest = JSON.parse(new TextDecoder().decode((await shim.rest('POST', '/machine/device_power/device?device=enclosure_exhaust&action=off', '', new Uint8Array())).body));
+  const bad = await rpc('machine.device_power.post_device', { device: 'nope', action: 'on' });
+  const powerNotes = notified('notify_power_changed', n).length;
+  check(devs?.result?.devices?.length === 2 && on?.result?.enclosure_exhaust === 'on' && rest?.result?.enclosure_exhaust === 'off'
+        && bad?.error?.code === 404 && powerNotes === 2,
+    `power: ${devs?.result?.devices?.length} devices, on/off over JSON-RPC and REST, ${powerNotes} notifications, unknown ${bad?.error?.code}`);
+
+  // files: copy (announced), metadata and thumbnails of a sliced file
+  const g = '/home/klipper/printer_data/gcodes';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  p.py.FS.mkdirTree(g);
+  p.py.FS.writeFile(`${g}/meta_test.gcode`, `; generated by PrusaSlicer 2.8.1\n; thumbnail begin 1x1 ${png.length}\n; ${png}\n; thumbnail end\n`
+    + 'G28\n; estimated printing time (normal mode) = 1h 2m 3s\n; filament used [mm] = 1234.5\n; layer_height = 0.2\n; filament_type = PETG\n');
+  n = out.length;
+  const copied = await rpc('server.files.copy', { source: 'gcodes/meta_test.gcode', dest: 'gcodes/sub/meta_copy.gcode' });
+  const meta = await rpc('server.files.metadata', { filename: 'meta_test.gcode' });
+  const thumb = await shim.rest('GET', `/server/files/gcodes/${meta?.result?.thumbnails?.[0]?.relative_path}`, '', new Uint8Array());
+  const listed = (await rpc('server.files.list', { root: 'gcodes' }))?.result ?? [];
+  check(copied?.result?.action === 'create_file' && notified('notify_filelist_changed', n).length === 1
+        && meta?.result?.slicer === 'PrusaSlicer' && meta?.result?.estimated_time === 3723 && meta?.result?.filament_type === 'PETG'
+        && thumb.status === 200 && thumb.type === 'image/png' && !listed.some((f) => f.path.includes('.thumbs')),
+    `files: copy announced, metadata ${meta?.result?.slicer} ${meta?.result?.estimated_time} s ${meta?.result?.filament_type}, thumbnail ${thumb.status}, .thumbs hidden`);
+
+  // Kiln's web interface switch, webcams, updates, a Moonraker restart
+  const kinfo = await rpc('machine.kiln_os.info');
+  const webui = await rpc('machine.kiln_os.post_webui', { name: 'mainsail' });
+  const cam = await rpc('server.webcams.post_item', { name: 'Chamber' });
+  const cams = await rpc('server.webcams.list');
+  await rpc('server.webcams.delete_item', { name: 'Chamber' });
+  const upd = await rpc('machine.update.status');
+  await rpc('server.restart');
+  await new Promise((r) => setTimeout(r, 400)); // its 300 ms are wall time
+  check(kinfo?.result?.features?.includes('webui') && webui?.result?.changed === true && webui?.result?.webui === 'mainsail'
+        && cam?.result?.webcam?.name === 'Chamber' && cams?.result?.webcams?.length === 1
+        && upd?.result?.version_info?.kiln_os?.remote_version !== upd?.result?.version_info?.kiln_os?.version && events.includes('moonraker'),
+    `Kiln OS info ${kinfo?.result?.features?.join(',')}, web interface -> ${webui?.result?.webui}, webcam added/removed, `
+    + `update ${upd?.result?.version_info?.kiln_os?.version} -> ${upd?.result?.version_info?.kiln_os?.remote_version}, restart ${events.join(',')}`);
+  for (const f of ['meta_test.gcode', 'sub/meta_copy.gcode']) try { p.py.FS.unlink(`${g}/${f}`); } catch { /* gone */ }
+  shim.close();
+  store.close();
+  moonHook = () => {};
 }
 
 // The lockstep reactor's pause to exactly now waits 1 us (kiln_lockstep.py):

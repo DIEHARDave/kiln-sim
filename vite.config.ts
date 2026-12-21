@@ -1,4 +1,5 @@
-import { defineConfig } from 'vite';
+/// <reference types="vitest/config" />
+import { defineConfig, configDefaults } from 'vitest/config';
 import { resolve } from 'node:path';
 
 // The emulator page runs QEMU compiled to wasm on threads over shared
@@ -14,6 +15,9 @@ export default defineConfig({
   preview: { headers: isolation },
   // the workers import modules (the boards, Pyodide) at run time
   worker: { format: 'es' },
+  // build/ holds other projects' checkouts (helix/build.sh: HelixScreen's,
+  // with tests of its own)
+  test: { exclude: [...configDefaults.exclude, 'build/**'] },
   build: {
     rollupOptions: {
       input: {
