@@ -17,7 +17,13 @@
 #    [t1_box_light] (a Linux GPIO; F106 is a macro here) and the host's
 #    temperature sensor;
 #  - t1_power_loss.py (older trees) and ad5x_resume.py write their
-#    state in place, not in a thread.
+#    state in place, not in a thread;
+#  - a real printer's own saved sections, when there is a file of them:
+#    $KILN_SIM_LOCAL/<t1|v400>-autosave.cfg (default ~/workspace/kiln-sim-
+#    local), its "#*# [section]" lines as that printer's printer.cfg has
+#    them (a bed mesh, ...). Each replaces the tree's section of that name
+#    or joins the SAVE_CONFIG block. One printer's calibration: kept out of
+#    the repo.
 #
 # Kiln's extras for these printers (klipper/common/extras on that tree,
 # and each printer's extras/) go to config/kiln-flsun/extras/:
@@ -38,6 +44,48 @@ KILN, OUT = sys.argv[1], sys.argv[2]
 K = os.path.join(KILN, 'klipper')
 D = os.path.join(OUT, 'kiln-flsun')
 PRINTERS = {'t1': 'flsunt1', 'v400': 'flsunv400'}
+LOCAL = os.environ.get('KILN_SIM_LOCAL') or os.path.expanduser('~/workspace/kiln-sim-local')
+SAVE_MARK = re.compile(r'^#\*# <-+ SAVE_CONFIG -+>$', re.M)
+
+
+def save_sections(lines):
+    """[(name, lines)] of SAVE_CONFIG lines: each "#*# [name]" and the
+    "#*#" lines after it (the blank "#*#" closing it too)"""
+    out = []
+    for line in lines:
+        m = re.match(r'#\*# \[(.+)\]\s*$', line)
+        if m:
+            out.append((m.group(1), [line]))
+        elif line.startswith('#*#') and out:
+            out[-1][1].append(line)
+    return out
+
+
+def merge_autosave(text, extra):
+    """text with extra's #*# sections in its SAVE_CONFIG block, each one
+    in place of the block's section of that name or after the others"""
+    m = SAVE_MARK.search(text)
+    assert m, 'no SAVE_CONFIG block'
+    head, block = text[:m.end()], text[m.end():].split('\n')
+    # Klipper finds the block by its header ("DO NOT EDIT ..." and a "#*#"
+    # after the mark): the lines before the first section stay as they are
+    first = next((i for i, line in enumerate(block) if re.match(r'#\*# \[', line)), len(block))
+    prefix = block[:first]
+    have = save_sections(block)
+    names = [n for n, _ in have]
+    add = save_sections(extra.split('\n'))
+    assert add, 'no "#*# [section]" lines'
+    for name, lines in add:
+        if lines[-1].strip() != '#*#':
+            lines.append('#*#')
+        if name in names:
+            have[names.index(name)] = (name, lines)
+        else:
+            have.append((name, lines))
+    body = [line for _, lines in have for line in lines]
+    while body and body[-1].strip() == '#*#':
+        body.pop()  # Klipper's own block ends with a section's last line
+    return head + '\n'.join(prefix + body) + '\n', [n for n, _ in add]
 
 if not all(os.path.isdir(os.path.join(K, d))
            for d in ('flsun',) + tuple(PRINTERS.values())):
@@ -164,5 +212,9 @@ for short, p in PRINTERS.items():
                   '# the card reader\'s [lanetag_klipper]); none, no file\n'
                   '[include kiln-sim-peripherals*.cfg]\n\n\\1', text, count=1)
     assert 'TIMELAPSE_TAKE_FRAME' in text and 'kiln-sim-peripherals' in text
+    own = os.path.join(LOCAL, short + '-autosave.cfg')
+    if os.path.exists(own):
+        text, names = merge_autosave(text, open(own).read())
+        print('config/%s-kiln.cfg: %s from %s' % (short, ', '.join(names), own))
     open(os.path.join(OUT, short + '-kiln.cfg'), 'w').write(head + text)
 print('config/t1-kiln.cfg, v400-kiln.cfg and config/kiln-flsun/ from', K)

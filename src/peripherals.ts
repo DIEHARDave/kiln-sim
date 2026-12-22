@@ -14,6 +14,11 @@
 // unit and the [ifs] module (lanetag-hub-klipper), the T1's runout switch
 // as the toolhead sensor. Adding it restarts the printer; plugging it in
 // and out, powering its units and putting spools in its lanes are live.
+// And the delta's level switch (its Z probe) plugged in or not: unplugged,
+// Kiln OS's config turns probing off as a printer without one has it
+// (_KILN_PROBE enabled: False, in kiln-sim-peripherals.cfg as local.cfg
+// would): probe moves and new meshes are refused and PRINT_START prints on
+// the saved default mesh. It changes the config, so it restarts the printer.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -31,6 +36,7 @@ export interface PeripheralState {
   hubPlugged: boolean;      // ... and plugged in
   hubSpools: number[];      // each IFS unit's spools (bit n = channel n+1)
   hubPowered: boolean[];    // each IFS unit powered
+  probe: boolean;           // the level switch (Z probe) plugged in (PROBE_PRINTERS)
 }
 export interface TagImage { uid: number[]; memory: Uint8Array }
 
@@ -45,6 +51,11 @@ export const HUB_UNITS = 2; // as py/stage.sh sets AFC's lanes up (HUB_UNITS)
 // its runout switch on PE7)
 export const HUB_PRINTERS = ['flsunt1'];
 const HUB_SPOOLS = [0b1011, 0b0110]; // a new hub's: lanes 1, 2, 4, 6, 7
+// printers whose Kiln config has the probe guard (_KILN_PROBE, klipper/
+// flsun/flsun.cfg), and those whose level switch starts unplugged here (the
+// V400 this simulator is checked against has none fitted)
+export const PROBE_PRINTERS = ['flsunt1', 'flsunv400'];
+const PROBE_UNPLUGGED = ['flsunv400'];
 
 // Spools' tags as their makers' writers leave them (OpenSpool), and a
 // blank one for NFC_WRITE
@@ -68,10 +79,11 @@ export function loadPeripherals(printer: string): PeripheralState {
     return { reader: !!s.reader, bridge: !!s.bridge, weight: Math.max(0, Number(s.weight) || 0), plugged: s.plugged !== false, tag: typeof s.tag === 'string' ? s.tag : null,
              camera: !!s.camera, hub: !!s.hub, hubPlugged: s.hubPlugged !== false,
              hubSpools: Array.from({ length: HUB_UNITS }, (_, i) => (Number(spools[i]) || 0) & 15),
-             hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false) };
+             hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false),
+             probe: typeof s.probe === 'boolean' ? s.probe : !PROBE_UNPLUGGED.includes(printer) };
   } catch {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
-             hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true) };
+             hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer) };
   }
 }
 function save(printer: string, s: PeripheralState): void {
@@ -98,6 +110,14 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
     '[include kiln-flsun/afc-hub/flsun_afc.cfg]',
     '[include kiln-flsun/afc-hub/lanetag_hub_ifs.cfg]',
     '[include kiln-flsun/afc-hub/AFC/*.cfg]',
+    '',
+  );
+  if (!s.probe && PROBE_PRINTERS.includes(printer)) out.push(
+    '# The page\'s Peripherals card: the level switch unplugged. Probing off, as',
+    '# Kiln OS has it on a printer without one (local.cfg): probe moves and new',
+    '# meshes are refused, PRINT_START prints on the saved default mesh',
+    '[gcode_macro _KILN_PROBE]',
+    'variable_enabled: False',
     '',
   );
   return out.join('\n');
@@ -150,6 +170,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     }
     if (state.camera) parts.push('camera');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
+    if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
     card.setStatus(parts.join(', ') || 'none');
   };
   const row = (label: string, control: HTMLElement, note = '') => {
@@ -189,6 +210,19 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     mark();
     return s;
   };
+
+  // the level switch: part of the printer, so first
+  if (PROBE_PRINTERS.includes(h.printer)) {
+    row('Level switch', seg([['in', 'Plugged in'], ['out', 'Unplugged']],
+      () => (state.probe ? 'in' : 'out'), (v) => {
+        if ((v === 'in') === state.probe || !h.canRestart()) return;
+        state.probe = v === 'in';
+        save(h.printer, state);
+        location.reload();
+      }, 'Level switch'),
+      'The Z probe. Unplugged, Kiln OS turns probing off (_KILN_PROBE enabled: False, as in local.cfg): '
+      + 'probe moves and new meshes are refused, PRINT_START prints on the saved default mesh. Changing it restarts the printer');
+  }
 
   const kind = () => (!state.reader ? 'off' : state.bridge ? 'bridge' : 'pn532');
   row('Card reader', seg([['off', 'None'], ['pn532', 'PN532 (USB)'], ['bridge', 'LaneTag Bridge']],
