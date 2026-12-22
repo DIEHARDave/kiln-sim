@@ -7,7 +7,8 @@
 # usage:
 #   usb.sh make IMG [SIZE_MB] [FILE|DIR ...]  an MBR stick with one FAT32
 #                                            partition, the files in its root
-#   usb.sh insert IMG [ro]                   plug it in (one stick at a time)
+#   usb.sh insert IMG [ro]                   plug it in (one stick at a time;
+#                                            it stays in over restarts)
 #   usb.sh eject                             pull it out (no unmount first,
 #                                            as a user pulls a stick)
 #   usb.sh status                            QEMU's USB devices
@@ -58,8 +59,11 @@ insert)
         "device_add usb-storage,bus=xhci.0,drive=stick,id=stick,removable=on")
     [ -n "$out" ] && echo "$out"
     case $out in *rror*|*fail*) exit 1 ;; esac
+    # stays in over the printer's restarts (standin.py plugs it in again)
+    printf '{"image": "%s", "ro": "%s"}\n' "$img" "$ro" > "$STOCK_DIR/stick.json"
     ;;
 eject)
+    rm -f "$STOCK_DIR/stick.json"
     # device_del also deletes the drive_add drive once the guest lets go
     mon "device_del stick"
     ;;

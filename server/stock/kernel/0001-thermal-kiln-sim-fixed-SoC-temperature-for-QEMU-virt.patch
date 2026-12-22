@@ -1,0 +1,89 @@
+From d14b0027880b1d34a489ac057b4c25a525789e0e Mon Sep 17 00:00:00 2001
+From: DIEHARDave <noreply@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 19:59:37 +0000
+Subject: [PATCH] thermal: kiln-sim fixed SoC temperature for QEMU virt
+
+---
+ drivers/thermal/Kconfig            |  6 ++++
+ drivers/thermal/Makefile           |  1 +
+ drivers/thermal/kiln_sim_thermal.c | 44 ++++++++++++++++++++++++++++++
+ 3 files changed, 51 insertions(+)
+ create mode 100644 drivers/thermal/kiln_sim_thermal.c
+
+diff --git a/drivers/thermal/Kconfig b/drivers/thermal/Kconfig
+index 810eecced..f11f013cc 100644
+--- a/drivers/thermal/Kconfig
++++ b/drivers/thermal/Kconfig
+@@ -530,4 +530,10 @@ config LOONGSON2_THERMAL
+ 	  is higher than the high temperature threshold or lower than the low
+ 	  temperature threshold, the interrupt will occur.
+ 
++
++config KILN_SIM_THERMAL
++	tristate "kiln-sim: a fixed SoC temperature (QEMU virt)"
++	help
++	  A thermal zone that reports a fixed temperature, for printer
++	  systems run on QEMU's virt board, which has no sensor.
+ endif
+diff --git a/drivers/thermal/Makefile b/drivers/thermal/Makefile
+index 3b249195c..8e78f403f 100644
+--- a/drivers/thermal/Makefile
++++ b/drivers/thermal/Makefile
+@@ -70,3 +70,4 @@ obj-$(CONFIG_SPRD_THERMAL)	+= sprd_thermal.o
+ obj-$(CONFIG_KHADAS_MCU_FAN_THERMAL)	+= khadas_mcu_fan.o
+ obj-$(CONFIG_LOONGSON2_THERMAL)	+= loongson2_thermal.o
+ obj-$(CONFIG_THERMAL_CORE_TESTING)	+= testing/
++obj-$(CONFIG_KILN_SIM_THERMAL)	+= kiln_sim_thermal.o
+diff --git a/drivers/thermal/kiln_sim_thermal.c b/drivers/thermal/kiln_sim_thermal.c
+new file mode 100644
+index 000000000..18f7095ee
+--- /dev/null
++++ b/drivers/thermal/kiln_sim_thermal.c
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * kiln-sim: a fixed SoC temperature for QEMU's virt board, which has no
++ * thermal sensor. The printer systems it runs read the board's temperature
++ * from thermal_zone0 (Klipper's temperature_host), as on the boards they
++ * were made for. kiln_sim_thermal.temp_mc= sets the value (millidegrees).
++ */
++#include <linux/module.h>
++#include <linux/thermal.h>
++
++static int temp_mc = 45000;
++module_param(temp_mc, int, 0644);
++MODULE_PARM_DESC(temp_mc, "the temperature it reports, in millidegrees Celsius");
++
++static struct thermal_zone_device *kiln_sim_tz;
++
++static int kiln_sim_get_temp(struct thermal_zone_device *tz, int *temp)
++{
++	*temp = READ_ONCE(temp_mc);
++	return 0;
++}
++
++static const struct thermal_zone_device_ops kiln_sim_ops = {
++	.get_temp = kiln_sim_get_temp,
++};
++
++static int __init kiln_sim_thermal_init(void)
++{
++	kiln_sim_tz = thermal_tripless_zone_device_register("soc-thermal", NULL,
++							    &kiln_sim_ops, NULL);
++	if (IS_ERR(kiln_sim_tz))
++		return PTR_ERR(kiln_sim_tz);
++	return thermal_zone_device_enable(kiln_sim_tz);
++}
++module_init(kiln_sim_thermal_init);
++
++static void __exit kiln_sim_thermal_exit(void)
++{
++	thermal_zone_device_unregister(kiln_sim_tz);
++}
++module_exit(kiln_sim_thermal_exit);
++
++MODULE_DESCRIPTION("kiln-sim: a fixed SoC temperature");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

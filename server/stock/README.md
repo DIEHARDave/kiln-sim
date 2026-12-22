@@ -7,12 +7,14 @@ touchscreen program (`TUI`).
 
 ```
 FLSun's factory image ── eMMC image (emmc.img, never written)
-                            └─ run.qcow2 (throwaway layer)
+                            └─ run.img (the working copy, written like the T1's eMMC)
+standin.py ── reads run.img like the T1's boot chain, picks what to start
 QEMU virt board (Cortex-A7, 2 cores, 768 MB) ── virtio-gpu 480x272 = /dev/fb0
                                               ── virtio multitouch = /dev/input/event1
                                               ── user network: :7380 web, :7322 ssh, :7325 Moonraker
                                               ── USB serial ── TCP :7390 ── kiln-flsun-t1 (the mainboard)
                                               ── USB stick (usb.sh, hotplugged through the QEMU monitor)
+                                              ── eMMC (sdhci + emmc), watchdog (i6300esb), reboot-mode register
 DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the page's server) ── iframe in the bezel
 ```
 
@@ -33,8 +35,10 @@ DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the 
   (`mcu-flash.bin`: MKS boot loader + FLSun's Klipper v0.10.0-439), so
   FLSun's Klipper talks to the firmware it shipped with. Its USART3 is a TCP
   socket that the host board sees as a USB serial adapter. FLSun's
-  `printer.cfg` is unchanged: `guest-setup.sh` names the adapter like the
-  T1's CH340 and gives Klipper a SoC temperature.
+  `printer.cfg` is unchanged: the adapter carries the T1's CH340 strings
+  (`1a86`, `USB Serial`; QEMU patch 0011), so it gets the same
+  `/dev/serial/by-id` name, and the kernel has a fixed 45 C `soc-thermal`
+  zone (`kernel/0001-*.patch`) for FLSun's `[temperature_sensor host]`.
 - Timing: FLSun's klippy runs on wall time, so the chip does too. `run.sh`
   runs it with `-icount shift=0,align=off,sleep=on` and `KILN_VCLOCK` (see
   its header): Klipper reaches `ready` at 72.00 MHz and `G28` homes to the
@@ -50,16 +54,21 @@ DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the 
   `/home/pi/printer_data/gcodes/USB-DISKA` (the kernel has codepage 936 for
   FLSun's mount options).
 
-Not modelled: FLSun's boot loader, Rockchip's U-Boot and the recovery
-partition (the kernel boots straight from `-kernel`), Wi-Fi, the camera, the
-backlight, and `gpio108`. `TUI` carries on without them.
+- Boot chain: `standin.py` stands in for the T1's loader and U-Boot (see
+  "Updates and recovery" below). Every kernel the T1 would start is replaced
+  by the virt kernel; the command line, ramdisk and root filesystem are the
+  image's own.
+
+Not modelled: Wi-Fi, the camera, the backlight, and `gpio108`. `TUI` carries
+on without them.
 
 ## Build
 
 On a build host with an ARM cross compiler (`gcc-arm-linux-gnueabihf`):
 
 ```
-# the kernel: mainline (v7.3 tested) with virt.config
+# the kernel: mainline (v7.3 tested) with kernel/*.patch and virt.config
+git am server/stock/kernel/*.patch
 make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- O=out multi_v7_defconfig
 scripts/kconfig/merge_config.sh -m -O out out/.config server/stock/virt.config
 make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- O=out olddefconfig zImage
@@ -77,15 +86,16 @@ server/stock/make-emmc.sh FACTORY.img BOOTCHAIN.img BACKUP_GPT.img $STOCK_DIR/em
 STOCK_DIR=/data/dev/flsun-stock-sim server/stock/run.sh   # RESET=1: back to factory
 ```
 
+`run.sh` needs the host QEMU with the sim's patches (`QEMU`, default
+`~/workspace/qemu-kiln/build-host/qemu-system-arm`: `qemu/setup.sh`, then
+`configure --target-list=arm-softmmu --enable-slirp`), plus `dtc`,
+`python3-libfdt`, mtools and `debugfs`. `RESET=1` copies `emmc.img` to
+`run.img` again and pulls the stick out.
+
 The first start takes a few minutes: FLSun's `rc.local` runs before the
 screen. After that, open the Screen card's **Stock** pill. On a fresh image,
 install the DeltaKit Remote Screen in the guest once (`ssh -p 7322 pi@host`,
-password `1`, then its README's install steps); it lives in `run.qcow2`.
-Then connect the mainboard once (also kept in `run.qcow2`):
-
-```
-ASKPASS=/path/to/script-that-prints-1 server/stock/guest-setup.sh
-```
+password `1`, then its README's install steps); it lives in `run.img`.
 
 With `mcu-flash.bin` in `STOCK_DIR`, `run.sh` starts the mainboard
 (`MCU_QEMU`: a native build with the Kiln machines, `qemu/setup.sh`) next to
@@ -102,6 +112,50 @@ server/stock/usb.sh eject                                   # pulled without unm
 server/stock/usb.sh status
 ```
 
-`make` needs `sfdisk` and mtools. One stick at a time. The image stays a
+`make` needs `sfdisk` and mtools. One stick at a time. An inserted stick
+stays in over reboots and restarts of `run.sh` (`stick.json`). The image stays a
 plain disk image: mtools reads it back (`mdir -i stick.img@@1M ::`) once it is
 ejected.
+
+## Updates and recovery
+
+`standin.py` runs the board and does what the T1's boot chain would do at
+every start, reading `run.img` as the T1 reads its eMMC:
+
+1. Recovery: the reboot-mode register says recovery (`reboot recovery`
+   writes `0x5242C303` through the kernel's `syscon-reboot-mode`, at
+   `0x6FFFF000`), or misc holds a `boot-recovery` message: start the
+   `recovery` partition's FIT.
+2. Kiln OS's U-Boot in `uboot` (p1): run `boot.scr` from p4 with a small
+   hush interpreter (`setenv`, `test`, `if`, `mmc`, `mw`, `env import`,
+   `load`, `part uuid`, `fdt`, `source`, `bootz`). Slot state is read from
+   misc as Kiln's U-Boot reads it. A script that arms the SoC watchdog arms
+   the board's `i6300esb`.
+3. Otherwise the `boot` partition's FIT.
+
+The kernel each choice would start is replaced by the virt kernel. Its
+bootargs (the FIT's resource device tree, or the script's `fdt set`) and its
+ramdisk go to QEMU. The board's device tree takes the model and compatible
+of the tree the T1 would have used, since installers check them. A guest
+`reboot` (or a watchdog reset) ends QEMU; `standin.py` reads the
+reboot-mode register and starts again.
+
+So the Kiln OS USB installer runs as on a T1: insert a stick with
+`T1update.zip` (and `KILN-NO-BACKUP.txt` to skip the backup), unzip it in
+the guest and run `update.sh`. Stage 1 writes the installer FIT to p4 and
+reboots to recovery, stage 2 installs Kiln OS, and the next start runs
+Kiln's `boot.scr` into slot A. Updates work the same way:
+`kiln-flsun-update --reboot flsunt1-system.ext4.xz <sha256>` writes the
+other slot, the next start is a trial (`kiln_guard=1`), and printer-health
+confirms it. A trial that never finishes start-up is reset by the board's
+watchdog (Kiln's `S00kiln-boot-wdt` feeds `/dev/watchdog`, here the
+`i6300esb`); after two, Kiln's `boot.scr` goes back to the old slot and
+notes `kiln_failed`. The SoC watchdog the slot's script arms before the
+kernel is only logged, so a kernel that hangs before user space is not
+reset.
+
+Tested 2026-12-22 with Kiln OS v1.3.0+33 (`T1update.zip`, stick without a
+backup): the USB install from FLSun's system, slot A to Klipper `ready`, an
+update into slot B confirmed, and an update into slot A whose start-up
+guard was cut to 20 s (`/etc/default/kiln-boot-wdt`): two watchdog resets,
+then back to slot B with `kiln_failed=a`.

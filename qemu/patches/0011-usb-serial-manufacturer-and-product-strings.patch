@@ -1,0 +1,47 @@
+From: DIEHARDave
+Subject: [PATCH] usb-serial: manufacturer and product strings
+
+A guest names a USB serial adapter after its strings (udev by-id
+links: usb-<manufacturer>_<product>[_<serial>]-if00-port0), and a
+printer configuration names its MCU that way. With manufacturer=,
+product= and the usb-device serial= (empty: none), the emulated FTDI
+adapter gets the same link as the adapter on the real board, such as a
+CH340 (manufacturer=1a86,product=USB Serial,serial=).
+
+---
+diff --git a/hw/usb/dev-serial.c b/hw/usb/dev-serial.c
+index b238cb7..63989df 100644
+--- a/hw/usb/dev-serial.c
++++ b/hw/usb/dev-serial.c
+@@ -100,6 +100,8 @@ struct USBSerialState {
+     uint8_t error_chr;
+     uint8_t event_trigger;
+     bool always_plugged;
++    char *manufacturer;
++    char *product;
+     uint8_t flow_control;
+     uint8_t xon;
+     uint8_t xoff;
+@@ -587,6 +589,13 @@ static void usb_serial_realize(USBDevice *dev, Error **errp)
+     Error *local_err = NULL;
+ 
+     usb_desc_create_serial(dev);
++    /* an adapter's own strings, so the guest names it as that adapter */
++    if (s->manufacturer) {
++        usb_desc_set_string(dev, STR_MANUFACTURER, s->manufacturer);
++    }
++    if (s->product) {
++        usb_desc_set_string(dev, STR_PRODUCT_SERIAL, s->product);
++    }
+     usb_desc_init(dev);
+     dev->auto_attach = 0;
+ 
+@@ -635,6 +644,8 @@ static const VMStateDescription vmstate_usb_serial = {
+ static const Property serial_properties[] = {
+     DEFINE_PROP_CHR("chardev", USBSerialState, cs),
+     DEFINE_PROP_BOOL("always-plugged", USBSerialState, always_plugged, false),
++    DEFINE_PROP_STRING("manufacturer", USBSerialState, manufacturer),
++    DEFINE_PROP_STRING("product", USBSerialState, product),
+ };
+ 
+ static void usb_serial_dev_class_init(ObjectClass *klass, const void *data)
