@@ -236,58 +236,95 @@ const HELIX_VERSIONS = [
   ['dev', 'Dev'],
 ] as const;
 type HelixVersion = (typeof HELIX_VERSIONS)[number][0];
-let screenView: 'sim' | 'helix' = 'sim';
+let screenView: 'sim' | 'helix' | 'stock' = 'sim';
 let helixVersion: HelixVersion = localStorage.getItem('kiln-sim.helixVersion') === 'dev' ? 'dev' : 'kiln';
 let panelSize = { w: 800, h: 480 };
 let helixFrame: HTMLIFrameElement | null = null;
+// The maker's own system (profile.stock) on its QEMU board (server/stock/),
+// shown through the DeltaKit Remote Screen; set once its host answers
+let stockFrame: HTMLIFrameElement | null = null;
+let stockReady = false;
+const STOCK_SCREEN = '/stock-host/screen/';
 const screenNote = document.querySelector('.screen-note') as HTMLElement;
 const SIM_NOTE = screenNote.textContent ?? '';
 function showScreen(): void {
   const helix = serverMode && screenView === 'helix';
-  panelSize = helix ? profile.screen : { w: 800, h: 480 };
-  screenHost.style.display = helix ? 'none' : '';
+  const stock = stockReady && screenView === 'stock';
+  panelSize = helix || stock ? profile.screen : { w: 800, h: 480 };
+  screenHost.style.display = helix || stock ? 'none' : '';
   const bezel = screenHost.parentElement as HTMLElement;
-  if (helix) {
-    const src = `/helixscreen/${helixVersion}/${panelSize.w}x${panelSize.h}/`;
-    if (!helixFrame) {
-      helixFrame = document.createElement('iframe');
-      helixFrame.className = 'helix-frame';
-      helixFrame.title = 'HelixScreen';
-      bezel.appendChild(helixFrame);
+  const frame = (old: HTMLIFrameElement | null, title: string, src: string): HTMLIFrameElement => {
+    const f = old ?? document.createElement('iframe');
+    if (!old) {
+      f.className = 'helix-frame';
+      f.title = title;
+      bezel.appendChild(f);
     }
-    helixFrame.width = String(panelSize.w);
-    helixFrame.height = String(panelSize.h);
-    if (helixFrame.getAttribute('src') !== src) helixFrame.src = src;
-    helixFrame.style.display = '';
-    screenNote.textContent = "The real HelixScreen, on a real Moonraker serving this printer's klippy (server/). ";
-    // the same screen on its own, in a window or on another device
+    f.width = String(panelSize.w);
+    f.height = String(panelSize.h);
+    if (f.getAttribute('src') !== src) f.src = src;
+    f.style.display = '';
+    return f;
+  };
+  // the same screen on its own, in a window or on another device
+  const openLink = (src: string): HTMLAnchorElement => {
     const open = document.createElement('a');
     open.href = src;
     open.target = '_blank';
     open.rel = 'noopener';
     open.textContent = 'Open it in its own window';
-    screenNote.append(open, '.');
+    return open;
+  };
+  if (helixFrame && !helix) helixFrame.style.display = 'none';
+  if (stockFrame && !stock) stockFrame.style.display = 'none';
+  if (helix) {
+    const src = `/helixscreen/${helixVersion}/${panelSize.w}x${panelSize.h}/`;
+    helixFrame = frame(helixFrame, 'HelixScreen', src);
+    screenNote.textContent = "The real HelixScreen, on a real Moonraker serving this printer's klippy (server/). ";
+    screenNote.append(openLink(src), '.');
+  } else if (stock) {
+    stockFrame = frame(stockFrame, `${profile.stock} screen`, STOCK_SCREEN);
+    screenNote.textContent = `${profile.stock}, the printer's own system, running on a QEMU board (server/stock/), `
+      + 'seen and touched through the DeltaKit Remote Screen. It is not connected to this printer yet. ';
+    screenNote.append(openLink(STOCK_SCREEN), '.');
   } else {
-    if (helixFrame) helixFrame.style.display = 'none';
     screenNote.textContent = SIM_NOTE;
   }
   bezel.style.width = `${panelSize.w + 32}px`;
   bezel.style.height = `${panelSize.h + 32}px`;
-  screenCard.setStatus(helix ? `HelixScreen, ${HELIX_VERSIONS.find((v) => v[0] === helixVersion)![1]}` : "The sim's screen");
+  screenCard.setStatus(helix ? `HelixScreen, ${HELIX_VERSIONS.find((v) => v[0] === helixVersion)![1]}`
+    : stock ? `${profile.stock} (stock)` : "The sim's screen");
 }
 const screenSeg = (() => {
-  // Sim screen | HelixScreen, in the Screen card's header
-  const seg = segment([['sim', 'Sim screen'], ['helix', 'HelixScreen']] as const,
+  // Sim screen | HelixScreen | Stock, in the Screen card's header; each
+  // shown once its screen is there
+  const seg = segment([['sim', 'Sim screen'], ['helix', 'HelixScreen'], ['stock', 'Stock']] as const,
     () => screenView, (v) => {
-      screenView = v as 'sim' | 'helix';
+      screenView = v as 'sim' | 'helix' | 'stock';
       localStorage.setItem('kiln-sim.screen', v);
       showScreen();
       layout();
     }, 'Screen');
   seg.hidden = true;
+  for (const v of ['helix', 'stock']) (seg.querySelector(`[data-v="${v}"]`) as HTMLElement).hidden = true;
   screenCard.tools.appendChild(seg);
   return seg;
 })();
+// The stock system's screen, where this printer has one and its host runs
+if (profile.stock) {
+  void fetch(STOCK_SCREEN, { cache: 'no-store' }).then((r) => {
+    if (!r.ok) return;
+    stockReady = true;
+    (screenSeg.querySelector('[data-v="stock"]') as HTMLElement).hidden = false;
+    screenSeg.hidden = false;
+    if (localStorage.getItem('kiln-sim.screen') === 'stock') {
+      screenView = 'stock';
+      paceListeners.forEach((f) => f());
+      showScreen();
+      layout();
+    }
+  }, () => { /* no stock host */ });
+}
 
 // A choice of a few, as a row of buttons (the cards' settings)
 function segment(options: readonly (readonly [string, string])[], value: () => string, pick: (v: string) => void, label: string): HTMLElement {
@@ -439,7 +476,9 @@ const kilnBuild: KilnBuild = (() => {
       serverMode = true;
       row.hidden = false;
       screenSeg.hidden = false;
-      screenView = localStorage.getItem('kiln-sim.screen') === 'sim' ? 'sim' : 'helix';
+      (screenSeg.querySelector('[data-v="helix"]') as HTMLElement).hidden = false;
+      const saved = localStorage.getItem('kiln-sim.screen');
+      screenView = saved === 'sim' ? 'sim' : saved === 'stock' && stockReady ? 'stock' : 'helix';
       paceListeners.forEach((f) => f());
       showScreen();
       layout();

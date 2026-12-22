@@ -1,0 +1,62 @@
+# The stock system on a QEMU board
+
+The Screen card's **Stock** pill shows the printer maker's own system,
+running unchanged on an emulated host board. For now that is the FLSun T1
+(FLSun 1.0.9.8): Debian 10, FLSun's Klipper and Moonraker, and FLSun's own
+touchscreen program (`TUI`).
+
+```
+FLSun's factory image ── eMMC image (emmc.img, never written)
+                            └─ run.qcow2 (throwaway layer)
+QEMU virt board (Cortex-A7, 2 cores, 768 MB) ── virtio-gpu 480x272 = /dev/fb0
+                                              ── virtio multitouch = /dev/input/event1
+                                              ── user network: :7380 web, :7322 ssh, :7325 Moonraker
+DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the page's server) ── iframe in the bezel
+```
+
+- There is no QEMU model of the T1's Rockchip RV1109, so the board is
+  QEMU's `virt` with a mainline kernel built for it (`virt.config`). Everything
+  above the kernel is FLSun's, byte for byte: the eMMC image has FLSun's
+  partition table and partitions from the factory image.
+- `TUI` draws with Qt's `linuxfb` on `/dev/fb0` and reads touches through
+  tslib on `/dev/input/event1` with FLSun's `/etc/pointercal`. The board gives
+  it both: the virtio keyboard (PCI slot 4) probes first and takes `event0`,
+  so the multitouch panel (slot 5) is `event1`.
+- The DeltaKit Remote Screen is installed in the guest the way a user
+  installs it on a real T1. It reads `/dev/fb0` and writes touches to
+  `event1` through FLSun's calibration, so nothing in FLSun's system is
+  changed to make the screen work in the page.
+- The stock host isn't connected to the sim's printer yet: its Klipper has no
+  MCU, so FLSun's screen reports the printer as disconnected.
+
+Not modelled: FLSun's boot loader, Rockchip's U-Boot and the recovery
+partition (the kernel boots straight from `-kernel`), Wi-Fi, the camera, the
+backlight, and `gpio108`. `TUI` carries on without them.
+
+## Build
+
+On a build host with an ARM cross compiler (`gcc-arm-linux-gnueabihf`):
+
+```
+# the kernel: mainline (v7.3 tested) with virt.config
+make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- O=out multi_v7_defconfig
+scripts/kconfig/merge_config.sh -m -O out out/.config server/stock/virt.config
+make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- O=out olddefconfig zImage
+cp out/arch/arm/boot/zImage $STOCK_DIR/zImage
+
+# the eMMC image, from FLSun's factory image (T1_1.0.9.8-*.img) and a stock
+# eMMC backup's GPT (first 229376 sectors and last 34), with Kiln OS's
+# kiln-flsun-factory tool (KILN_FACTORY_TEST_DISK = a loop device)
+server/stock/make-emmc.sh FACTORY.img BOOTCHAIN.img BACKUP_GPT.img $STOCK_DIR/emmc.img
+```
+
+## Run
+
+```
+STOCK_DIR=/data/dev/flsun-stock-sim server/stock/run.sh   # RESET=1: back to factory
+```
+
+The first start takes a few minutes: FLSun's `rc.local` runs before the
+screen. After that, open the Screen card's **Stock** pill. On a fresh image,
+install the DeltaKit Remote Screen in the guest once (`ssh -p 7322 pi@host`,
+password `1`, then its README's install steps); it lives in `run.qcow2`.

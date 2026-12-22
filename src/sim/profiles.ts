@@ -37,6 +37,9 @@ export interface PrinterProfile {
   // Open-loop speed cap of Kiln's motor control (docs/creator5/klipper.md); 0 = none
   speedCap: number;
   screen: { w: number; h: number };
+  // The maker's own system on a QEMU board (server/stock/), shown on the
+  // Screen card through the DeltaKit Remote Screen: its name and version
+  stock?: string;
 }
 
 export interface DeltaGeometry {
@@ -181,6 +184,7 @@ export const FLSUN_T1: PrinterProfile = {
   microsteps: 32,
   speedCap: 0,
   screen: { w: 480, h: 272 }, // the T1's 4.3" panel
+  stock: 'FLSun 1.0.9.8',
 };
 
 // The FLSun V400 (emulated only): the V400's mainboard runs the T1's image

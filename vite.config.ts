@@ -50,6 +50,15 @@ const server = {
   '/kiln-limits/': { target: `http://127.0.0.1:${port('KS_LIMITS', 7128)}`, rewrite: (p: string) => p.replace(/^\/kiln-limits/, '') },
   // its Moonraker's HTTP API: the G-code files (the worker's uploads, a
   // print's file)
+  // the stock host (server/stock/): its web server, for the DeltaKit Remote
+  // Screen at /stock-host/screen/
+  '/stock-host/': {
+    target: `http://127.0.0.1:${port('KS_STOCK_HOST', 7380)}`,
+    rewrite: (p: string) => p.replace(/^\/stock-host/, ''),
+    configure: (proxy: { on(e: 'proxyRes', f: (r: { headers: Record<string, string> }) => void): void }) => {
+      proxy.on('proxyRes', (r) => { Object.assign(r.headers, isolation); });
+    },
+  },
   '/moonraker/': { target: `http://127.0.0.1:${port('KS_MOONRAKER', 7125)}`, rewrite: (p: string) => p.replace(/^\/moonraker/, '') },
 };
 
