@@ -5,7 +5,7 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 import { KilnBoard, LOCKSTEP } from './kilnboard.js';
-import type { FromWorker, Peripherals, ToWorker } from './klippy.worker';
+import type { FromWorker, HubLane, Peripherals, ToWorker } from './klippy.worker';
 import type { Status } from '../sim/moonraker';
 import type { DiskFiles } from './disk';
 
@@ -23,6 +23,7 @@ export interface SessionOptions {
   disk?: DiskFiles;            // back on after a power cut: the disk as the plug left it (disk.ts)
   peripherals?: Peripherals;   // the Peripherals card's: config and card reader
   onTagWrite?: (tag: { uid: number[]; memory: Uint8Array }) => void; // klippy wrote the reader's tag
+  onHubLanes?: (lanes: HubLane[], head: boolean) => void; // the LaneTag Hub's lanes, twice a second
   onStage?: (s: string) => void;
   onKlippyLoad?: (here: number, host: number) => void; // klippy's load (klippyhost.js)
   onLog?: (s: string) => void;
@@ -49,6 +50,12 @@ export interface Session {
   setTag(tag: { uid: number[]; memory: Uint8Array } | null): void;
   /** A USB camera plugged in or out (Peripherals) */
   setCamera(on: boolean): void;
+  /** The LaneTag Hub plugged in or out (Peripherals) */
+  plugHub(on: boolean): void;
+  /** A spool put in a hub lane (1-based, across its IFS units) or taken out */
+  setHubSpool(lane: number, on: boolean): void;
+  /** One of the hub's IFS units powered or not */
+  setHubUnit(unit: number, on: boolean): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
 }
@@ -86,6 +93,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'disk') onDisk?.(m.files);
     else if (m.kind === 'load') o.onKlippyLoad?.(m.here, m.host);
     else if (m.kind === 'reader-write') o.onTagWrite?.(m.tag);
+    else if (m.kind === 'hub-lanes') o.onHubLanes?.(m.lanes, m.head);
   };
   let onDisk: ((f: DiskFiles) => void) | null = null;
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
@@ -104,6 +112,9 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     plugReader: (on) => send({ kind: 'reader-plug', on }),
     setTag: (tag) => send({ kind: 'reader-tag', tag }),
     setCamera: (on) => send({ kind: 'camera', on }),
+    plugHub: (on) => send({ kind: 'hub-plug', on }),
+    setHubSpool: (lane, on) => send({ kind: 'hub-spool', lane, on }),
+    setHubUnit: (unit, on) => send({ kind: 'hub-unit', unit, on }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

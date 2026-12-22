@@ -6,7 +6,12 @@
 // the printer's config (kiln-sim-peripherals.cfg), so it restarts the
 // printer; plugging it in and out and the tag are live. And a USB camera:
 // the chamber from the 3D view, served as Kiln serves a camera (server/
-// camera.py, ustreamer's /webcam/) and registered with Moonraker; live.
+// camera.py, ustreamer's /webcam/) and registered with Moonraker; live. And a LaneTag Hub (lanetag-hub: its
+// firmware's own multiplexer, src/emu/lanetag_hub.js) with two Flashforge
+// IFS units behind it, set up as on a real T1: AFC with the hub's AFC_IFS
+// unit and the [ifs] module (lanetag-hub-klipper), the T1's runout switch
+// as the toolhead sensor. Adding it restarts the printer; plugging it in
+// and out, powering its units and putting spools in its lanes are live.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -18,10 +23,20 @@ export interface PeripheralState {
   plugged: boolean;         // ... and plugged in
   tag: string | null;       // the tag on it (TAGS' id)
   camera: boolean;          // a USB camera plugged in
+  hub: boolean;             // a LaneTag Hub is part of this printer (AFC and [ifs] configured)
+  hubPlugged: boolean;      // ... and plugged in
+  hubSpools: number[];      // each IFS unit's spools (bit n = channel n+1)
+  hubPowered: boolean[];    // each IFS unit powered
 }
 export interface TagImage { uid: number[]; memory: Uint8Array }
 
 export const READER_PATH = '/dev/ttyUSB0';
+export const HUB_PATH = '/dev/ttyACM0';
+export const HUB_UNITS = 2; // as py/stage.sh sets AFC's lanes up (HUB_UNITS)
+// where the hub's AFC is set up as on the real printer (FLSUN_AFC: the T1,
+// its runout switch on PE7)
+export const HUB_PRINTERS = ['flsunt1'];
+const HUB_SPOOLS = [0b1011, 0b0110]; // a new hub's: lanes 1, 2, 4, 6, 7
 
 // Spools' tags as their makers' writers leave them (OpenSpool), and a
 // blank one for NFC_WRITE
@@ -40,10 +55,15 @@ const key = (printer: string) => `kiln-sim.peripherals.${printer}`;
 export function loadPeripherals(printer: string): PeripheralState {
   try {
     const s = JSON.parse(localStorage.getItem(key(printer)) ?? '{}');
+    const spools = Array.isArray(s.hubSpools) ? s.hubSpools : HUB_SPOOLS;
+    const powered = Array.isArray(s.hubPowered) ? s.hubPowered : [];
     return { reader: !!s.reader, plugged: s.plugged !== false, tag: typeof s.tag === 'string' ? s.tag : null,
-             camera: !!s.camera };
+             camera: !!s.camera, hub: !!s.hub, hubPlugged: s.hubPlugged !== false,
+             hubSpools: Array.from({ length: HUB_UNITS }, (_, i) => (Number(spools[i]) || 0) & 15),
+             hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false) };
   } catch {
-    return { reader: false, plugged: true, tag: null, camera: false };
+    return { reader: false, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
+             hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true) };
   }
 }
 function save(printer: string, s: PeripheralState): void {
@@ -51,9 +71,9 @@ function save(printer: string, s: PeripheralState): void {
 }
 
 /** kiln-sim-peripherals.cfg for these peripherals ('' : none) */
-export function peripheralsConfig(s: PeripheralState): string {
-  if (!s.reader) return '';
-  return [
+export function peripheralsConfig(s: PeripheralState, printer: string): string {
+  const out: string[] = [];
+  if (s.reader) out.push(
     '# The page\'s Peripherals card: a PN532 card reader (src/emu/pn532.js)',
     '[lanetag_klipper]',
     'reader: pn532',
@@ -61,7 +81,22 @@ export function peripheralsConfig(s: PeripheralState): string {
     '# no Spoolman here: spools in Moonraker\'s database',
     'spoolman: False',
     '',
-  ].join('\n');
+  );
+  if (s.hub && HUB_PRINTERS.includes(printer)) out.push(
+    `# The page's Peripherals card: a LaneTag Hub with ${HUB_UNITS} IFS units`,
+    '# (src/emu/lanetag_hub.js) on its port, AFC as on a real T1 (py/stage.sh)',
+    '[include kiln-flsun/afc-hub/flsun_afc.cfg]',
+    '[include kiln-flsun/afc-hub/lanetag_hub_ifs.cfg]',
+    '[include kiln-flsun/afc-hub/AFC/*.cfg]',
+    '',
+  );
+  return out.join('\n');
+}
+
+/** What the worker needs for the hub (undefined: none) */
+export function hubSetup(s: PeripheralState, printer: string) {
+  return s.hub && HUB_PRINTERS.includes(printer) ? { path: HUB_PATH, plugged: s.hubPlugged, units: HUB_UNITS, spools: s.hubSpools.slice(),
+                   powered: s.hubPowered.slice() } : undefined;
 }
 
 /** The tag `id` as a new one holds it (null: none) */
@@ -78,10 +113,21 @@ export interface PeripheralsHooks {
   plug(on: boolean): void;               // live, when the printer runs
   setTag(tag: TagImage | null): void;    // live
   setCamera(on: boolean): void;          // live
+  plugHub(on: boolean): void;            // live
+  setHubSpool(lane: number, on: boolean): void; // live
+  setHubUnit(unit: number, on: boolean): void;  // live
   server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
 }
 
-export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks): void {
+export interface HubLaneView { lane: number; loaded: boolean; tip: number; present: boolean; state: number; chan: number }
+
+export interface PeripheralsView {
+  /** The hub's lanes as its IFS units report them (session.onHubLanes) */
+  hubLanes(lanes: HubLaneView[], head: boolean): void;
+}
+
+export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks): PeripheralsView {
+  const api: PeripheralsView = { hubLanes: () => {} };
   const body = card.body;
   body.classList.add('periph');
   const status = () => {
@@ -91,6 +137,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
     }
     if (state.camera) parts.push('camera');
+    if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
     card.setStatus(parts.join(', ') || 'none');
   };
   const row = (label: string, control: HTMLElement, note = '') => {
@@ -172,7 +219,8 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     setTimeout(preview, 1500);
   });
 
-  if (!state.reader) { status(); return; }
+  hubRows();
+  if (!state.reader) { status(); return api; }
 
   row('Plugged in', seg([['in', 'In'], ['out', 'Out']], () => (state.plugged ? 'in' : 'out'), (v) => {
     state.plugged = v === 'in';
@@ -207,4 +255,103 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   row('Tag', tagBox, 'A spool\'s NFC tag (NTAG215). Laid on, the plugin reads it and asks which slot it goes to');
   mark();
   status();
+  return api;
+
+  // The LaneTag Hub's rows: before the reader's (which stop without one)
+  function hubRows() {
+    if (!HUB_PRINTERS.includes(h.printer)) return;
+    row('LaneTag Hub', seg([['off', 'None'], ['hub', `Hub + ${HUB_UNITS} IFS`]],
+      () => (state.hub ? 'hub' : 'off'), (v) => {
+        if ((v === 'hub') === state.hub || !h.canRestart()) return;
+        state.hub = v === 'hub';
+        save(h.printer, state);
+        location.reload();
+      }, 'LaneTag Hub'),
+      `${HUB_UNITS} Flashforge IFS units as one ${HUB_UNITS * 4}-lane IFS on USB, run by AFC (AFC_IFS) and ifs.py. Adding or removing it restarts the printer`);
+    if (!state.hub) return;
+    row('Hub plugged in', seg([['in', 'In'], ['out', 'Out']], () => (state.hubPlugged ? 'in' : 'out'), (v) => {
+      state.hubPlugged = v === 'in';
+      save(h.printer, state);
+      h.plugHub(state.hubPlugged);
+      status();
+    }, 'LaneTag Hub plugged in'), `Its USB port, ${HUB_PATH}`);
+    const units = document.createElement('span');
+    units.className = 'periph-hub';
+    const lanes: HTMLButtonElement[] = [];
+    let live: HubLaneView[] | null = null;
+    let head = false;
+    const headMark = document.createElement('small');
+    headMark.className = 'periph-head';
+    const paint = () => {
+      lanes.forEach((b, i) => {
+        const u = Math.floor(i / 4), bit = 1 << (i % 4);
+        const l = live?.[i];
+        const loaded = l ? l.loaded : !!(state.hubSpools[u] & bit);
+        const tip = l?.tip ?? 0;
+        const moving = !!l && l.state !== 5 && l.chan === i % 4 + 1;
+        b.classList.toggle('on', loaded);
+        b.classList.toggle('moving', moving);
+        b.classList.toggle('off', !state.hubPowered[u]);
+        b.setAttribute('aria-pressed', String(loaded));
+        b.textContent = String(i + 1);
+        b.title = `Lane ${i + 1} (IFS ${u + 1} channel ${i % 4 + 1}): `
+          + (!loaded ? 'empty: click to put a spool in'
+            : `spool in${tip ? `, strand ${tip} mm out` : ''}: click to take it out`);
+      });
+      headMark.textContent = head ? 'filament at the toolhead sensor' : 'toolhead sensor empty';
+      headMark.classList.toggle('on', head);
+    };
+    for (let u = 0; u < HUB_UNITS; u++) {
+      const box = document.createElement('span');
+      box.className = 'periph-ifs';
+      const power = document.createElement('button');
+      power.type = 'button';
+      power.className = 'set-button';
+      const markPower = () => {
+        power.textContent = `IFS ${u + 1}: ${state.hubPowered[u] ? 'On' : 'Off'}`;
+        power.classList.toggle('on', state.hubPowered[u]);
+        power.setAttribute('aria-pressed', String(state.hubPowered[u]));
+      };
+      power.addEventListener('click', () => {
+        state.hubPowered[u] = !state.hubPowered[u];
+        save(h.printer, state);
+        h.setHubUnit(u + 1, state.hubPowered[u]);
+        markPower();
+        paint();
+      });
+      markPower();
+      box.appendChild(power);
+      for (let c = 0; c < 4; c++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'periph-lane';
+        const i = u * 4 + c;
+        b.addEventListener('click', () => {
+          const on = !(state.hubSpools[u] & (1 << c));
+          state.hubSpools[u] = on ? state.hubSpools[u] | (1 << c) : state.hubSpools[u] & ~(1 << c);
+          save(h.printer, state);
+          h.setHubSpool(i + 1, on);
+          if (live?.[i]) live[i] = { ...live[i], loaded: on, tip: on ? live[i].tip : 0 };
+          paint();
+        });
+        lanes.push(b);
+        box.appendChild(b);
+      }
+      units.appendChild(box);
+    }
+    units.appendChild(headMark);
+    row('Lanes', units, 'Click a lane to put a spool in or take it out (the IFS sees it at once). A load feeds the strand to the T1\'s runout switch');
+    api.hubLanes = (l, hd) => {
+      live = l; head = hd;
+      // an eject takes a spool out: the next start has it out too
+      const spools = state.hubSpools.map((_, u) =>
+        l.slice(u * 4, u * 4 + 4).reduce((m, x, c) => (x.loaded ? m | (1 << c) : m), 0));
+      if (l.length >= HUB_UNITS * 4 && spools.some((v, u) => v !== state.hubSpools[u])) {
+        state.hubSpools = spools;
+        save(h.printer, state);
+      }
+      paint();
+    };
+    paint();
+  }
 }

@@ -91,6 +91,26 @@ localhost); where neither works the sim's own touchscreen takes its place.
   `/webcam/snapshot`, in Moonraker's network) and in Moonraker's webcams
   as Kiln registers it ("Chamber/Bed"), so HelixScreen and slicers show
   it; Kiln's `camera` feature follows it (`/run/kiln/device-features.json`).
+  And a LaneTag Hub (lanetag-hub) on `/dev/ttyACM0` with two Flashforge
+  IFS units behind it: the hub is its firmware's own multiplexer
+  (`src/mux.cpp`, built to `public/hub/lanetag-hub.wasm` by
+  `hub/build.sh`), the IFS units a model after lanetag-hub's
+  `fake_ifs.py` (`src/emu/lanetag_hub.js`), each lane's strand fed and
+  pulled in printer time; a strand reaching the toolhead trips the T1's
+  runout switch (`!PE7`). Klipper's side is set up as on a real T1:
+  FLSUN_AFC's `scripts/afc_setup.sh` runs AFC's own installer and its T1
+  defaults, then the hub's AFC_IFS unit (8 lanes, T0-T7) and `[ifs]`
+  from lanetag-hub-klipper replace the BoxTurtle (`py/stage.sh`, into
+  `config/kiln-flsun/afc-hub/`). AFC, `ifs.py` and their writer threads
+  run as they are, with the simulator's threads, clock and ports
+  (`py/kiln_shims.py`). Adding the hub restarts the printer; plugging it
+  in and out, powering each IFS and putting spools in its lanes are live.
+  `py/stage.sh` takes AFC from `AFC` at `AFC_REF` (default
+  `~/Dev/3D-Printing/AFC-Klipper-Add-On`, `v1.3.0`), the hub's Klipper
+  side from `LANETAG_HUB_KLIPPER` and FLSUN_AFC from `FLSUN_AFC`
+  (defaults under `~/workspace`); `hub/build.sh` the firmware from
+  `LANETAG_HUB` (`~/workspace/lanetag-hub`, emcc or the
+  `emscripten/emsdk` image).
   Pause holds the whole printer: the boards wait on klippy, so firmware,
   klippy and the printer's clock all stop.
 - **Printer host** (the **Host load** card's header: T1 host or V400 host,

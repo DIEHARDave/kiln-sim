@@ -860,6 +860,49 @@ body.dropping::after {
   background: #1f3a26;
   color: #a8e6b2;
 }
+.periph-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-self: start;
+}
+.periph-ifs {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.periph-lane {
+  width: 30px;
+  height: 30px;
+  border: 1px dashed var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.periph-lane.on {
+  border-style: solid;
+  border-color: #5fb36f;
+  background: #1f3a26;
+  color: #a8e6b2;
+}
+.periph-lane.moving {
+  outline: 2px solid #e0b84a;
+  outline-offset: 1px;
+}
+.periph-lane.off {
+  opacity: 0.45;
+}
+.periph-head {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.periph-head.on {
+  color: #a8e6b2;
+}
 .periph-cam {
   grid-column: 2;
   width: 320px;

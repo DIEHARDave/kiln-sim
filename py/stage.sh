@@ -72,6 +72,70 @@ if [ -d "$LANETAG/python/lanetag" ]; then
 else
     echo "no lanetag-klipper at $LANETAG: the card reader has no plugin"
 fi
+# The LaneTag Hub on a T1 or V400 (the Peripherals card's hub): AFC, its
+# IFS unit and the [ifs] module, set up as on a real T1. FLSUN_AFC's
+# scripts/afc_setup.sh runs AFC's own installer (a BoxTurtle, no buffer,
+# the T1's runout switch as AFC's toolhead sensor) and its T1 defaults
+# (scripts/t1_defaults.py); then, as
+# lanetag-hub-klipper's install.sh does, the hub's AFC_IFS unit in place
+# of the BoxTurtle and its [ifs] on the hub's port. Into
+# config/kiln-flsun/afc-hub/, which the peripherals config includes.
+AFC=${AFC:-$HOME/Dev/3D-Printing/AFC-Klipper-Add-On}
+AFC_REF=${AFC_REF:-v1.3.0}
+HUBK=${LANETAG_HUB_KLIPPER:-$HOME/workspace/lanetag-hub-klipper}
+FAFC=${FLSUN_AFC:-$HOME/workspace/FLSUN_AFC}
+HUB_UNITS=${HUB_UNITS:-2}
+if [ -d "$AFC/.git" ] && [ -f "$HUBK/AFC_IFS.py" ] && [ -f "$FAFC/scripts/afc_setup.sh" ]; then
+    A=$(mktemp -d)
+    mkdir -p "$A/afc" "$A/config" "$A/klipper/klippy/extras"
+    git -C "$AFC" archive "$AFC_REF" | tar -x -C "$A/afc"
+    printf 'UNIT=BoxTurtle4\nBUFFER=None\nTOOLHEAD_SENSOR=t1\n' > "$A/unit.conf"
+    bash "$FAFC/scripts/afc_setup.sh" "$A/afc" "$A/config" "$A/klipper" "$A/unit.conf" >/dev/null
+    # and FLSUN_AFC's T1 values (the park position, ...), as its install.sh sets
+    python3 "$FAFC/scripts/t1_defaults.py" macro-vars "$A/config/AFC" >/dev/null
+    cp "$A"/afc/extras/*.py "$T/klippy/extras/"
+    cp "$HUBK/ifs.py" "$HUBK/AFC_IFS.py" "$HUBK/hub_lanes.py" "$FAFC/extras/flsun_afc.py" "$T/klippy/extras/"
+    H=$T/config/kiln-flsun/afc-hub
+    mkdir -p "$H"
+    cp -r "$A/config/AFC" "$H/"
+    rm -rf "$H/AFC/AFC_Turtle_1.cfg" "$H/AFC/mcu"
+    sed -i "s|^VarFile:[^#]*|VarFile: /config/kiln-flsun/afc-hub/AFC/AFC.var   |" "$H/AFC/AFC.cfg"
+    i=1
+    while [ $i -le $((HUB_UNITS * 4)) ]; do
+        printf '[AFC_lane lane%d]\nunit: IFS:%d\nmap: T%d\n\n' $i $i $((i - 1))
+        i=$((i + 1))
+    done > "$A/lanes"
+    # the unit's head sensor: the T1's runout switch (the template's default
+    # is the AD5X's ADC sensor), set by hand on a real T1 too
+    sed -e "/^__LANES__\$/r $A/lanes" -e '/^__LANES__$/d' \
+        -e '/^\[AFC_IFS /a head_sensor: filament_switch_sensor filament_sensor' \
+        "$HUBK/config/AFC_IFS_hub.cfg" > "$H/AFC/AFC_IFS_hub.cfg"
+    # loads through the hub stop at the T1 runout switch (as on a real T1);
+    # with no cutter, an unload pulls the whole strand past the switch (to
+    # the nozzle, tool_stn 72 mm) with the extruder retracting along, as
+    # Kiln's AD5X ifs.cfg retracts it
+    sed "s|__SERIAL__|/dev/ttyACM0|" "$HUBK/config/lanetag_hub_ifs.cfg" > "$H/lanetag_hub_ifs.cfg"
+    python3 - "$H/lanetag_hub_ifs.cfg" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+add = ('head_sensor: filament_switch_sensor filament_sensor\n'
+       'unload_length: 100\n'
+       'unload_gcode:\n'
+       '  {% if params.RETRACT|default(1)|int %}\n'
+       '  M83\n'
+       '  G1 E-{params.LENGTH|default(60)} F{params.SPEED|default(600)}\n'
+       '  {% endif %}\n')
+assert s.count('[ifs]\n') == 1, 'lanetag_hub_ifs.cfg: its [ifs] changed'
+open(p, 'w').write(s.replace('[ifs]\n', '[ifs]\n' + add))
+PY
+    cp "$FAFC/config/flsun_afc.cfg" "$H/"
+    rm -rf "$A"
+    echo "AFC $(git -C "$AFC" describe --tags "$AFC_REF") + lanetag-hub-klipper $(cat "$HUBK/COMMIT" 2>/dev/null) + FLSUN_AFC $(cat "$FAFC/COMMIT" 2>/dev/null): $HUB_UNITS IFS behind the hub"
+else
+    echo "no AFC ($AFC), lanetag-hub-klipper ($HUBK) or FLSUN_AFC ($FAFC): the hub has no Klipper side"
+fi
+cp "$HERE/kiln_shims.py" "$T/home/pyodide/"
 rm -f "$SIM/public/klippy/klippy.zip"
 (cd "$T" && zip -qr "$SIM/public/klippy/klippy.zip" .)
 # The firmware images the page boots (public/fw/), from Kiln OS's build:

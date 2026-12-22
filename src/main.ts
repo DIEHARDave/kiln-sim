@@ -29,7 +29,7 @@ import { helixSupported } from './helix/helixscreen';
 import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard } from './cards';
 import { testsCard } from './tests';
-import { loadPeripherals, peripheralsCard, peripheralsConfig, READER_PATH, tagImage } from './peripherals';
+import { hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, READER_PATH, tagImage, type PeripheralsView } from './peripherals';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
 
@@ -825,10 +825,12 @@ requestAnimationFrame(frame);
 Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, delta, klippy } });
 
 // The Peripherals card (Kiln OS's config on an emulated delta: the card
-// reader's plugin is Kiln's lanetag_klipper)
+// reader's plugin is Kiln's lanetag_klipper, the hub's AFC is set up as on
+// a real T1)
 const periph = delta && kilnConfig && deltaProfile?.board ? loadPeripherals(profile.id) : null;
+let periphView: PeripheralsView | null = null;
 if (periph) {
-  peripheralsCard(cards.add('peripherals', 'Peripherals', ICONS.peripherals), periph, {
+  periphView = peripheralsCard(cards.add('peripherals', 'Peripherals', ICONS.peripherals), periph, {
     printer: profile.id,
     canRestart: () => {
       const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
@@ -838,6 +840,9 @@ if (periph) {
     plug: (on) => session?.plugReader(on),
     setTag: (tag) => session?.setTag(tag),
     setCamera: (on) => { session?.setCamera(on); cameraFeed(on); },
+    plugHub: (on) => session?.plugHub(on),
+    setHubSpool: (lane, on) => session?.setHubSpool(lane, on),
+    setHubUnit: (unit, on) => session?.setHubUnit(unit, on),
     server: serverReady,
   });
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera); });
@@ -883,10 +888,12 @@ if (delta && klippy && deltaProfile?.board && !powerOff) {
       bridge, // a real Moonraker and HelixScreen on this klippy (server/)
       printerName: `${deltaProfile.name} (sim)`,
       peripherals: periph ? {
-        cfg: peripheralsConfig(periph),
+        cfg: peripheralsConfig(periph, profile.id),
         reader: periph.reader ? { path: READER_PATH, plugged: periph.plugged, tag: tagImage(periph.tag) } : undefined,
         camera: periph.camera,
+        hub: hubSetup(periph, profile.id),
       } : undefined,
+      onHubLanes: (lanes, head) => periphView?.hubLanes(lanes, head),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: (s) => console.log('[klippy]', s),

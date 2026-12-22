@@ -523,6 +523,10 @@ def run(config_file, hostname=None):
                         format='%(message)s')
     _no_resource()
     _config_extras(config_file)
+    # add-ons that run as they are (AFC, ifs.py): the simulator's threads,
+    # clock and ports as they load (py/kiln_shims.py)
+    import kiln_shims
+    kiln_shims.install()
     if hostname:
         # the printer's own host name (klippy's info, as Moonraker and
         # HelixScreen see it: HelixScreen knows printers by it)
@@ -538,6 +542,7 @@ def run(config_file, hostname=None):
                   'linux_version': '?'}
     while True:
         r = LockstepReactor()
+        kiln_shims.attach(r)
         printer = klippy.Printer(r, None, start_args)
         _publish_status(printer)
         if api_fd is not None:

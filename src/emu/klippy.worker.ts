@@ -11,12 +11,17 @@ import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
 import { readDisk, writeDisk, type DiskFiles } from './disk';
 import { addPn532 } from './pn532.js';
+import { addLanetagHub } from './lanetag_hub.js';
 
 type TagImage = { uid: number[]; memory: Uint8Array };
 // What the Peripherals card plugs into the printer's host: the config it
 // adds (kiln-sim-peripherals.cfg, next to the printer's config) and the
-// card reader (a PN532 on /dev/ttyUSB0), plugged in or not, a tag on it
-export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null }; camera?: boolean };
+// card reader (a PN532 on /dev/ttyUSB0), plugged in or not, a tag on it;
+// a LaneTag Hub (on /dev/ttyACM0) with its IFS units: their spools, which
+// are powered
+export type HubSetup = { path: string; plugged: boolean; units: number; spools: number[]; powered: boolean[] };
+export type HubLane = { lane: number; unit: number; present: boolean; loaded: boolean; tip: number; state: number; chan: number };
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null }; camera?: boolean; hub?: HubSetup };
 
 export type ToWorker =
   | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
@@ -32,7 +37,12 @@ export type ToWorker =
   | { kind: 'reader-plug'; on: boolean }
   | { kind: 'reader-tag'; tag: TagImage | null }
   // a USB camera plugged in or out (Kiln's "camera" runtime feature)
-  | { kind: 'camera'; on: boolean };
+  | { kind: 'camera'; on: boolean }
+  // the LaneTag Hub plugged in or out, a spool put in a lane or taken out,
+  // an IFS unit powered or not
+  | { kind: 'hub-plug'; on: boolean }
+  | { kind: 'hub-spool'; lane: number; on: boolean }
+  | { kind: 'hub-unit'; unit: number; on: boolean };
 
 export type FromWorker =
   | { kind: 'stage'; text: string }
@@ -45,7 +55,10 @@ export type FromWorker =
   // klippy's load: its work here and as charged to the host (-1: none), per printer second
   | { kind: 'load'; here: number; host: number }
   // klippy wrote to the tag on the card reader (NFC_WRITE): what it holds now
-  | { kind: 'reader-write'; tag: TagImage };
+  | { kind: 'reader-write'; tag: TagImage }
+  // the hub's lanes (twice a second while there is a hub) and the toolhead
+  // sensor a load through it reaches
+  | { kind: 'hub-lanes'; lanes: HubLane[]; head: boolean };
 
 const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
 let host: {
@@ -62,6 +75,8 @@ let base = { wall: 0, emu: 0 };
 let board: KilnBoard | null = null; // the main board (its clock for the pace)
 let reader: ReturnType<typeof addPn532> | null = null; // the card reader (Peripherals)
 let readerLater: { plugged?: boolean; tag?: TagImage | null } = {}; // ... before it is there
+let hub: ReturnType<typeof addLanetagHub> | null = null; // the LaneTag Hub (Peripherals)
+let lastE: number | null = null; // the extruder's live position (mm), for the hub's strands
 let cameraOn: boolean | null = null; // a USB camera (null: not a Peripherals printer)
 // Kiln's runtime features, as its probe-features writes them at start and
 // when a camera comes or goes (kiln-os board/flsunt1/probe-features)
@@ -111,6 +126,21 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     reader.plug(readerLater.plugged ?? r.plugged);
   }
   const b = board;
+  const hs = m.peripherals?.hub;
+  if (hs) {
+    // the hub's multiplexer is its firmware's (public/hub/, hub/build.sh)
+    const wasm = await WebAssembly.compile(await (await fetch(new URL('/hub/lanetag-hub.wasm', m.origin))).arrayBuffer());
+    // a strand reaching the toolhead trips the T1's runout switch (!PE7:
+    // low with filament), where ifs.py's loads stop
+    const head = (present: boolean) => b.setInput(4, 7, present ? 0 : 1);
+    hub = addLanetagHub(py.FS, hs.path, 41, wasm, {
+      units: hs.units, loaded: hs.spools, clock: () => b.parkTime() / 1e9, onHead: head,
+    });
+    hs.powered.forEach((on, i) => hub!.setUnit(i + 1, on));
+    head(false);
+    hub.plug(hs.plugged);
+    setInterval(() => post({ kind: 'hub-lanes', lanes: hub!.lanes(), head: hub!.head }), 500);
+  }
   base = { wall: performance.now(), emu: b.parkTime() / 1e9 };
   const pace = async (to: number) => {
     if (dead) await new Promise(() => {}); // off: never again
@@ -142,7 +172,15 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     py, boards, files: {}, pace, world,
     ...(bridge ? { onApi: bridge.send, onKlippyStart: bridge.reset, fetchGcode } : {}),
     onResponse: (text: string) => post({ kind: 'response', text }),
-    onStatus: (status: Record<string, Record<string, unknown>>) => post({ kind: 'status', status }),
+    onStatus: (status: Record<string, Record<string, unknown>>) => {
+      post({ kind: 'status', status });
+      // the extruder's moves move the strand in its gears (the hub's lanes)
+      const e = (status.motion_report?.live_position as number[] | undefined)?.[3];
+      if (hub && typeof e === 'number') {
+        if (lastE !== null && e !== lastE) hub.extrude(e - lastE);
+        lastE = e;
+      }
+    },
     onKlippyLoad: (here: number, h: number) => post({ kind: 'load', here, host: h }),
   });
   // plugins' HTTP (LaneTag's: py/kiln_lanetag.py): this printer's Moonraker
@@ -257,6 +295,12 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     if (reader) reader.plug(m.on); else readerLater.plugged = m.on;
   } else if (m.kind === 'reader-tag') {
     if (reader) reader.setTag(m.tag); else readerLater.tag = m.tag;
+  } else if (m.kind === 'hub-plug') {
+    hub?.plug(m.on);
+  } else if (m.kind === 'hub-spool') {
+    hub?.setSpool(m.lane, m.on);
+  } else if (m.kind === 'hub-unit') {
+    hub?.setUnit(m.unit, m.on);
   } else if (m.kind === 'camera') {
     cameraOn = m.on;
     writeFeatures();
