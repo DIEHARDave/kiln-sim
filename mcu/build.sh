@@ -121,7 +121,11 @@ build_board() {
         ln -s "$KLIPPER/$f" "$W/tree/$f"
     done
     rm -f "$W/tree/src/simulator/"*
+    # the TMC drivers' UART: a driver that answers (board/tmcuart.c)
+    rm "$W/tree/src/tmcuart.c"
+    cp "$HERE/board/tmcuart.c" "$W/tree/src/tmcuart.c"
     cp "$HERE"/board/*.c "$HERE"/board/*.h "$HERE/board/Kconfig" "$HERE/board/Makefile" "$W/tree/src/simulator/"
+    rm "$W/tree/src/simulator/tmcuart.c"
     python3 "$HERE/gen_board.py" "$dict" > "$W/tree/src/simulator/board_dict.c"
     mkdir -p "$W/tree/src/stepglue"
     # the demo maps these calls of the glue (sim_demo.c): they must be there

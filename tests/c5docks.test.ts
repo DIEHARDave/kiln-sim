@@ -27,13 +27,13 @@ describe('known clear', () => {
     }
   });
 
-  it("Kiln's purge spot, X 274, Y 250-255, with any tool (the others docked)", () => {
-    for (const held of [0, 1, 2]) for (let y = 250; y <= 255; y += 0.25) expect(collision(274, y, { held })).toBeNull();
+  it("Kiln's purge spot, X 274, Y 255-257, with any tool (the others docked)", () => {
+    for (const held of [0, 1, 2]) for (let y = 255; y <= 257; y += 0.25) expect(collision(274, y, { held })).toBeNull();
   });
 
-  it("stock's purge samples, X 273-275, Y 246-255, T0 held (the fit's tightest point: about 0.85 mm at Y 246)", () => {
-    for (let x = 273; x <= 275; x += 0.25) for (let y = 246; y <= 255; y += 0.25) expect(collision(x, y, { held: 0 })).toBeNull();
-    expect(collision(274, 245, { held: 0 })).toMatch(/docked T3/);
+  it("the owner's check of 12-22: T1 held at X 274, Y 250 is clear of the docked T3's lever by 1 mm or less", () => {
+    expect(collision(274, 250, { held: 1 })).toBeNull();
+    expect(collision(274, 249, { held: 1 })).toMatch(/docked T3/);
   });
 
   it("stock's (and Kiln's) tool change: in along X at the dock's Y, out with the tool", () => {
@@ -121,11 +121,11 @@ describe("Kiln OS's [creator5_dock_zone]", () => {
     expect(outside.slice(0, 5)).toEqual([]);
   });
 
-  it('one box (X 256 up, Y to 250) leaves the back corner past the purge spot outside', () => {
+  it('one box (X 256 up, Y to 255) leaves the back corner past the purge spot outside', () => {
     const missed: number[][] = [];
     for (const [x, y] of grid(1)) if (collision(x, y, { held: 0 }) && !inBox(KILN_KEEP_OUT[0], x, y)) missed.push([x, y]);
     expect(missed.length).toBeGreaterThan(0);
-    for (const [x, y] of missed) expect(x > 276 && y >= 250).toBe(true);
+    for (const [x, y] of missed) expect(x > 276 && y >= 255).toBe(true);
   });
 
   it('the old keep_out (Y 30 up) left collisions outside it', () => {
@@ -136,7 +136,8 @@ describe("Kiln OS's [creator5_dock_zone]", () => {
 
   it('leaves the lane and the purge spot outside it (its edges)', () => {
     expect(inZone(KILN_KEEP_OUT, 250, 130)).toBe(false);
-    for (let y = 250; y <= 255; y += 0.5) expect(inZone(KILN_KEEP_OUT, 274, y)).toBe(false);
+    for (let y = 255; y <= 257; y += 0.5) expect(inZone(KILN_KEEP_OUT, 274, y)).toBe(false);
+    expect(inZone(KILN_KEEP_OUT, 274, 250)).toBe(true); // by T3's lever
   });
 
   it("a held tool's front is TOOL_FRONT past the nozzle", () => {

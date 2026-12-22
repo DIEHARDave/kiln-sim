@@ -787,10 +787,24 @@ export class Creator5Model {
     // edge (carrierX) and the stops on it (photos)
     b.box(plateM, sx0 - 14, D.carrierX, sy0 - 14, sy1 + 10, -12, -1.5);
     b.box(M.black, sx0 + 30, sx1 - 30, sy0 + 30, sy1 - 30, -22, -12); // heater cover
+    // the gray shelf on the docks' side (DIM.bedShelf), the cutout in its
+    // outer half with the black strip: the shipping bracket's M3 hole, two
+    // small ones and a screw at each end (photos with a ruler, 12-21)
+    const S = D.bedShelf, sb = S.top - S.thick, sm = S.hole[0] - 6;
+    const c0 = S.hole[1] - S.screws / 2 - 6, c1 = S.hole[1] + S.screws / 2 + 6;
+    b.box(M.wall, S.x[0], sm, S.y[0], S.y[1], sb, S.top);
+    b.box(M.wall, sm, S.x[1], S.y[0], c0, sb, S.top);
+    b.box(M.wall, sm, S.x[1], c1, S.y[1], sb, S.top);
+    b.box(M.black, sm, S.x[1], c0, c1, sb, S.top - 8);
+    b.cyl(M.hole, 1.7, S.hole[0], S.hole[1], S.top - 8, S.top - 7.8, 12);
+    for (const s of [-1, 1]) {
+      b.cyl(M.hole, 1, S.hole[0], S.hole[1] + (s * S.screws) / 4, S.top - 8, S.top - 7.8, 10);
+      b.cyl(M.silver, 2.7, S.hole[0], S.hole[1] + (s * S.screws) / 2, S.top - 8, S.top - 6, 12);
+    }
     // the locating blocks around the sheet (top-down photo), an arrow on
     // each pointing away from the sheet
     for (const k of D.blocks) {
-      b.box(M.wall, k.x[0], k.x[1], k.y[0], k.y[1], -1.5, k.h);
+      b.box(M.wall, k.x[0], k.x[1], k.y[0], k.y[1], -8, k.h);
       const toSheet = k.x[0] > sx1 ? -1 : 1;
       const ax = (k.x[0] + k.x[1]) / 2, ay = (k.y[0] + k.y[1]) / 2;
       b.place(new THREE.CircleGeometry(2.5, 3).rotateX(-Math.PI / 2).rotateY(toSheet > 0 ? Math.PI : 0), M.warn, ax, k.h + 0.05, -ay);
@@ -810,7 +824,7 @@ export class Creator5Model {
       // on the left the columns stop under the shelf: the carriage's
       // bearing top 22 mm under the bed's top keeps under their top blocks
       const d = left ? 16 : 28;
-      if (!left) b.box(M.black, D.carrierX - 3, D.carrierX + 7, pk[0] + 2, pk[1] - 2, -32 - d, -14);
+      if (!left) b.box(M.black, D.carrierX - 3, D.carrierX + 7, pk[0] + 2, pk[1] - 2, -32 - d, D.bedShelf.top - D.bedShelf.thick);
       b.box(M.black, left ? ax0 : D.carrierX - 3, ax1, pk[0] + 2, pk[1] - 2, -32 - d, -14 - d);
       b.cyl(M.silver, 7, X, Y + rd, -38 - d, -8 - d, 16);
       for (const h of [-36, -10]) b.cyl(M.screw, 7.6, X, Y + rd, h - d - 0.6, h - d + 0.6, 16); // its grooves
@@ -1503,7 +1517,7 @@ export class Creator5Model {
   //   ledge ends about 11 mm clear of T3's ooze clip, as on the owner's
   //   printer
   // - the bin: an open box on the plate, its top just under the docked
-  //   nozzles' tips, under the purge spot (X 274-276, Y 246-255); its depth
+  //   nozzles' tips, under the purge spot (X 274, Y 255); its depth
   //   and height estimated from the photo
   // - the pad: where OpenCreator's purge wipe expects one (strokes along Y
   //   from Y 246 to 258, stepping from X 265.5 to 267, right of X 262.5,
