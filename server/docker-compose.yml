@@ -19,15 +19,19 @@ x-helixscreen: &helixscreen
   # The printer this screen is for, set on each start. HelixScreen detects
   # the printer (klippy's host name and objects, printer_database.json)
   # only when it has none saved, and every screen here is on the one
-  # Moonraker: each would save whichever printer ran first.
+  # Moonraker: each would save whichever printer ran first. And the time
+  # zone of the page that shows it (limits.py /timezone writes it to
+  # /config/kiln-sim-timezone): this server's is UTC, the printer's is the
+  # owner's. Set before HelixScreen starts, as it saves its settings on exit.
   entrypoint:
     - sh
     - -c
     - |
       f=/config/settings.json
       [ -e "$$f" ] || cp /opt/helixscreen/homeserver-settings.json "$$f"
-      jq --arg t "$$HELIX_PRINTER_TYPE" --arg n "$$HELIX_PRINTER_NAME" \
-        ".printers.default.type = \$$t | .printers.default.printer_name = \$$n | .printers.default.printer_image = null" \
+      z=$$(cat /config/kiln-sim-timezone 2>/dev/null || true)
+      jq --arg t "$$HELIX_PRINTER_TYPE" --arg n "$$HELIX_PRINTER_NAME" --arg z "$$z" \
+        ".printers.default.type = \$$t | .printers.default.printer_name = \$$n | .printers.default.printer_image = null | if \$$z != \"\" then .display.timezone = \$$z else . end" \
         "$$f" >/tmp/settings.json && cp /tmp/settings.json "$$f"
       exec /usr/local/bin/homeserver-entrypoint.sh
 services:

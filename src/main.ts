@@ -433,6 +433,11 @@ const kilnConfig = deltaProfile
       showScreen();
       layout();
       void hostLimits();
+      // the screens keep the owner's time zone (this server's is UTC)
+      void fetch('/kiln-limits/timezone', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      }).catch(() => undefined);
     });
   }
   if (emulated && !klipperEngine && (!deltaProfile || deltaProfile.board?.kilnConfig)) {
@@ -483,9 +488,6 @@ function pickHost(v: string): void {
   if (limitsOn) setHost(printerHost).catch((e) => panel.notify(`Couldn't limit the containers: ${e}`));
   paceListeners.forEach((f) => f());
 }
-const hostRow = emulated && ownHost ? settingRow('Printer host',
-  segment([['off', 'Off'], ['on', 'On']], () => (printerHost === 'off' ? 'off' : 'on'), pickHost, 'Printer host'),
-  `On: klippy's work takes printer time as on the ${HOST_NAMES[ownHost]} (measured on it): a host too slow for what it runs is late, as on the printer. With server/, Moonraker and HelixScreen get its CPU and memory too. Live: nothing restarts`) : null;
 const loadCard = emulated ? cards.add('hostload', 'Host load', ICONS.load) : null;
 // The Tests card (tests.ts): tests in this page, so the 3D view, the
 // console and HelixScreen show them; on server/'s Moonraker
@@ -505,6 +507,12 @@ if (loadCard) {
     helixContainer: () => `kiln-sim-helix-${helixVersion}-${profile.screen.w}x${profile.screen.h}`,
     hostName: () => HOST_NAMES[printerHost] ?? 'Off',
     charged: () => printerHost !== 'off',
+    // the printer's host, on or off: the card's header (live: nothing restarts)
+    host: ownHost ? {
+      name: HOST_NAMES[ownHost],
+      on: () => printerHost !== 'off',
+      set: (on) => pickHost(on ? 'on' : 'off'),
+    } : null,
   });
 }
 async function hostLimits(): Promise<void> {
@@ -514,7 +522,6 @@ async function hostLimits(): Promise<void> {
   // the page's host, on the containers too
   if (lim.host !== printerHost) setHost(printerHost).catch((e) => panel.notify(`Couldn't limit the containers: ${e}`));
 }
-void hostRow;
 
 // The pause button (top bar, by the power button): holds the whole printer
 // still (on an emulated printer the boards wait on klippy, so the firmware,
@@ -544,11 +551,31 @@ async function pullThePlug(): Promise<void> {
   (document.getElementById('power') as HTMLButtonElement).disabled = true;
   const files = await s.powerOff();
   await power.pullPlug(powerKey, files);
+  // with server/, its host goes down too: Moonraker and the screens
+  if (serverMode) await hostPower(false);
   location.reload();
 }
-function plugBackIn(): void {
+async function plugBackIn(): Promise<void> {
   power.plugIn(powerKey);
+  // the host back up first (HelixScreen boots), so the page finds it
+  if (await hostPower(true)) {
+    for (let i = 0; i < 60; i++) {
+      try { if ((await fetch('/moonraker/server/info', { cache: 'no-store' })).ok) break; } catch { /* still starting */ }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
   location.reload();
+}
+// server/'s containers on or off (limits.py: /power); false without it
+async function hostPower(on: boolean): Promise<boolean> {
+  if (SITE || !emulated || klipperEngine) return false;
+  try {
+    return (await fetch('/kiln-limits/power', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }),
+    })).ok;
+  } catch {
+    return false;
+  }
 }
 
 // The power button (power.ts): pull the plug on the printer, the
@@ -565,7 +592,8 @@ function plugBackIn(): void {
   mark(!powerOff);
   btn.addEventListener('click', async () => {
     if (powerOff) {
-      plugBackIn();
+      btn.disabled = true;
+      void plugBackIn();
       return;
     }
     if (!(session ?? ksession)) { panel.notify('The printer is still starting: nothing to unplug yet.'); return; }
@@ -577,6 +605,7 @@ function plugBackIn(): void {
     emuStage = 'no power';
     const bezel = screenHost.parentElement as HTMLElement;
     bezel.classList.add('unpowered');
+    scene.setPowered(false);
     const on = document.createElement('button');
     on.type = 'button';
     on.className = 'power-on';

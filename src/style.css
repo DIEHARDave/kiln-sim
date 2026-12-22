@@ -805,3 +805,42 @@ body.dropping::after {
   color: #ef7a6c;
   font-weight: 700;
 }
+
+/* The Host load card's header: CPU and memory dots, the host's pill */
+.hl-dots {
+  display: inline-flex;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.hl-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.hl-dot i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #4a5160;
+}
+.hl-dot.ok i { background: #5fc46f; }
+.hl-dot.warm i { background: #e5c04a; }
+.hl-dot.hot i { background: #e5584a; }
+.hl-pill {
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #262c35;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.hl-pill:hover {
+  border-color: var(--accent);
+}
+.hl-pill.on {
+  border-color: #3f8f4c;
+  background: #1f3a26;
+  color: #a8e6b2;
+}

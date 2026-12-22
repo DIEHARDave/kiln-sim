@@ -17,6 +17,7 @@
 import http.client
 import json
 import os
+import re
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -102,6 +103,35 @@ def containers():
     return out
 
 
+def put_file(name, folder, filename, text):
+    '''A small file into a container (Docker's archive API: a tar)'''
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    data = text.encode()
+    with tarfile.open(fileobj=buf, mode='w') as t:
+        info = tarfile.TarInfo(filename)
+        info.size, info.mode = len(data), 0o644
+        t.addfile(info, io.BytesIO(data))
+    c = _Unix()
+    try:
+        c.request('PUT', '/containers/%s/archive?path=%s' % (name, folder),
+                  body=buf.getvalue(), headers={'Content-Type': 'application/x-tar'})
+        r = c.getresponse()
+        r.read()
+        if r.status != 200:
+            raise RuntimeError('%s: %s' % (name, r.status))
+    finally:
+        c.close()
+
+
+def all_containers():
+    '''This stack's containers, running or not (power: stopped ones too)'''
+    _, cs = docker('GET', '/containers/json?all=1')
+    return [c['Names'][0].lstrip('/') for c in cs or []
+            if ours(c['Names'][0].lstrip('/'), c.get('Labels'))]
+
+
 def server():
     _, info = docker('GET', '/info')
     return {'cpus': info['NCPU'], 'mem': info['MemTotal']}
@@ -137,10 +167,22 @@ _state = {'host': 'off'}
 def load_state():
     try:
         with open(STATE) as f:
-            host = json.load(f).get('host', 'off')
+            saved = json.load(f)
+        host = saved.get('host', 'off')
         if host in HOSTS or host == 'off':
             _state['host'] = host
+        if isinstance(saved.get('timezone'), dict):
+            _state['timezone'] = saved['timezone']
     except (OSError, ValueError):
+        pass
+
+
+def save_state():
+    try:
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        with open(STATE, 'w') as f:
+            json.dump(_state, f)
+    except OSError:
         pass
 
 
@@ -157,12 +199,7 @@ def apply(host, only=None):
         applied[name] = ({'cpus': cpus, 'memory_mb': mem >> 20} if status == 200
                          else {'error': (res or {}).get('message', status)})
     _state['host'] = host
-    try:
-        os.makedirs(os.path.dirname(STATE), exist_ok=True)
-        with open(STATE, 'w') as f:
-            json.dump(_state, f)
-    except OSError:
-        pass
+    save_state()
     return applied
 
 
@@ -270,6 +307,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {'error': str(e)})
 
     def do_POST(self):
+        if self.path.startswith('/power'):
+            return self._power()
+        if self.path.startswith('/timezone'):
+            return self._timezone()
         if not self.path.startswith('/limits'):
             return self._send(404, {'error': 'not found'})
         try:
@@ -280,6 +321,45 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 applied = apply(host)
             self._send(200, {'host': host, 'containers': applied})
+        except Exception as e:
+            self._send(500, {'error': str(e)})
+
+    def _power(self):
+        '''The printer's power (the page's power button): off stops its
+        host's containers, Moonraker and the screens, as a power cut takes
+        the host down; on starts them (HelixScreen boots again)'''
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+            on = bool(json.loads(self.rfile.read(n) or b'{}').get('on'))
+            names = sorted(all_containers())
+            for name in names:
+                docker('POST', '/containers/%s/%s' % (name, 'start' if on else 'kill'))
+            self._send(200, {'on': on, 'containers': names})
+        except Exception as e:
+            self._send(500, {'error': str(e)})
+
+    def _timezone(self):
+        '''The page's time zone (IANA, e.g. America/Denver) for the
+        screens: this server keeps UTC, a printer its owner's. Each
+        HelixScreen whose zone changes gets it in its config volume and
+        restarts (its entrypoint puts it in settings.json first)'''
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+            tz = str(json.loads(self.rfile.read(n) or b'{}').get('tz') or '')
+            if not re.fullmatch(r'[A-Za-z_]+(/[A-Za-z0-9_+-]+)*', tz):
+                return self._send(400, {'error': 'tz: an IANA time zone'})
+            changed = []
+            with _lock:
+                done = _state.setdefault('timezone', {})
+                for name, role in containers().items():
+                    if role != 'helix' or done.get(name) == tz:
+                        continue
+                    put_file(name, '/config', 'kiln-sim-timezone', tz + '\n')
+                    docker('POST', '/containers/%s/restart?t=5' % name)
+                    done[name] = tz
+                    changed.append(name)
+                save_state()
+            self._send(200, {'tz': tz, 'restarted': changed})
         except Exception as e:
             self._send(500, {'error': str(e)})
 

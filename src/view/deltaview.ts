@@ -96,6 +96,7 @@ export class DeltaModel {
   bed = new THREE.Group();
   beam = new THREE.Group();   // none on a delta (the scene's interface)
   head = new THREE.Group();
+  private screenFaces: THREE.Mesh[] = [];   // the touchscreen's picture: dark without power
   bedHeat: THREE.MeshStandardMaterial;
   nozzleTip: THREE.MeshStandardMaterial;
   fanBlades = new THREE.Group();
@@ -457,6 +458,7 @@ export class DeltaModel {
     );
     face.position.z = 9.2;
     screen.add(face);
+    this.screenFaces.push(face);
     screen.position.set(front.x + 60, -BASE_H + 50, front.z + 95);
     screen.rotation.set(-0.22, -0.15, 0);
     this.root.add(screen);
@@ -588,6 +590,7 @@ export class DeltaModel {
     );
     face.position.z = 6.2;
     screen.add(face);
+    this.screenFaces.push(face);
     screen.position.set(0, (T1_FLOOR + T1_PLINTH) / 2 + 6, -fy + 26);
     screen.rotation.x = -0.28;
     this.root.add(screen);
@@ -796,6 +799,11 @@ export class DeltaModel {
       this.hose = new THREE.Mesh(geo, this.hoseMat);
       this.root.add(this.hose);
     }
+  }
+
+  /** The printer's power: its touchscreen dark without it */
+  setPowered(on: boolean): void {
+    for (const f of this.screenFaces) f.visible = on;
   }
 
   update(pos: ArrayLike<number>, _dt: number, _printer?: unknown): void {

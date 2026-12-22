@@ -122,8 +122,16 @@ export class PrinterScene {
     this.part.add(this.active);
   }
 
+  private powered = true;
+  /** The printer's power (the top bar's button): a model's touchscreen dark without it */
+  setPowered(on: boolean): void {
+    this.powered = on;
+    (this.model as { setPowered?: (on: boolean) => void } | null)?.setPowered?.(on);
+  }
+
   private buildModel(m: PrinterModel): void {
     this.model = m;
+    (m as { setPowered?: (on: boolean) => void }).setPowered?.(this.powered);
     this.nozzleY = m.nozzleY;
     this.bed = m.bed;
     this.beam = m.beam;
