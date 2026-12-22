@@ -932,7 +932,12 @@ def qemu_args(boot, dtb, initrd_path):
         a += ["-initrd", initrd_path]
     stick = stick_state()
     if stick:
-        a += ["-drive", "file=%s,if=none,id=stick,format=raw,readonly=%s" % (stick["image"], stick["ro"]),
+        # through a link with a plain name: -drive can't take commas in a path
+        link = os.path.join(D, "stick-plugged.img")
+        if os.path.lexists(link):
+            os.unlink(link)
+        os.symlink(stick["image"], link)
+        a += ["-drive", "file=%s,if=none,id=stick,format=raw,readonly=%s" % (link, stick["ro"]),
               "-device", "usb-storage,bus=xhci.0,drive=stick,id=stick,removable=on"]
     return a
 

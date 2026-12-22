@@ -113,7 +113,35 @@ server/stock/usb.sh status
 ```
 
 `make` needs `sfdisk` and mtools. One stick at a time. An inserted stick
-stays in over reboots and restarts of `run.sh` (`stick.json`). The image stays a
+stays in over reboots and restarts of `run.sh` (`stick.json`). Sticks go in
+through a link with a plain name (`stick-plugged.img`): QEMU's option lines
+can't take spaces or commas in a path.
+
+### From the page
+
+The Peripherals card has the same as a **USB stick** row, through
+`media.py` (`/stock-media/` on the dev server, port `KS_STOCK_MEDIA`,
+7381):
+
+```
+STOCK_DIR=/data/dev/flsun-stock-sim server/stock/media.py
+```
+
+- A library of sticks in `STOCK_DIR/media/sticks/`. **New stick** makes one
+  of a type: empty, **Kiln OS install, full backup** (`T1update.zip`, 16 GB:
+  the installer backs up the whole eMMC to it) or **Kiln OS install, settings
+  backup only** (`T1update.zip` and `KILN-NO-BACKUP.txt`, 4 GB), from the build
+  there is now (`KS_STOCK_BUILDS`: colon-separated paths, default the
+  kiln-os-t1 tree's `T1update.zip`).
+- Files: uploaded from the page, or a build copied from the server.
+- **Plug in** / **Pull out** (usb.sh). A stick that is plugged in is not
+  changed: the guest has it mounted.
+- **Reset to clean** puts a stick back as it was made: what the printer or
+  an installer wrote to it (backups, logs) is erased. **Save as clean** makes
+  the stick as it is now the state Reset goes back to. Clean states are
+  sparse copies in `media/sticks/.clean/`.
+
+A user service runs it on ai-apps (`kiln-sim-stock-media`). The image stays a
 plain disk image: mtools reads it back (`mdir -i stick.img@@1M ::`) once it is
 ejected.
 

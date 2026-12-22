@@ -59,6 +59,8 @@ const server = {
       proxy.on('proxyRes', (r) => { Object.assign(r.headers, isolation); });
     },
   },
+  // its removable media (server/stock/media.py): the Peripherals card's USB stick
+  '/stock-media/': { target: `http://127.0.0.1:${port('KS_STOCK_MEDIA', 7381)}`, rewrite: (p: string) => p.replace(/^\/stock-media/, '') },
   '/moonraker/': { target: `http://127.0.0.1:${port('KS_MOONRAKER', 7125)}`, rewrite: (p: string) => p.replace(/^\/moonraker/, '') },
 };
 

@@ -55,17 +55,23 @@ make)
 insert)
     img=$(realpath "${1:?image}")
     ro=off; [ "${2:-}" = ro ] && ro=on
-    out=$(mon "drive_add 0 if=none,id=stick,file=$img,format=raw,readonly=$ro" \
+    # QEMU's option lines can't take spaces or commas in a path: plug it in
+    # through a link with a plain name (standin.py does the same)
+    link=$STOCK_DIR/stick-plugged.img
+    ln -sfn "$img" "$link"
+    out=$(mon "drive_add 0 if=none,id=stick,file=$link,format=raw,readonly=$ro" \
         "device_add usb-storage,bus=xhci.0,drive=stick,id=stick,removable=on")
     [ -n "$out" ] && echo "$out"
     case $out in *rror*|*fail*) exit 1 ;; esac
     # stays in over the printer's restarts (standin.py plugs it in again)
-    printf '{"image": "%s", "ro": "%s"}\n' "$img" "$ro" > "$STOCK_DIR/stick.json"
+    python3 -c 'import json, sys; json.dump({"image": sys.argv[1], "ro": sys.argv[2]}, open(sys.argv[3], "w"))' \
+        "$img" "$ro" "$STOCK_DIR/stick.json"
     ;;
 eject)
     rm -f "$STOCK_DIR/stick.json"
     # device_del also deletes the drive_add drive once the guest lets go
     mon "device_del stick"
+    rm -f "$STOCK_DIR/stick-plugged.img"
     ;;
 status)
     mon "info usb"

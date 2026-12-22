@@ -27,7 +27,8 @@ import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
 import { helixSupported } from './helix/helixscreen';
 import { ensureIsolated, isolationReloadPending } from './coi';
-import { Cards, ICONS, consoleCard } from './cards';
+import { Cards, ICONS, consoleCard, type Card } from './cards';
+import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
 import { bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, type PeripheralsView } from './peripherals';
 import * as power from './power';
@@ -868,8 +869,10 @@ Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer
 // a real T1)
 const periph = delta && kilnConfig && deltaProfile?.board ? loadPeripherals(profile.id) : null;
 let periphView: PeripheralsView | null = null;
+let periphCard: Card | null = null;
 if (periph) {
-  periphView = peripheralsCard(cards.add('peripherals', 'Peripherals', ICONS.peripherals), periph, {
+  periphCard = cards.add('peripherals', 'Peripherals', ICONS.peripherals);
+  periphView = peripheralsCard(periphCard, periph, {
     printer: profile.id,
     canRestart: () => {
       const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
@@ -887,6 +890,17 @@ if (periph) {
     server: serverReady,
   });
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera); });
+}
+
+// The stock host's USB stick (server/stock/media.py), where this printer has
+// a stock host and its media service runs: on the Peripherals card, made
+// here when this printer has no other peripherals
+if (profile.stock) {
+  void stockMediaReady().then((on) => {
+    if (!on) return;
+    periphCard ??= cards.add('peripherals', 'Peripherals', ICONS.peripherals);
+    stockMediaRows(periphCard.body);
+  });
 }
 
 // The USB camera's picture: the chamber from the 3D view, 640x480 JPEG
