@@ -206,6 +206,7 @@ static int64_t vclock_virt0, vclock_host0; /* for the real-time cap */
 #define VCLOCK_PERIOD_BRIDGE_NS 1000000 /* the browser: the page reads it now and then */
 #define VCLOCK_MIN_SLEEP_NS 2000
 #define VCLOCK_BUSY_LEAD_NS 2000000
+#define VCLOCK_PACE_SLICE_NS 200000 /* how soon an idle wait sees a host byte */
 
 static int64_t host_raw_ns(void)
 {
@@ -340,8 +341,18 @@ static void vclock_pace(int64_t until_ns)
         return;
     }
     int64_t lead = (until_ns - vclock_virt0) - (host_raw_ns() - vclock_host0);
-    if (lead > VCLOCK_MIN_SLEEP_NS) {
-        vclock_sleep_ns(lead);
+    /*
+     * In slices, so a host's bytes (an interrupt the main loop raises
+     * meanwhile) end the wait: the idle helper then takes the interrupt
+     * without the jump. One long sleep would leave them unread until the
+     * next timer event, seconds away on a board not yet configured.
+     */
+    while (lead > VCLOCK_MIN_SLEEP_NS) {
+        if (qatomic_read(&first_cpu->interrupt_request) & CPU_INTERRUPT_HARD) {
+            return;
+        }
+        vclock_sleep_ns(MIN(lead, VCLOCK_PACE_SLICE_NS));
+        lead = (until_ns - vclock_virt0) - (host_raw_ns() - vclock_host0);
     }
 }
 

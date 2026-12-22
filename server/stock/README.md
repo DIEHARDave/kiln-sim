@@ -11,6 +11,7 @@ FLSun's factory image ── eMMC image (emmc.img, never written)
 QEMU virt board (Cortex-A7, 2 cores, 768 MB) ── virtio-gpu 480x272 = /dev/fb0
                                               ── virtio multitouch = /dev/input/event1
                                               ── user network: :7380 web, :7322 ssh, :7325 Moonraker
+                                              ── USB serial ── TCP :7390 ── kiln-flsun-t1 (the mainboard)
 DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the page's server) ── iframe in the bezel
 ```
 
@@ -26,8 +27,17 @@ DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the 
   installs it on a real T1. It reads `/dev/fb0` and writes touches to
   `event1` through FLSun's calibration, so nothing in FLSun's system is
   changed to make the screen work in the page.
-- The stock host isn't connected to the sim's printer yet: its Klipper has no
-  MCU, so FLSun's screen reports the printer as disconnected.
+- The mainboard is the sim's own `kiln-flsun-t1` machine (native QEMU,
+  `qemu/hw/arm/kiln_flsun.c`) running a dump of a stock T1 Pro's MCU flash
+  (`mcu-flash.bin`: MKS boot loader + FLSun's Klipper v0.10.0-439), so
+  FLSun's Klipper talks to the firmware it shipped with. Its USART3 is a TCP
+  socket that the host board sees as a USB serial adapter. FLSun's
+  `printer.cfg` is unchanged: `guest-setup.sh` names the adapter like the
+  T1's CH340 and gives Klipper a SoC temperature.
+- Timing: FLSun's klippy runs on wall time, so the chip does too. `run.sh`
+  runs it with `-icount shift=0,align=off,sleep=on` and `KILN_VCLOCK` (see
+  its header): Klipper reaches `ready` at 72.00 MHz and `G28` homes to the
+  factory calibration's top.
 
 Not modelled: FLSun's boot loader, Rockchip's U-Boot and the recovery
 partition (the kernel boots straight from `-kernel`), Wi-Fi, the camera, the
@@ -60,3 +70,13 @@ The first start takes a few minutes: FLSun's `rc.local` runs before the
 screen. After that, open the Screen card's **Stock** pill. On a fresh image,
 install the DeltaKit Remote Screen in the guest once (`ssh -p 7322 pi@host`,
 password `1`, then its README's install steps); it lives in `run.qcow2`.
+Then connect the mainboard once (also kept in `run.qcow2`):
+
+```
+ASKPASS=/path/to/script-that-prints-1 server/stock/guest-setup.sh
+```
+
+With `mcu-flash.bin` in `STOCK_DIR`, `run.sh` starts the mainboard
+(`MCU_QEMU`: a native build with the Kiln machines, `qemu/setup.sh`) next to
+the host board; its log is `mcu-qemu.log`. Without it the host runs alone and
+FLSun's screen reports the printer as disconnected.
