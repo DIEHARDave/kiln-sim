@@ -435,6 +435,15 @@ static void usart_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
         break;
     }
     usart_update();
+    /*
+     * The chardev stops watching its input while the USART can't take a
+     * byte (disabled, or RXNE set) and looks again only when told: a host
+     * that connects before the firmware turns the USART on would otherwise
+     * never be read. Under icount nothing else wakes the main loop.
+     */
+    if (!KB && (off == 0x00 || off == 0x0c) && usart_can_receive(NULL)) {
+        qemu_chr_fe_accept_input(&usart_chr);
+    }
 }
 
 static const MemoryRegionOps usart_ops = {

@@ -19,7 +19,9 @@
 # is late by the host's wake-up delay: "Rescheduled timer in the past".
 # ICOUNT and IDLE_WFI override. Its USART3 is a TCP socket (MCU_PORT); the
 # host board sees it as a USB serial adapter, which guest-setup.sh's udev
-# rule names like the T1's CH340.
+# rule names like the T1's CH340. nodelay=on on both ends: with Nagle, each
+# reply waits ~40 ms for an ACK (a 45 ms round trip; FLSun's klippy reads the
+# identify data in 40-byte requests and gives up after 5 s).
 #
 # RESET=1 starts again from the factory image.
 # STOCK_DIR holds emmc.img, zImage and mcu-flash.bin (README.md: Build); the
@@ -40,7 +42,7 @@ if [ -f mcu-flash.bin ]; then
     KILN_VCLOCK=$PWD/mcu.vclock KILN_IDLE_WFI=${IDLE_WFI:-1} \
     "$MQ" -M kiln-flsun-t1 -icount "${ICOUNT:-shift=0,align=off,sleep=on}" \
         -kernel mcu-flash.bin -display none -monitor none \
-        -serial tcp:127.0.0.1:$MCU_PORT,server=on,wait=off \
+        -serial tcp:127.0.0.1:$MCU_PORT,server=on,wait=off,nodelay=on \
         -d unimp,guest_errors -D mcu-qemu.log &
     mcu=$!
     trap 'kill $mcu 2>/dev/null' EXIT INT TERM
@@ -54,7 +56,7 @@ fi
     -device virtio-keyboard-pci,addr=0x4 \
     -device virtio-multitouch-pci,addr=0x5 \
     -device qemu-xhci,id=xhci,addr=0x6 \
-    -chardev socket,id=mcu,host=127.0.0.1,port=$MCU_PORT,reconnect-ms=1000 \
+    -chardev socket,id=mcu,host=127.0.0.1,port=$MCU_PORT,reconnect-ms=1000,nodelay=on \
     -device usb-serial,bus=xhci.0,chardev=mcu \
     -netdev user,id=n0,hostfwd=tcp::7380-:80,hostfwd=tcp::7322-:22,hostfwd=tcp::7325-:7125 \
     -device virtio-net-pci,netdev=n0,addr=0x7 \
