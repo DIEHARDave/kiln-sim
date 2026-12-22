@@ -12,6 +12,7 @@ QEMU virt board (Cortex-A7, 2 cores, 768 MB) ── virtio-gpu 480x272 = /dev/fb
                                               ── virtio multitouch = /dev/input/event1
                                               ── user network: :7380 web, :7322 ssh, :7325 Moonraker
                                               ── USB serial ── TCP :7390 ── kiln-flsun-t1 (the mainboard)
+                                              ── USB stick (usb.sh, hotplugged through the QEMU monitor)
 DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the page's server) ── iframe in the bezel
 ```
 
@@ -37,7 +38,17 @@ DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the 
 - Timing: FLSun's klippy runs on wall time, so the chip does too. `run.sh`
   runs it with `-icount shift=0,align=off,sleep=on` and `KILN_VCLOCK` (see
   its header): Klipper reaches `ready` at 72.00 MHz and `G28` homes to the
-  factory calibration's top.
+  factory calibration's top. The link is a TCP socket with `nodelay=on` at
+  both ends (with Nagle each round trip took about 45 ms, and FLSun's klippy
+  then needed nearly its 5 s limit for the identify). The host board may
+  connect before the firmware turns its USART on: the machine then tells the
+  chardev to look for input again when the firmware does (`usart_write`).
+
+- USB sticks: `usb.sh` plugs a disk image into the host board's USB port
+  and pulls it out again, through QEMU's monitor. FLSun's own udev rules and
+  `/etc/um` mount it, as on the T1, under
+  `/home/pi/printer_data/gcodes/USB-DISKA` (the kernel has codepage 936 for
+  FLSun's mount options).
 
 Not modelled: FLSun's boot loader, Rockchip's U-Boot and the recovery
 partition (the kernel boots straight from `-kernel`), Wi-Fi, the camera, the
@@ -80,3 +91,17 @@ With `mcu-flash.bin` in `STOCK_DIR`, `run.sh` starts the mainboard
 (`MCU_QEMU`: a native build with the Kiln machines, `qemu/setup.sh`) next to
 the host board; its log is `mcu-qemu.log`. Without it the host runs alone and
 FLSun's screen reports the printer as disconnected.
+
+## USB stick
+
+```
+export STOCK_DIR=/data/dev/flsun-stock-sim
+server/stock/usb.sh make $STOCK_DIR/stick.img 64 FILE...   # MBR + FAT32, files in its root
+server/stock/usb.sh insert $STOCK_DIR/stick.img             # ro: read-only
+server/stock/usb.sh eject                                   # pulled without unmounting
+server/stock/usb.sh status
+```
+
+`make` needs `sfdisk` and mtools. One stick at a time. The image stays a
+plain disk image: mtools reads it back (`mdir -i stick.img@@1M ::`) once it is
+ejected.
