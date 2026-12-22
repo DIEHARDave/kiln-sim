@@ -30,6 +30,28 @@ cp "$HERE/greenlet.py" "$HERE/kiln_lockstep.py" "$T/home/pyodide/"
 cp "$HERE"/config/*.cfg "$T/config/"
 # Kiln OS's own Creator 5 config (config/c5-kiln.cfg, config/kiln/)
 python3 "$HERE/kiln_c5_config.py" "${KILN:-$HOME/workspace/kiln-c5-integration3}" "$T/config"
+# The Kiln OS builds the page offers (Simulator Settings, Kiln OS build):
+# release, Kiln's latest release tag (the tree above: the Creator 5's
+# config, its firmware, klippy's extras from qemu/klippy_tree.sh), and dev,
+# a development branch (KILN_FLSUN below): the Creator 5's config from it
+# in config/dev/, with its extras over klippy's ("# kiln-sim: extras").
+# The T1 and V400 are on dev only (no release has them yet).
+KDEV=${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}
+if [ -d "$KDEV/klipper/creator5" ]; then
+    DV=$T/config/dev
+    mkdir -p "$DV/kiln-extras"
+    python3 "$HERE/kiln_c5_config.py" "$KDEV" "$DV"
+    cp "$HERE"/config/c5-kiln-1.7a.cfg "$HERE"/config/c5-kiln-toolchange.cfg "$DV/"
+    { echo '# kiln-sim: extras kiln-extras'; cat "$HERE/config/c5-kiln-toolchange-live.cfg"; } \
+        > "$DV/c5-kiln-toolchange-live.cfg"
+    cp "$KDEV"/klipper/common/extras/*.py "$KDEV"/klipper/creator5/extras/*.py "$DV/kiln-extras/"
+fi
+jq -n --arg rn "${KILN_RELEASE_NAME:-v1.3.0}" \
+      --arg rc "$(git -C "${KILN:-$HOME/workspace/kiln-c5-integration3}" rev-parse --short HEAD 2>/dev/null || true)" \
+      --arg dn "${KILN_DEV_NAME:-flsunt1}" --arg dc "$(cat "$KDEV/COMMIT" 2>/dev/null || true)" \
+      '{release: {name: $rn, commit: $rc, printers: ["creator5pro"]},
+        dev: {name: $dn, commit: $dc, printers: ["creator5pro", "flsunt1", "flsunv400"]}}' \
+      > "$SIM/public/klippy/builds.json"
 # Kiln OS's FLSun T1 and V400 configs (config/t1-kiln.cfg, v400-kiln.cfg,
 # config/kiln-flsun/), from a Kiln OS tree with the FLSun printers
 python3 "$HERE/kiln_flsun_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}" "$T/config"

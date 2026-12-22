@@ -71,7 +71,7 @@ localhost); where neither works the sim's own touchscreen takes its place.
 - The right column is cards (`src/cards.ts`; the top bar's **Cards**
   menu shows, hides and folds them): the screen, klippy's **Console**,
   **Simulator Settings** (speed, pause, and on an emulated printer its
-  config and, with `server/`, the HelixScreen version), the motor model. Drag a card by the grip at its header's left (or press Up/Down on the grip) to change the order; the page remembers it.
+  config, its **Kiln OS build** (Release, Kiln's latest release tag, or Dev, a development branch: `py/stage.sh`, `public/klippy/builds.json`; the T1 and V400 are on Dev only until a release has them) and, with `server/`, the HelixScreen version), the motor model. Drag a card by the grip at its header's left (or press Up/Down on the grip) to change the order; the page remembers it.
   The **Tests** card (emulated printers, with `server/`) runs tests in the
   page itself, so the 3D view, the console and HelixScreen show them: a
   test square, and a power cut in the 3rd layer then RESUME_INTERRUPTED

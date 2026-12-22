@@ -411,6 +411,16 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
 const kilnConfig = deltaProfile
   ? !!deltaProfile.board?.kilnConfig && params.get('config') !== 'stock'
   : params.get('config') === 'kiln';
+// Kiln OS's build for that config: its latest release or a development
+// branch (?build=; py/stage.sh). The deltas are on no release yet
+type KilnBuild = 'release' | 'dev';
+const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'] };
+const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev' };
+const kilnBuild: KilnBuild = (() => {
+  const want = params.get('build') as KilnBuild | null;
+  const has = BUILDS_OF[profile.id] ?? ['release'];
+  return want && has.includes(want) ? want : DEFAULT_BUILD[profile.id] ?? has[0];
+})();
 {
   settingRow('Speed', segment(SPEEDS.map((v) => [String(v), `${v}×`] as const),
     () => String(speed), (v) => setSpeed(Number(v)), 'Simulation speed'),
@@ -453,6 +463,35 @@ const kilnConfig = deltaProfile
         } else if (v === 'kiln') params.set('config', 'kiln'); else params.delete('config');
         location.search = params.toString();
       }, 'Printer config'), "Kiln OS's own config (PRINT_START, macros, extras) or the bare hardware one. Changing it restarts the printer");
+  }
+  if (emulated && !klipperEngine && kilnConfig) {
+    // Kiln OS's release or a development branch (py/stage.sh: builds.json)
+    const row = settingRow('Kiln OS build', segment([['release', 'Release'], ['dev', 'Dev']] as const,
+      () => kilnBuild, (v) => {
+        if (v === kilnBuild || !(BUILDS_OF[profile.id] ?? []).includes(v as KilnBuild)) return;
+        const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
+        if ((state === 'printing' || state === 'paused')
+            && !confirm('A print is running. Changing the build restarts the printer and ends it. Change it?')) return;
+        if (v === DEFAULT_BUILD[profile.id]) params.delete('build'); else params.set('build', v);
+        location.search = params.toString();
+      }, 'Kiln OS build'), '');
+    const note = row.querySelector('small') ?? row.appendChild(document.createElement('small'));
+    const seg = row.querySelector('.card-seg') as HTMLElement;
+    void fetch(`${import.meta.env.BASE_URL}klippy/builds.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+      .then((b: Record<string, { name: string; commit: string }> | null) => {
+        for (const btn of seg.querySelectorAll<HTMLButtonElement>('button')) {
+          const v = btn.dataset.v as KilnBuild;
+          const ok = (BUILDS_OF[profile.id] ?? []).includes(v);
+          btn.disabled = !ok;
+          if (b?.[v]) btn.textContent = `${v === 'dev' ? 'Dev' : 'Release'} (${b[v].name})`;
+          btn.title = ok ? (b?.[v]?.commit ? `Kiln OS ${b[v].name}, ${b[v].commit}` : '')
+            : `No Kiln OS release has the ${profile.name} yet`;
+        }
+        const name = (v: KilnBuild) => b?.[v]?.name ?? v;
+        note.textContent = (BUILDS_OF[profile.id] ?? []).includes('release')
+          ? `Kiln OS's latest release (${name('release')}) or the development branch (${name('dev')}): its config and extras. Changing it restarts the printer`
+          : `No Kiln OS release has the ${profile.name} yet: the development branch (${name('dev')}). Release comes with the first one that does`;
+      });
   }
   settingsCard.setStatus(`${speed}×`);
 }
@@ -941,7 +980,7 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
       ],
       // ?config=kiln: Kiln OS's own Creator 5 config, the tool changer on
       // (home with G28 X Y; Z can't home without a probe on Kiln's firmware)
-      config: kilnConfig ? '/config/c5-kiln-toolchange-live.cfg' : '/config/c5-stage-b.cfg',
+      config: kilnConfig ? `/config/${kilnBuild === 'dev' ? 'dev/' : ''}c5-kiln-toolchange-live.cfg` : '/config/c5-stage-b.cfg',
       speed,
       disk,
       bridge,
