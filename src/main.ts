@@ -29,6 +29,7 @@ import { helixSupported } from './helix/helixscreen';
 import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard } from './cards';
 import { testsCard } from './tests';
+import { loadPeripherals, peripheralsCard, peripheralsConfig, READER_PATH, tagImage } from './peripherals';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
 
@@ -784,6 +785,22 @@ requestAnimationFrame(frame);
 // for the console and tests
 Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, delta, klippy } });
 
+// The Peripherals card (Kiln OS's config on an emulated delta: the card
+// reader's plugin is Kiln's lanetag_klipper)
+const periph = delta && kilnConfig && deltaProfile?.board ? loadPeripherals(profile.id) : null;
+if (periph) {
+  peripheralsCard(cards.add('peripherals', 'Peripherals', ICONS.peripherals), periph, {
+    printer: profile.id,
+    canRestart: () => {
+      const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
+      return !(state === 'printing' || state === 'paused')
+        || confirm('A print is running. This restarts the printer and ends it. Go on?');
+    },
+    plug: (on) => session?.plugReader(on),
+    setTag: (tag) => session?.setTag(tag),
+  });
+}
+
 // An emulated FLSun delta: its one board and klippy
 if (delta && klippy && deltaProfile?.board && !powerOff) {
   const board = deltaProfile.board;
@@ -797,6 +814,10 @@ if (delta && klippy && deltaProfile?.board && !powerOff) {
       disk,
       bridge, // a real Moonraker and HelixScreen on this klippy (server/)
       printerName: `${deltaProfile.name} (sim)`,
+      peripherals: periph ? {
+        cfg: peripheralsConfig(periph),
+        reader: periph.reader ? { path: READER_PATH, plugged: periph.plugged, tag: tagImage(periph.tag) } : undefined,
+      } : undefined,
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: (s) => console.log('[klippy]', s),

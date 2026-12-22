@@ -10,9 +10,16 @@ import { KilnBoard } from './kilnboard.js';
 import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
 import { readDisk, writeDisk, type DiskFiles } from './disk';
+import { addPn532 } from './pn532.js';
+
+type TagImage = { uid: number[]; memory: Uint8Array };
+// What the Peripherals card plugs into the printer's host: the config it
+// adds (kiln-sim-peripherals.cfg, next to the printer's config) and the
+// card reader (a PN532 on /dev/ttyUSB0), plugged in or not, a tag on it
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null } };
 
 export type ToWorker =
-  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles }
+  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'speed'; speed: number }
@@ -20,7 +27,10 @@ export type ToWorker =
   // the printer host klippy's work is charged as (null: none)
   | { kind: 'host'; host: string | null }
   // the plug pulled: the disk as it is, and nothing more runs
-  | { kind: 'power-off' };
+  | { kind: 'power-off' }
+  // the card reader plugged in or out, a tag laid on it or taken off
+  | { kind: 'reader-plug'; on: boolean }
+  | { kind: 'reader-tag'; tag: TagImage | null };
 
 export type FromWorker =
   | { kind: 'stage'; text: string }
@@ -31,7 +41,9 @@ export type FromWorker =
   | { kind: 'world'; events: number[][]; tool: number; log: string[] }
   | { kind: 'disk'; files: DiskFiles }
   // klippy's load: its work here and as charged to the host (-1: none), per printer second
-  | { kind: 'load'; here: number; host: number };
+  | { kind: 'load'; here: number; host: number }
+  // klippy wrote to the tag on the card reader (NFC_WRITE): what it holds now
+  | { kind: 'reader-write'; tag: TagImage };
 
 const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
 let host: {
@@ -46,6 +58,8 @@ let dead = false; // the plug pulled
 let chargeHost: string | null = null; // the printer host klippy is charged as
 let base = { wall: 0, emu: 0 };
 let board: KilnBoard | null = null; // the main board (its clock for the pace)
+let reader: ReturnType<typeof addPn532> | null = null; // the card reader (Peripherals)
+let readerLater: { plugged?: boolean; tag?: TagImage | null } = {}; // ... before it is there
 // G-code files for klippy's virtual_sdcard (py/config: path /gcodes)
 let pyFS: Parameters<typeof readDisk>[0] | null = null;
 const pendingFiles: { name: string; text: string }[] = [];
@@ -72,6 +86,17 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   // back on after a power cut: the disk as the plug left it
   if (m.disk) writeDisk(py.FS, m.disk);
   for (const f of pendingFiles.splice(0)) writeFile(f.name, f.text);
+  // the Peripherals card's: its config beside the printer's, the reader
+  const cfgPath = m.config.slice(0, m.config.lastIndexOf('/') + 1) + 'kiln-sim-peripherals.cfg';
+  if (m.peripherals?.cfg) py.FS.writeFile(cfgPath, m.peripherals.cfg);
+  else if (py.FS.analyzePath(cfgPath).exists) py.FS.unlink(cfgPath);
+  const r = m.peripherals?.reader;
+  if (r) {
+    reader = addPn532(py.FS, r.path, 40, (t: TagImage) =>
+      post({ kind: 'reader-write', tag: { uid: t.uid, memory: t.memory.slice() } }));
+    reader.setTag('tag' in readerLater ? readerLater.tag ?? null : r.tag);
+    reader.plug(readerLater.plugged ?? r.plugged);
+  }
   const b = board;
   base = { wall: performance.now(), emu: b.parkTime() / 1e9 };
   const pace = async (to: number) => {
@@ -107,6 +132,14 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     onStatus: (status: Record<string, Record<string, unknown>>) => post({ kind: 'status', status }),
     onKlippyLoad: (here: number, h: number) => post({ kind: 'load', here, host: h }),
   });
+  // plugins' HTTP (LaneTag's: py/kiln_lanetag.py): this printer's Moonraker
+  const kh = (globalThis as unknown as { kilnHost: Record<string, unknown> }).kilnHost;
+  kh.moonraker = moonraker?.href ?? null;
+  kh.httpFetch = async (url: string, method: string, headers: Record<string, string>,
+                       body: Uint8Array | null, ms: number) => {
+    const r = await fetch(url, { method, headers, body: body ?? undefined, signal: AbortSignal.timeout(ms) });
+    return { status: r.status, body: new Uint8Array(await r.arrayBuffer()) };
+  };
   for (const l of pending.splice(0)) host.gcode(l);
   host.setChargeHost(chargeHost);
   post({ kind: 'stage', text: '' });
@@ -207,6 +240,10 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   } else if (m.kind === 'host') {
     chargeHost = m.host;
     host?.setChargeHost(chargeHost);
+  } else if (m.kind === 'reader-plug') {
+    if (reader) reader.plug(m.on); else readerLater.plugged = m.on;
+  } else if (m.kind === 'reader-tag') {
+    if (reader) reader.setTag(m.tag); else readerLater.tag = m.tag;
   } else if (m.kind === 'power-off') {
     dead = true;
     post({ kind: 'disk', files: pyFS ? readDisk(pyFS) : [] });

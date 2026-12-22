@@ -543,6 +543,22 @@ body.dropping::after {
   color: var(--ink-2);
   font-size: 12px;
 }
+/* Peripherals */
+.periph-tagbox {
+  display: flex;
+  gap: 8px;
+  justify-self: start;
+  flex-wrap: wrap;
+}
+.periph-tag {
+  background: var(--bg-2, #1b1f26);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 13px;
+}
 /* Console */
 .card-console {
   width: 100%;

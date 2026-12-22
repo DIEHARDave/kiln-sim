@@ -33,6 +33,23 @@ python3 "$HERE/kiln_c5_config.py" "${KILN:-$HOME/workspace/kiln-c5-integration3}
 # Kiln OS's FLSun T1 and V400 configs (config/t1-kiln.cfg, v400-kiln.cfg,
 # config/kiln-flsun/), from a Kiln OS tree with the FLSun printers
 python3 "$HERE/kiln_flsun_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}" "$T/config"
+# LaneTag for Klipper (lanetag-klipper), where Kiln OS installs the
+# plugin, for the Peripherals card's card reader: its package as it is,
+# and this simulator's entry point (py/kiln_lanetag.py) in klippy's extras
+LANETAG=${LANETAG:-$HOME/workspace/lanetag-klipper}
+if [ -d "$LANETAG/python/lanetag" ]; then
+    P=$T/data/ad5x/plugins/lanetag_klipper
+    mkdir -p "$P"
+    (cd "$LANETAG" && find python -name __pycache__ -prune -o -type f -print | cpio -pdm --quiet "$P")
+    cp "$LANETAG/plugin.json" "$LANETAG/lanetag_klipper.cfg" "$P/"
+    cp "$HERE/kiln_lanetag.py" "$T/home/pyodide/"
+    printf '%s\n' '# LaneTag for Klipper in the simulator: py/kiln_lanetag.py' \
+        'def load_config(config):' '    import kiln_lanetag' \
+        '    return kiln_lanetag.load_config(config)' > "$T/klippy/extras/lanetag_klipper.py"
+    echo "lanetag-klipper $(jq -r .version "$LANETAG/plugin.json") from $LANETAG"
+else
+    echo "no lanetag-klipper at $LANETAG: the card reader has no plugin"
+fi
 rm -f "$SIM/public/klippy/klippy.zip"
 (cd "$T" && zip -qr "$SIM/public/klippy/klippy.zip" .)
 # The firmware images the page boots (public/fw/), from Kiln OS's build:

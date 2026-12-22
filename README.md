@@ -77,9 +77,19 @@ localhost); where neither works the sim's own touchscreen takes its place.
   test square, and a power cut in the 3rd layer then RESUME_INTERRUPTED
   (it carries on across the reloads). `?test=print` or
   `?test=power-resume` starts one.
+  The **Peripherals** card (an emulated delta on Kiln OS's config) plugs
+  things into the printer's host. So far a card reader: a PN532 on a
+  USB-serial adapter (`/dev/ttyUSB0`, `src/emu/pn532.js`), read by
+  LaneTag for Klipper (Kiln's `lanetag_klipper` plugin, its own driver:
+  `py/kiln_lanetag.py` runs its threads on klippy's reactor), and a spool
+  tag (OpenSpool, or a blank NTAG215 for `NFC_WRITE`) to lay on it. Adding
+  the reader restarts the printer (the plugin's section goes in its
+  config); plugging it in and out and the tag are live. `py/stage.sh`
+  takes the plugin from `LANETAG` (default `~/workspace/lanetag-klipper`).
   Pause holds the whole printer: the boards wait on klippy, so firmware,
   klippy and the printer's clock all stop.
-- **Printer host** (Simulator Settings: Off, T1 host, V400 host) charges
+- **Printer host** (the **Host load** card's header: T1 host or V400 host,
+  for the printer on the page, on or off) charges
   klippy's own work to the printer's clock at that host's speed. In
   lockstep the board waits while klippy works, as if the host were
   infinitely fast; with a host chosen, the wall time klippy works between

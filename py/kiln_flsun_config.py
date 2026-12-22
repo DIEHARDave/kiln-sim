@@ -31,6 +31,7 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 KILN, OUT = sys.argv[1], sys.argv[2]
@@ -139,7 +140,18 @@ for short, p in PRINTERS.items():
                         '# the emulated board\n[mcu]\nserial: /dev/kiln' % (p,))
     text = text.replace('[include local.cfg]', '[include kiln-flsun/local.cfg]')
     assert 'kiln-flsun/%s.cfg' % p in text and '[include /usr/share' not in text
-    head = ('# kiln-sim: extras kiln-flsun/extras\n'
+    # the printer's device description, as the image's build makes it
+    # from board/<printer>/device.toml (Kiln's extras and plugins read
+    # it: /etc/kiln/device.json), when the tree has the build's files
+    device = ''
+    toml = os.path.join(KILN, 'buildroot', 'board', p, 'device.toml')
+    tool = os.path.join(KILN, 'buildroot', 'board', 'common', 'kiln_device.py')
+    if os.path.exists(toml) and os.path.exists(tool):
+        out = subprocess.run([sys.executable, tool, 'json', toml], check=True,
+                             capture_output=True, text=True).stdout
+        open(os.path.join(D, 'device-%s.json' % short), 'w').write(out)
+        device = '# kiln-sim: device kiln-flsun/device-%s.json\n' % short
+    head = ('# kiln-sim: extras kiln-flsun/extras\n' + device +
             '# The FLSun %s on Kiln OS\'s printer config '
             '(py/kiln_flsun_config.py made\n# this and config/kiln-flsun/ '
             'from a Kiln OS tree): its printer.cfg.\n' % (short.upper(),))
@@ -147,7 +159,10 @@ for short, p in PRINTERS.items():
     # call TIMELAPSE_TAKE_FRAME on every layer. None here: a no-op.
     text = re.sub(r'\n(#\*# <-+ SAVE_CONFIG)',
                   '\n# simulator: no camera\n[gcode_macro TIMELAPSE_TAKE_FRAME]\n'
-                  'gcode:\n\n\\1', text, count=1)
-    assert 'TIMELAPSE_TAKE_FRAME' in text
+                  'gcode:\n\n'
+                  '# simulator: the page\'s peripherals (its Peripherals card:\n'
+                  '# the card reader\'s [lanetag_klipper]); none, no file\n'
+                  '[include kiln-sim-peripherals*.cfg]\n\n\\1', text, count=1)
+    assert 'TIMELAPSE_TAKE_FRAME' in text and 'kiln-sim-peripherals' in text
     open(os.path.join(OUT, short + '-kiln.cfg'), 'w').write(head + text)
 print('config/t1-kiln.cfg, v400-kiln.cfg and config/kiln-flsun/ from', K)
