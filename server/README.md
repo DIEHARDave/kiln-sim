@@ -151,6 +151,20 @@ A container that starts (recreated, restarted) gets the chosen host's
 limits again. Docker can't take a limit away: Off gives the containers
 the whole server instead.
 
+## The camera
+
+The Peripherals card's USB camera is `camera.py`, in Moonraker's
+container's network (`network_mode: service:moonraker`) on port 80, as
+Kiln serves its cameras: ustreamer behind nginx at `/webcam/`
+(`/webcam/stream`, `/webcam/snapshot`, `?action=stream|snapshot`). Plugged
+in, it adds Kiln's webcam to Moonraker's list ("Chamber/Bed",
+`mjpegstreamer-adaptive`, relative URLs); HelixScreen opens those against
+Moonraker's host, `http://moonraker/webcam/...`, as on the printer.
+Unplugged, the webcam is disabled and the URLs answer 502. The picture is
+the page's: 640x480 JPEG frames of the chamber from the 3D view, POSTed
+to `/kiln-camera/frame` (:7129, the test stack's :7229) five times a
+second.
+
 ## A second stack for tests
 
 Tests that drive a hidden page (a browser with no window) take the

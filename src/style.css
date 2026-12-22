@@ -860,3 +860,12 @@ body.dropping::after {
   background: #1f3a26;
   color: #a8e6b2;
 }
+.periph-cam {
+  grid-column: 2;
+  width: 320px;
+  max-width: 100%;
+  aspect-ratio: 4 / 3;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #12151a;
+}

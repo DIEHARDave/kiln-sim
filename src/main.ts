@@ -837,7 +837,36 @@ if (periph) {
     },
     plug: (on) => session?.plugReader(on),
     setTag: (tag) => session?.setTag(tag),
+    setCamera: (on) => { session?.setCamera(on); cameraFeed(on); },
+    server: serverReady,
   });
+  void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera); });
+}
+
+// The USB camera's picture: the chamber from the 3D view, 640x480 JPEG
+// frames to server/'s camera (camera.py: ustreamer's /webcam/ in
+// Moonraker's network), at 5 a second while it is plugged in
+let cameraTimer = 0;
+function cameraFeed(on: boolean): void {
+  void fetch('/kiln-camera/plug', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ on }) }).catch(() => undefined);
+  clearInterval(cameraTimer);
+  if (!on) return;
+  const W = 640, H = 480;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+  let busy = false;
+  cameraTimer = window.setInterval(() => {
+    if (busy || document.hidden) return;
+    busy = true;
+    ctx.putImageData(new ImageData(scene.chamberFrame(W, H), W, H), 0, 0);
+    canvas.toBlob((jpeg) => {
+      if (!jpeg) { busy = false; return; }
+      fetch('/kiln-camera/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg })
+        .catch(() => undefined).finally(() => { busy = false; });
+    }, 'image/jpeg', 0.75);
+  }, 200);
 }
 
 // An emulated FLSun delta: its one board and klippy
@@ -856,6 +885,7 @@ if (delta && klippy && deltaProfile?.board && !powerOff) {
       peripherals: periph ? {
         cfg: peripheralsConfig(periph),
         reader: periph.reader ? { path: READER_PATH, plugged: periph.plugged, tag: tagImage(periph.tag) } : undefined,
+        camera: periph.camera,
       } : undefined,
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },

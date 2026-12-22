@@ -16,7 +16,7 @@ type TagImage = { uid: number[]; memory: Uint8Array };
 // What the Peripherals card plugs into the printer's host: the config it
 // adds (kiln-sim-peripherals.cfg, next to the printer's config) and the
 // card reader (a PN532 on /dev/ttyUSB0), plugged in or not, a tag on it
-export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null } };
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null }; camera?: boolean };
 
 export type ToWorker =
   | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
@@ -30,7 +30,9 @@ export type ToWorker =
   | { kind: 'power-off' }
   // the card reader plugged in or out, a tag laid on it or taken off
   | { kind: 'reader-plug'; on: boolean }
-  | { kind: 'reader-tag'; tag: TagImage | null };
+  | { kind: 'reader-tag'; tag: TagImage | null }
+  // a USB camera plugged in or out (Kiln's "camera" runtime feature)
+  | { kind: 'camera'; on: boolean };
 
 export type FromWorker =
   | { kind: 'stage'; text: string }
@@ -60,6 +62,15 @@ let base = { wall: 0, emu: 0 };
 let board: KilnBoard | null = null; // the main board (its clock for the pace)
 let reader: ReturnType<typeof addPn532> | null = null; // the card reader (Peripherals)
 let readerLater: { plugged?: boolean; tag?: TagImage | null } = {}; // ... before it is there
+let cameraOn: boolean | null = null; // a USB camera (null: not a Peripherals printer)
+// Kiln's runtime features, as its probe-features writes them at start and
+// when a camera comes or goes (kiln-os board/flsunt1/probe-features)
+function writeFeatures() {
+  if (!pyFS || cameraOn === null) return;
+  pyFS.mkdirTree('/run/kiln');
+  pyFS.writeFile('/run/kiln/device-features.json',
+    JSON.stringify({ camera: cameraOn, 'motion.accelerometer': false }) + '\n');
+}
 // G-code files for klippy's virtual_sdcard (py/config: path /gcodes)
 let pyFS: Parameters<typeof readDisk>[0] | null = null;
 const pendingFiles: { name: string; text: string }[] = [];
@@ -90,6 +101,8 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const cfgPath = m.config.slice(0, m.config.lastIndexOf('/') + 1) + 'kiln-sim-peripherals.cfg';
   if (m.peripherals?.cfg) py.FS.writeFile(cfgPath, m.peripherals.cfg);
   else if (py.FS.analyzePath(cfgPath).exists) py.FS.unlink(cfgPath);
+  if (m.peripherals && cameraOn === null) cameraOn = !!m.peripherals.camera;
+  writeFeatures();
   const r = m.peripherals?.reader;
   if (r) {
     reader = addPn532(py.FS, r.path, 40, (t: TagImage) =>
@@ -244,6 +257,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     if (reader) reader.plug(m.on); else readerLater.plugged = m.on;
   } else if (m.kind === 'reader-tag') {
     if (reader) reader.setTag(m.tag); else readerLater.tag = m.tag;
+  } else if (m.kind === 'camera') {
+    cameraOn = m.on;
+    writeFeatures();
   } else if (m.kind === 'power-off') {
     dead = true;
     post({ kind: 'disk', files: pyFS ? readDisk(pyFS) : [] });

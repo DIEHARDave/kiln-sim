@@ -47,6 +47,8 @@ export interface Session {
   plugReader(on: boolean): void;
   /** A tag laid on the card reader (null: taken off) */
   setTag(tag: { uid: number[]; memory: Uint8Array } | null): void;
+  /** A USB camera plugged in or out (Peripherals) */
+  setCamera(on: boolean): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
 }
@@ -101,6 +103,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     setHost: (host) => send({ kind: 'host', host }),
     plugReader: (on) => send({ kind: 'reader-plug', on }),
     setTag: (tag) => send({ kind: 'reader-tag', tag }),
+    setCamera: (on) => send({ kind: 'camera', on }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

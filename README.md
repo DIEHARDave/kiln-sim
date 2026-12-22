@@ -86,6 +86,11 @@ localhost); where neither works the sim's own touchscreen takes its place.
   the reader restarts the printer (the plugin's section goes in its
   config); plugging it in and out and the tag are live. `py/stage.sh`
   takes the plugin from `LANETAG` (default `~/workspace/lanetag-klipper`).
+  And a USB camera (live): the chamber from the 3D view, served as Kiln
+  serves a camera (`server/camera.py`: ustreamer's `/webcam/stream` and
+  `/webcam/snapshot`, in Moonraker's network) and in Moonraker's webcams
+  as Kiln registers it ("Chamber/Bed"), so HelixScreen and slicers show
+  it; Kiln's `camera` feature follows it (`/run/kiln/device-features.json`).
   Pause holds the whole printer: the boards wait on klippy, so firmware,
   klippy and the printer's clock all stop.
 - **Printer host** (the **Host load** card's header: T1 host or V400 host,

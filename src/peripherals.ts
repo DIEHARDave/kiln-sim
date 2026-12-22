@@ -4,7 +4,9 @@
 // klipper, Kiln OS's lanetag_klipper plugin, as it is: py/kiln_lanetag.py),
 // and a tag to lay on it. Adding the reader puts the plugin's section in
 // the printer's config (kiln-sim-peripherals.cfg), so it restarts the
-// printer; plugging it in and out and the tag are live.
+// printer; plugging it in and out and the tag are live. And a USB camera:
+// the chamber from the 3D view, served as Kiln serves a camera (server/
+// camera.py, ustreamer's /webcam/) and registered with Moonraker; live.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -15,6 +17,7 @@ export interface PeripheralState {
   reader: boolean;          // the card reader is part of this printer (its plugin configured)
   plugged: boolean;         // ... and plugged in
   tag: string | null;       // the tag on it (TAGS' id)
+  camera: boolean;          // a USB camera plugged in
 }
 export interface TagImage { uid: number[]; memory: Uint8Array }
 
@@ -37,9 +40,10 @@ const key = (printer: string) => `kiln-sim.peripherals.${printer}`;
 export function loadPeripherals(printer: string): PeripheralState {
   try {
     const s = JSON.parse(localStorage.getItem(key(printer)) ?? '{}');
-    return { reader: !!s.reader, plugged: s.plugged !== false, tag: typeof s.tag === 'string' ? s.tag : null };
+    return { reader: !!s.reader, plugged: s.plugged !== false, tag: typeof s.tag === 'string' ? s.tag : null,
+             camera: !!s.camera };
   } catch {
-    return { reader: false, plugged: true, tag: null };
+    return { reader: false, plugged: true, tag: null, camera: false };
   }
 }
 function save(printer: string, s: PeripheralState): void {
@@ -73,15 +77,21 @@ export interface PeripheralsHooks {
   canRestart(): boolean;                 // asks first while a print runs
   plug(on: boolean): void;               // live, when the printer runs
   setTag(tag: TagImage | null): void;    // live
+  setCamera(on: boolean): void;          // live
+  server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
 }
 
 export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks): void {
   const body = card.body;
   body.classList.add('periph');
   const status = () => {
-    card.setStatus(!state.reader ? 'none'
-      : !state.plugged ? 'reader unplugged'
-      : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
+    const parts = [];
+    if (state.reader) {
+      parts.push(!state.plugged ? 'reader unplugged'
+        : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
+    }
+    if (state.camera) parts.push('camera');
+    card.setStatus(parts.join(', ') || 'none');
   };
   const row = (label: string, control: HTMLElement, note = '') => {
     const r = document.createElement('div');
@@ -129,6 +139,38 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       location.reload();
     }, 'Card reader'),
     'An NFC reader for spool tags, read by LaneTag for Klipper (lanetag_klipper). Adding or removing it restarts the printer');
+
+  // the camera, live: before the reader's rows, which stop here without one
+  const camRow = row('Camera', seg([['off', 'None'], ['usb', 'USB camera']],
+    () => (state.camera ? 'usb' : 'off'), (v) => {
+      state.camera = v === 'usb';
+      save(h.printer, state);
+      h.setCamera(state.camera);
+      preview();
+      status();
+    }, 'Camera'), 'A UVC camera in the chamber: Kiln serves it at /webcam/ and adds it to Moonraker\'s webcams (HelixScreen, slicers)');
+  const view = document.createElement('img');
+  view.className = 'periph-cam';
+  view.alt = 'The camera\'s stream, as Moonraker\'s clients get it';
+  const preview = () => {
+    view.hidden = !state.camera;
+    // the stream itself, through server/'s camera: what HelixScreen gets
+    view.src = state.camera ? `/kiln-camera/webcam/stream?t=${Date.now()}` : '';
+  };
+  // no picture yet (the first frames, or server/'s camera restarting): again
+  view.addEventListener('error', () => { if (state.camera) setTimeout(preview, 2000); });
+  camRow.appendChild(view);
+  camRow.hidden = true;
+  void h.server.then((on) => {
+    camRow.hidden = false;
+    if (!on) {
+      (camRow.querySelector('.card-seg') as HTMLElement).hidden = true;
+      (camRow.querySelector('small') as HTMLElement).textContent = 'Needs server/ (its camera.py serves the stream): it isn\'t running';
+      return;
+    }
+    // the picture comes a moment after the frames start
+    setTimeout(preview, 1500);
+  });
 
   if (!state.reader) { status(); return; }
 

@@ -46,6 +46,7 @@ const server = {
     }))),
   '/kiln-bridge/': { target: `ws://127.0.0.1:${port('KS_BRIDGE', 7127)}`, ws: true },
   // the printer's host on the containers: limits and load (server/limits.py)
+  '/kiln-camera/': { target: `http://127.0.0.1:${port('KS_CAMERA', 7129)}`, rewrite: (p: string) => p.replace(/^\/kiln-camera/, '') },
   '/kiln-limits/': { target: `http://127.0.0.1:${port('KS_LIMITS', 7128)}`, rewrite: (p: string) => p.replace(/^\/kiln-limits/, '') },
   // its Moonraker's HTTP API: the G-code files (the worker's uploads, a
   // print's file)
