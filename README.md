@@ -86,6 +86,11 @@ localhost); where neither works the sim's own touchscreen takes its place.
   the reader restarts the printer (the plugin's section goes in its
   config); plugging it in and out and the tag are live. `py/stage.sh`
   takes the plugin from `LANETAG` (default `~/workspace/lanetag-klipper`).
+  Or a LaneTag Bridge (lanetag-bridge) on `/dev/ttyACM0` (`/dev/ttyACM1`
+  with the hub): the same PN532 with the bridge's own commands (its
+  `docs/protocol.md`, protocol 2: BridgeInfo, Get/SetConfig, and an HX711
+  scale's ScaleStatus and ScaleControl), and the weight on the scale set
+  live from the card; the plugin finds the bridge and its scale itself.
   And a USB camera (live): the chamber from the 3D view, served as Kiln
   serves a camera (`server/camera.py`: ustreamer's `/webcam/stream` and
   `/webcam/snapshot`, in Moonraker's network) and in Moonraker's webcams

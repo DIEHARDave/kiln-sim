@@ -2,7 +2,9 @@
 // its boards. So far a card reader: a PN532 NFC reader on a USB-serial
 // adapter (src/emu/pn532.js), read by LaneTag for Klipper (lanetag-
 // klipper, Kiln OS's lanetag_klipper plugin, as it is: py/kiln_lanetag.py),
-// and a tag to lay on it. Adding the reader puts the plugin's section in
+// or a LaneTag Bridge (lanetag-bridge: a PN532 and a scale on USB, the
+// same emulator with the bridge's own commands) and the weight on its
+// scale, and a tag to lay on it. Adding the reader puts the plugin's section in
 // the printer's config (kiln-sim-peripherals.cfg), so it restarts the
 // printer; plugging it in and out and the tag are live. And a USB camera:
 // the chamber from the 3D view, served as Kiln serves a camera (server/
@@ -20,6 +22,8 @@ import { ntag215, openspoolNdef, uidFor } from './emu/pn532.js';
 
 export interface PeripheralState {
   reader: boolean;          // the card reader is part of this printer (its plugin configured)
+  bridge: boolean;          // ... and it is a LaneTag Bridge (USB, with a scale), not a PN532 on a USB-serial adapter
+  weight: number;           // grams on the bridge's scale
   plugged: boolean;         // ... and plugged in
   tag: string | null;       // the tag on it (TAGS' id)
   camera: boolean;          // a USB camera plugged in
@@ -31,6 +35,10 @@ export interface PeripheralState {
 export interface TagImage { uid: number[]; memory: Uint8Array }
 
 export const READER_PATH = '/dev/ttyUSB0';
+/** The card reader's port: a LaneTag Bridge is a USB CDC device, after the hub's */
+export function readerPath(s: PeripheralState): string {
+  return !s.bridge ? READER_PATH : s.hub ? '/dev/ttyACM1' : '/dev/ttyACM0';
+}
 export const HUB_PATH = '/dev/ttyACM0';
 export const HUB_UNITS = 2; // as py/stage.sh sets AFC's lanes up (HUB_UNITS)
 // where the hub's AFC is set up as on the real printer (FLSUN_AFC: the T1,
@@ -57,12 +65,12 @@ export function loadPeripherals(printer: string): PeripheralState {
     const s = JSON.parse(localStorage.getItem(key(printer)) ?? '{}');
     const spools = Array.isArray(s.hubSpools) ? s.hubSpools : HUB_SPOOLS;
     const powered = Array.isArray(s.hubPowered) ? s.hubPowered : [];
-    return { reader: !!s.reader, plugged: s.plugged !== false, tag: typeof s.tag === 'string' ? s.tag : null,
+    return { reader: !!s.reader, bridge: !!s.bridge, weight: Math.max(0, Number(s.weight) || 0), plugged: s.plugged !== false, tag: typeof s.tag === 'string' ? s.tag : null,
              camera: !!s.camera, hub: !!s.hub, hubPlugged: s.hubPlugged !== false,
              hubSpools: Array.from({ length: HUB_UNITS }, (_, i) => (Number(spools[i]) || 0) & 15),
              hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false) };
   } catch {
-    return { reader: false, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
+    return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true) };
   }
 }
@@ -74,10 +82,12 @@ function save(printer: string, s: PeripheralState): void {
 export function peripheralsConfig(s: PeripheralState, printer: string): string {
   const out: string[] = [];
   if (s.reader) out.push(
-    '# The page\'s Peripherals card: a PN532 card reader (src/emu/pn532.js)',
+    s.bridge ? '# The page\'s Peripherals card: a LaneTag Bridge with a scale (src/emu/pn532.js)'
+      : '# The page\'s Peripherals card: a PN532 card reader (src/emu/pn532.js)',
     '[lanetag_klipper]',
+    // the bridge is a PN532 to the plugin, which finds its scale itself
     'reader: pn532',
-    `device: ${READER_PATH}`,
+    `device: ${readerPath(s)}`,
     '# no Spoolman here: spools in Moonraker\'s database',
     'spoolman: False',
     '',
@@ -112,6 +122,7 @@ export interface PeripheralsHooks {
   canRestart(): boolean;                 // asks first while a print runs
   plug(on: boolean): void;               // live, when the printer runs
   setTag(tag: TagImage | null): void;    // live
+  setWeight(grams: number): void;        // live: the bridge's scale
   setCamera(on: boolean): void;          // live
   plugHub(on: boolean): void;            // live
   setHubSpool(lane: number, on: boolean): void; // live
@@ -133,6 +144,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   const status = () => {
     const parts = [];
     if (state.reader) {
+      if (state.bridge && state.weight) parts.push(`${state.weight} g`);
       parts.push(!state.plugged ? 'reader unplugged'
         : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
     }
@@ -178,14 +190,16 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     return s;
   };
 
-  row('Card reader', seg([['off', 'None'], ['pn532', 'PN532 (USB)']],
-    () => (state.reader ? 'pn532' : 'off'), (v) => {
-      if ((v === 'pn532') === state.reader || !h.canRestart()) return;
-      state.reader = v === 'pn532';
+  const kind = () => (!state.reader ? 'off' : state.bridge ? 'bridge' : 'pn532');
+  row('Card reader', seg([['off', 'None'], ['pn532', 'PN532 (USB)'], ['bridge', 'LaneTag Bridge']],
+    kind, (v) => {
+      if (v === kind() || !h.canRestart()) return;
+      state.reader = v !== 'off';
+      state.bridge = v === 'bridge';
       save(h.printer, state);
       location.reload();
     }, 'Card reader'),
-    'An NFC reader for spool tags, read by LaneTag for Klipper (lanetag_klipper). Adding or removing it restarts the printer');
+    'An NFC reader for spool tags, read by LaneTag for Klipper (lanetag_klipper): a PN532 on a USB-serial adapter, or a LaneTag Bridge (a PN532 and a scale on USB). Changing it restarts the printer');
 
   // the camera, live: before the reader's rows, which stop here without one
   const camRow = row('Camera', seg([['off', 'None'], ['usb', 'USB camera']],
@@ -227,7 +241,9 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     save(h.printer, state);
     h.plug(state.plugged);
     status();
-  }, 'Card reader plugged in'), `Its USB-serial port, ${READER_PATH}: pulling it is what the plugin sees when the cable comes out`);
+  }, 'Card reader plugged in'), state.bridge
+    ? `Its USB port, ${readerPath(state)}: pulling it is what the plugin sees when the cable comes out`
+    : `Its USB-serial port, ${READER_PATH}: pulling it is what the plugin sees when the cable comes out`);
 
   const pick = document.createElement('select');
   pick.className = 'periph-tag';
@@ -254,8 +270,45 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   tagBox.append(pick, lay);
   row('Tag', tagBox, 'A spool\'s NFC tag (NTAG215). Laid on, the plugin reads it and asks which slot it goes to');
   mark();
+  if (state.bridge) scaleRow();
   status();
   return api;
+
+  // The bridge's scale: what is on its pan (an HX711 load cell, calibrated)
+  function scaleRow() {
+    const box = document.createElement('span');
+    box.className = 'periph-tagbox';
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.min = '0';
+    range.max = '1500';
+    range.step = '5';
+    range.value = String(state.weight);
+    range.className = 'periph-weight';
+    range.setAttribute('aria-label', 'Weight on the scale (g)');
+    const shown = document.createElement('span');
+    shown.className = 'periph-grams';
+    const set = (g: number) => {
+      state.weight = g;
+      range.value = String(g);
+      shown.textContent = g ? `${g} g` : 'empty';
+      save(h.printer, state);
+      h.setWeight(g);
+      status();
+    };
+    range.addEventListener('input', () => set(Number(range.value)));
+    const preset = (label: string, g: number) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'set-button';
+      b.textContent = label;
+      b.addEventListener('click', () => set(g));
+      return b;
+    };
+    box.append(range, shown, preset('Empty', 0), preset('Full spool', 1245), preset('Half', 745));
+    shown.textContent = state.weight ? `${state.weight} g` : 'empty';
+    row('Scale', box, 'The weight on the bridge\'s scale (a 1 kg spool with its 245 g reel when full). Set a spool down after a scan: the plugin saves what is left once it knows the empty reel\'s weight');
+  }
 
   // The LaneTag Hub's rows: before the reader's (which stop without one)
   function hubRows() {

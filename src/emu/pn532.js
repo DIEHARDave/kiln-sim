@@ -7,12 +7,22 @@
 // Bridge's own) gets the chip's syntax error frame, as a real PN532's
 // does. One tag at a time lies on it: an NTAG215 image (ntag215()).
 //
+// Or a LaneTag Bridge (lanetag-bridge, opts.bridge): a PN532 behind it on
+// USB CDC, so the same, plus the bridge's own commands (its
+// docs/protocol.md, protocol 2): BridgeInfo, GetConfig, SetConfig,
+// Restart, and a scale (an HX711 load cell, calibrated) with ScaleStatus
+// and ScaleControl (tare, calibrate). The weight on its pan is setWeight().
+//
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 const EAGAIN = 6, EIO = 29, POLLIN = 1, POLLOUT = 4, POLLERR = 8;
 const ACK = [0x00, 0x00, 0xff, 0x00, 0xff, 0x00];
 const SYNTAX_ERROR = [0x00, 0x00, 0xff, 0x01, 0xff, 0x7f, 0x81, 0x00];
 const NTAG215_PAGES = 135;
+const BRIDGE_MAGIC = 'RFIDNFC2USB';
+const BRIDGE_FIRMWARE = '0.2.0'; // lanetag-bridge's with the scale (protocol 2)
+// a weight counts as settled this long after it last moved (ms)
+const SETTLE_MS = 1200;
 
 function frame(body) {
   const len = body.length;
@@ -26,8 +36,58 @@ function frame(body) {
  * @param {string} path  e.g. /dev/ttyUSB0
  * @param {number} minor  a device number free in klippyhost.js's 64:*
  * @param {(tag: {uid: number[], memory: Uint8Array}) => void} [onWrite]  a tag written to (NFC_WRITE)
+ * @param {{bridge?: boolean, now?: () => number}} [opts]  bridge: a LaneTag Bridge with a scale;
+ *   now: ms (the scale's clock)
  */
-export function addPn532(FS, path, minor, onWrite = () => {}) {
+export function addPn532(FS, path, minor, onWrite = () => {}, opts = {}) {
+  const bridge = !!opts.bridge;
+  const now = opts.now ?? (() => Date.now());
+  // the bridge's scale: grams on the pan, its tare, when the weight moved
+  const scale = { grams: 0, tare: 0, moves: 0, movedAt: -1e9 };
+  let config = { chip: 'auto', sda: 6, scl: 7, rx: 20, tx: 21, sck: 4, miso: 5, mosi: 3, ss: 1, rst: 0,
+                 busy: 10, led: 8, led_active_low: true, scale: 'hx711' };
+  let scaleConfig = { scale: 'hx711', hx_dout: 2, hx_sck: 3, hx_offset: -81234, hx_factor: -412.5 };
+  const text = (o) => [...new TextEncoder().encode(typeof o === 'string' ? o : JSON.stringify(o))];
+  const json = (p) => { try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(p))); } catch { return null; } };
+  const scaleStatus = () => {
+    if (config.scale === 'off') return { source: 'off', state: 'off' };
+    const t = now();
+    return { source: 'hx711', state: 'connected', device: 'HX711', family: 'HX711',
+             grams: Math.round(scale.grams - scale.tare), settled: t - scale.movedAt >= SETTLE_MS,
+             age: 80, moves: scale.moves, calibrated: true, can_tare: true };
+  };
+  // the bridge's own commands (0xF0-0xFE); false: not one (a PN532's syntax error)
+  const bridgeCommand = (cmd, p) => {
+    switch (cmd) {
+      case 0xf0: {
+        const flags = config.scale !== 'off' ? 0x02 : 0;
+        return reply(cmd, [...text(BRIDGE_MAGIC), 2, 1, flags,
+          ...text(`firmware=${BRIDGE_FIRMWARE};board=esp32c3;reader=PN532 v1.6 i2c;setting=${config.chip};scale=${config.scale}`)]);
+      }
+      case 0xf6: return reply(cmd, text(p[0] === 1 ? scaleConfig : config));
+      case 0xf8: {
+        const c = json(p);
+        if (!c || typeof c !== 'object') return reply(cmd, [0x01, ...text('not a JSON object')]);
+        if (c.reset) { config = { ...config, chip: 'auto', scale: 'off' }; return reply(cmd, [0x00]); }
+        for (const [k, v] of Object.entries(c)) {
+          if (k in scaleConfig && k !== 'scale') scaleConfig[k] = v;
+          else config[k] = v;
+          if (k === 'scale') scaleConfig.scale = v;
+        }
+        return reply(cmd, [0x00]);
+      }
+      case 0xfa: return reply(cmd, []);
+      case 0xfc: return reply(cmd, text(p[0] === 1 ? [] : scaleStatus()));
+      case 0xfe: {
+        const c = json(p);
+        if (config.scale === 'off') return reply(cmd, [0x01, ...text('no scale set up')]);
+        if (c?.tare) { scale.tare = scale.grams; scale.moves++; scale.movedAt = now(); return reply(cmd, [0x00]); }
+        if (typeof c?.calibrate === 'number' && c.calibrate > 0) return reply(cmd, [0x00]);
+        return reply(cmd, [0x01, ...text('tare or calibrate')]);
+      }
+      default: return false;
+    }
+  };
   let plugged = false;
   let tag = null; // {uid: number[], memory: Uint8Array}
   let selected = false;
@@ -64,7 +124,9 @@ export function addPn532(FS, path, minor, onWrite = () => {}) {
       }
       case 0x42: return reply(cmd, [0x01]); // InCommunicateThru: nothing answers
       case 0x52: selected = false; return reply(cmd, [0x00]); // InRelease
-      default: tx.push(...ACK, ...SYNTAX_ERROR);
+      default:
+        if (bridge && cmd >= 0xf0 && bridgeCommand(cmd, p) !== false) return;
+        tx.push(...ACK, ...SYNTAX_ERROR);
     }
   };
   const parse = () => {
@@ -122,6 +184,12 @@ export function addPn532(FS, path, minor, onWrite = () => {}) {
     },
     /** Lay a tag on the reader (null: take it off) */
     setTag(t) { tag = t; if (!t) selected = false; },
+    /** The bridge's scale: grams on its pan (a spool set down, lifted off) */
+    setWeight(g) {
+      if (g === scale.grams) return;
+      scale.grams = g; scale.moves++; scale.movedAt = now();
+    },
+    get weight() { return scale.grams - scale.tare; },
     get plugged() { return plugged; },
     get tag() { return tag; },
   };

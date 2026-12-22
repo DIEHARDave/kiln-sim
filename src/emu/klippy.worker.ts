@@ -21,7 +21,8 @@ type TagImage = { uid: number[]; memory: Uint8Array };
 // are powered
 export type HubSetup = { path: string; plugged: boolean; units: number; spools: number[]; powered: boolean[] };
 export type HubLane = { lane: number; unit: number; present: boolean; loaded: boolean; tip: number; state: number; chan: number };
-export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null }; camera?: boolean; hub?: HubSetup };
+// (bridge: a LaneTag Bridge, a PN532 with a scale: grams on it)
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup };
 
 export type ToWorker =
   | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
@@ -36,6 +37,7 @@ export type ToWorker =
   // the card reader plugged in or out, a tag laid on it or taken off
   | { kind: 'reader-plug'; on: boolean }
   | { kind: 'reader-tag'; tag: TagImage | null }
+  | { kind: 'reader-weight'; grams: number }
   // a USB camera plugged in or out (Kiln's "camera" runtime feature)
   | { kind: 'camera'; on: boolean }
   // the LaneTag Hub plugged in or out, a spool put in a lane or taken out,
@@ -74,7 +76,7 @@ let chargeHost: string | null = null; // the printer host klippy is charged as
 let base = { wall: 0, emu: 0 };
 let board: KilnBoard | null = null; // the main board (its clock for the pace)
 let reader: ReturnType<typeof addPn532> | null = null; // the card reader (Peripherals)
-let readerLater: { plugged?: boolean; tag?: TagImage | null } = {}; // ... before it is there
+let readerLater: { plugged?: boolean; tag?: TagImage | null; grams?: number } = {}; // ... before it is there
 let hub: ReturnType<typeof addLanetagHub> | null = null; // the LaneTag Hub (Peripherals)
 let lastE: number | null = null; // the extruder's live position (mm), for the hub's strands
 let cameraOn: boolean | null = null; // a USB camera (null: not a Peripherals printer)
@@ -121,7 +123,10 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const r = m.peripherals?.reader;
   if (r) {
     reader = addPn532(py.FS, r.path, 40, (t: TagImage) =>
-      post({ kind: 'reader-write', tag: { uid: t.uid, memory: t.memory.slice() } }));
+      post({ kind: 'reader-write', tag: { uid: t.uid, memory: t.memory.slice() } }),
+      // the scale's clock is the printer's, as the plugin's is
+      { bridge: !!r.bridge, now: () => board!.parkTime() / 1e6 });
+    reader.setWeight(readerLater.grams ?? r.weight ?? 0);
     reader.setTag('tag' in readerLater ? readerLater.tag ?? null : r.tag);
     reader.plug(readerLater.plugged ?? r.plugged);
   }
@@ -293,6 +298,8 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     host?.setChargeHost(chargeHost);
   } else if (m.kind === 'reader-plug') {
     if (reader) reader.plug(m.on); else readerLater.plugged = m.on;
+  } else if (m.kind === 'reader-weight') {
+    if (reader) reader.setWeight(m.grams); else readerLater.grams = m.grams;
   } else if (m.kind === 'reader-tag') {
     if (reader) reader.setTag(m.tag); else readerLater.tag = m.tag;
   } else if (m.kind === 'hub-plug') {

@@ -860,6 +860,15 @@ body.dropping::after {
   background: #1f3a26;
   color: #a8e6b2;
 }
+.periph-weight {
+  width: 160px;
+  accent-color: #5fb36f;
+}
+.periph-grams {
+  min-width: 56px;
+  align-self: center;
+  font-variant-numeric: tabular-nums;
+}
 .periph-hub {
   display: flex;
   flex-direction: column;
