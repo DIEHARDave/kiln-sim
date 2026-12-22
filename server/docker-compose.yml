@@ -65,7 +65,7 @@ services:
       - moonraker-data:/data
   helix-kiln-480x272:
     <<: *helixscreen
-    image: ghcr.io/prestonbrown/helixscreen-homeserver:1.2.0-beta.1
+    image: ${KS_HELIX_KILN_FLSUN:-kiln-sim/helixscreen-homeserver:kiln-flsun}
     container_name: ${KS_PREFIX:-kiln-sim-}helix-kiln-480x272
     environment:
       PRINTER_URL: moonraker:7125
@@ -78,7 +78,7 @@ services:
       - helix-kiln-480x272:/config
   helix-kiln-1024x600:
     <<: *helixscreen
-    image: ghcr.io/prestonbrown/helixscreen-homeserver:1.2.0-beta.1
+    image: ${KS_HELIX_KILN_FLSUN:-kiln-sim/helixscreen-homeserver:kiln-flsun}
     container_name: ${KS_PREFIX:-kiln-sim-}helix-kiln-1024x600
     environment:
       PRINTER_URL: moonraker:7125
@@ -91,7 +91,7 @@ services:
       - helix-kiln-1024x600:/config
   helix-kiln-800x480:
     <<: *helixscreen
-    image: ghcr.io/prestonbrown/helixscreen-homeserver:1.2.0-beta.1
+    image: ${KS_HELIX_KILN_C5:-kiln-sim/helixscreen-homeserver:kiln-c5}
     container_name: ${KS_PREFIX:-kiln-sim-}helix-kiln-800x480
     environment:
       PRINTER_URL: moonraker:7125

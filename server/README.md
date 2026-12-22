@@ -33,8 +33,18 @@ size, and one set for each version the page offers:
 
 | version | 480x272 (T1) | 1024x600 (V400) | 800x480 (Creator 5) |
 | --- | --- | --- | --- |
-| `kiln`: Kiln OS's (kiln-os `HELIXSCREEN_VERSION`, now 1.2.0-beta.1) | :7130 | :7131 | :7132 |
+| `kiln`: Kiln OS's own build (below) | :7130 | :7131 | :7132 |
 | `dev`: HelixScreen's dev builds | :7133 | :7134 | :7135 |
+
+The `kiln` screens run HelixScreen as Kiln OS builds it: the version
+kiln-os pins (`HELIXSCREEN_VERSION`, now 1.2.0-beta.1) with the patches
+its images apply (`buildroot/patches/shared/helixscreen`, and for the
+Creator 5 `creator5/helixscreen` after them), built with Kiln's options.
+`server/helix-vendored.sh <Kiln OS tree>` builds them once, as local
+images (`kiln-sim/helixscreen-homeserver:kiln-flsun`, `:kiln-c5`; about
+an hour on 4 cores); `KS_HELIX_KILN_FLSUN` and `KS_HELIX_KILN_C5` name
+other images (Preston's `ghcr.io/prestonbrown/helixscreen-homeserver:1.2.0-beta.1`
+is stock HelixScreen, without Kiln's screens).
 
 All of them are on the one Moonraker all the time. Idle, each takes about
 30 MB and under 1% of a core. The page's server passes
