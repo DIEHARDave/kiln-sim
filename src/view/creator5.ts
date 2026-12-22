@@ -888,16 +888,19 @@ export class Creator5Model {
     this.chain = new THREE.InstancedMesh(new THREE.BoxGeometry(14, 8, 18), M.black, 40);
     this.chainAt.x = this.BAY + 4; // in the column's pocket
     this.chainAt.y = this.zCols[2][1] - 55;
-    this.chainAt.h0 = BASE + 20;
+    // its fixed end, just under the column's top block (buildZ)
+    this.chainAt.h0 = this.nozzleY - D.drop - 15 - 16 - 8;
     this.root.add(this.chain);
   }
 
-  // The chain: fixed low on the wall, up and over a loop, down to the bed
+  // The chain: fixed at the top of the column's pocket, hanging down to a
+  // loop and back up to the bed (the owner, 12-22; it was drawn the other
+  // way up)
   private updateChain(bedTop: number): void {
     const { x, y, h0, r, len, pitch } = this.chainAt;
     const h1 = bedTop - 30; // its moving end, on the bed's arm
-    const loopTop = (h0 + h1 + len - Math.PI * r) / 2;
-    const up = loopTop - r - h0;
+    const loop = (h0 + h1 + Math.PI * r - len) / 2; // the loop's center
+    const down = h0 - loop;
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const axis = new THREE.Vector3(0, 0, 1);
@@ -910,11 +913,11 @@ export class Creator5Model {
         continue;
       }
       let px: number, ph: number, a: number;
-      if (s < up) [px, ph, a] = [x, h0 + s, 0];
-      else if (s < up + Math.PI * r) {
-        const t = (s - up) / r;
-        [px, ph, a] = [x - r + r * Math.cos(t), loopTop - r + r * Math.sin(t), t];
-      } else [px, ph, a] = [x - 2 * r, loopTop - r - (s - up - Math.PI * r), Math.PI];
+      if (s < down) [px, ph, a] = [x, h0 - s, 0];
+      else if (s < down + Math.PI * r) {
+        const t = (s - down) / r;
+        [px, ph, a] = [x - r + r * Math.cos(t), loop - r * Math.sin(t), -t];
+      } else [px, ph, a] = [x - 2 * r, loop + (s - down - Math.PI * r), Math.PI];
       q.setFromAxisAngle(axis, a);
       m.compose(new THREE.Vector3(px, ph, -y), q, one);
       this.chain.setMatrixAt(i, m);
