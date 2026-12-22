@@ -11,6 +11,7 @@ import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
 import { readDisk, writeDisk, type DiskFiles } from './disk';
 import { addPn532 } from './pn532.js';
+import { addBleScale } from './blescale.js';
 import { addLanetagHub } from './lanetag_hub.js';
 
 type TagImage = { uid: number[]; memory: Uint8Array };
@@ -21,8 +22,13 @@ type TagImage = { uid: number[]; memory: Uint8Array };
 // are powered
 export type HubSetup = { path: string; plugged: boolean; units: number; spools: number[]; powered: boolean[] };
 export type HubLane = { lane: number; unit: number; present: boolean; loaded: boolean; tip: number; state: number; chan: number };
-// (bridge: a LaneTag Bridge, a PN532 with a scale: grams on it)
-export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup };
+// (bridge: a LaneTag Bridge, a PN532 with a scale: grams on it); a
+// Bluetooth scale near the printer (src/emu/blescale.js, read by LaneTag's
+// own Bluetooth scale through py/kiln_ble.py), whether the printer has a
+// Bluetooth adapter, and its kernel release (the V400's pad: mainline or
+// FLSun's 4.9, which has no Bluetooth)
+export type BleSetup = { adapter: boolean; kernel: string; present: boolean; weight: number };
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup };
 
 export type ToWorker =
   | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
@@ -38,6 +44,8 @@ export type ToWorker =
   | { kind: 'reader-plug'; on: boolean }
   | { kind: 'reader-tag'; tag: TagImage | null }
   | { kind: 'reader-weight'; grams: number }
+  // the Bluetooth scale switched on or off (it isn't heard while off)
+  | { kind: 'ble-present'; on: boolean }
   // a USB camera plugged in or out (Kiln's "camera" runtime feature)
   | { kind: 'camera'; on: boolean }
   // the LaneTag Hub plugged in or out, a spool put in a lane or taken out,
@@ -77,6 +85,7 @@ let base = { wall: 0, emu: 0 };
 let board: KilnBoard | null = null; // the main board (its clock for the pace)
 let reader: ReturnType<typeof addPn532> | null = null; // the card reader (Peripherals)
 let readerLater: { plugged?: boolean; tag?: TagImage | null; grams?: number } = {}; // ... before it is there
+let bleScale: ReturnType<typeof addBleScale> | null = null; // the Bluetooth scale (Peripherals)
 let hub: ReturnType<typeof addLanetagHub> | null = null; // the LaneTag Hub (Peripherals)
 let lastE: number | null = null; // the extruder's live position (mm), for the hub's strands
 let cameraOn: boolean | null = null; // a USB camera (null: not a Peripherals printer)
@@ -129,6 +138,11 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     reader.setWeight(readerLater.grams ?? r.weight ?? 0);
     reader.setTag('tag' in readerLater ? readerLater.tag ?? null : r.tag);
     reader.plug(readerLater.plugged ?? r.plugged);
+  }
+  const bs = m.peripherals?.ble;
+  if (bs) {
+    // its clock is the printer's, as the plugin's is
+    bleScale = addBleScale({ present: bs.present, weight: readerLater.grams ?? bs.weight, now: () => board!.parkTime() / 1e9 });
   }
   const b = board;
   const hs = m.peripherals?.hub;
@@ -191,6 +205,10 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   // plugins' HTTP (LaneTag's: py/kiln_lanetag.py): this printer's Moonraker
   const kh = (globalThis as unknown as { kilnHost: Record<string, unknown> }).kilnHost;
   kh.moonraker = moonraker?.href ?? null;
+  // LaneTag's Bluetooth scale (py/kiln_ble.py): the scale, the adapter, the kernel
+  kh.bleScale = bleScale;
+  kh.bleAdapter = !!bs?.adapter;
+  kh.kernelRelease = bs?.kernel ?? '';
   kh.httpFetch = async (url: string, method: string, headers: Record<string, string>,
                        body: Uint8Array | null, ms: number) => {
     const r = await fetch(url, { method, headers, body: body ?? undefined, signal: AbortSignal.timeout(ms) });
@@ -299,7 +317,11 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   } else if (m.kind === 'reader-plug') {
     if (reader) reader.plug(m.on); else readerLater.plugged = m.on;
   } else if (m.kind === 'reader-weight') {
+    // one pan: the bridge's scale and the Bluetooth scale weigh the same
     if (reader) reader.setWeight(m.grams); else readerLater.grams = m.grams;
+    bleScale?.setWeight(m.grams);
+  } else if (m.kind === 'ble-present') {
+    bleScale?.setPresent(m.on);
   } else if (m.kind === 'reader-tag') {
     if (reader) reader.setTag(m.tag); else readerLater.tag = m.tag;
   } else if (m.kind === 'hub-plug') {

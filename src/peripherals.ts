@@ -19,6 +19,12 @@
 // (_KILN_PROBE enabled: False, in kiln-sim-peripherals.cfg as local.cfg
 // would): probe moves and new meshes are refused and PRINT_START prints on
 // the saved default mesh. It changes the config, so it restarts the printer.
+// And on the V400, a Bluetooth kitchen scale (a Renpho ES-SNG01,
+// src/emu/blescale.js) that LaneTag for Klipper reads with the pad's own
+// Bluetooth (its lanetag/bluetooth_scale.py, the radio being py/kiln_ble.py
+// here), and which kernel the pad runs: mainline has Bluetooth, FLSun's 4.9
+// none. Both restart the printer; switching the scale on and off and the
+// weight on its pan are live.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -37,6 +43,9 @@ export interface PeripheralState {
   hubSpools: number[];      // each IFS unit's spools (bit n = channel n+1)
   hubPowered: boolean[];    // each IFS unit powered
   probe: boolean;           // the level switch (Z probe) plugged in (PROBE_PRINTERS)
+  ble: boolean;             // a Bluetooth scale near the printer (BLE_PRINTERS)
+  blePresent: boolean;      // ... switched on
+  kernel: string;           // the pad's kernel: 'mainline' (Bluetooth) or 'flsun' (4.9, none)
 }
 export interface TagImage { uid: number[]; memory: Uint8Array }
 
@@ -56,6 +65,10 @@ const HUB_SPOOLS = [0b1011, 0b0110]; // a new hub's: lanes 1, 2, 4, 6, 7
 // V400 this simulator is checked against has none fitted)
 export const PROBE_PRINTERS = ['flsunt1', 'flsunv400'];
 const PROBE_UNPLUGGED = ['flsunv400'];
+// printers whose host has Bluetooth the simulator knows: the V400's Speeder
+// Pad (under the mainline kernel), with these kernel releases
+export const BLE_PRINTERS = ['flsunv400'];
+const KERNELS: Record<string, string> = { mainline: '7.3.0-kiln-v400', flsun: '4.9.191' };
 
 // Spools' tags as their makers' writers leave them (OpenSpool), and a
 // blank one for NFC_WRITE
@@ -80,10 +93,12 @@ export function loadPeripherals(printer: string): PeripheralState {
              camera: !!s.camera, hub: !!s.hub, hubPlugged: s.hubPlugged !== false,
              hubSpools: Array.from({ length: HUB_UNITS }, (_, i) => (Number(spools[i]) || 0) & 15),
              hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false),
-             probe: typeof s.probe === 'boolean' ? s.probe : !PROBE_UNPLUGGED.includes(printer) };
+             probe: typeof s.probe === 'boolean' ? s.probe : !PROBE_UNPLUGGED.includes(printer),
+             ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline' };
   } catch {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
-             hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer) };
+             hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
+             ble: false, blePresent: true, kernel: 'mainline' };
   }
 }
 function save(printer: string, s: PeripheralState): void {
@@ -93,6 +108,14 @@ function save(printer: string, s: PeripheralState): void {
 /** kiln-sim-peripherals.cfg for these peripherals ('' : none) */
 export function peripheralsConfig(s: PeripheralState, printer: string): string {
   const out: string[] = [];
+  if (!s.reader && s.ble && BLE_PRINTERS.includes(printer)) out.push(
+    '# The page\'s Peripherals card: no card reader, a Bluetooth scale read with',
+    '# the printer\'s own Bluetooth (src/emu/blescale.js, py/kiln_ble.py)',
+    '[lanetag_klipper]',
+    '# no Spoolman here: spools in Moonraker\'s database',
+    'spoolman: False',
+    '',
+  );
   if (s.reader) out.push(
     s.bridge ? '# The page\'s Peripherals card: a LaneTag Bridge with a scale (src/emu/pn532.js)'
       : '# The page\'s Peripherals card: a PN532 card reader (src/emu/pn532.js)',
@@ -129,6 +152,14 @@ export function hubSetup(s: PeripheralState, printer: string) {
                    powered: s.hubPowered.slice() } : undefined;
 }
 
+/** What the worker needs for the Bluetooth scale and the pad's kernel
+ * (undefined: not a printer with Bluetooth here, or no LaneTag) */
+export function bleSetup(s: PeripheralState, printer: string) {
+  if (!BLE_PRINTERS.includes(printer) || !(s.reader || s.ble)) return undefined;
+  return { adapter: s.kernel === 'mainline', kernel: KERNELS[s.kernel] ?? '', present: s.ble && s.blePresent,
+           weight: s.weight };
+}
+
 /** The tag `id` as a new one holds it (null: none) */
 export function tagImage(id: string | null): TagImage | null {
   const t = TAGS.find((x) => x.id === id);
@@ -142,7 +173,8 @@ export interface PeripheralsHooks {
   canRestart(): boolean;                 // asks first while a print runs
   plug(on: boolean): void;               // live, when the printer runs
   setTag(tag: TagImage | null): void;    // live
-  setWeight(grams: number): void;        // live: the bridge's scale
+  setWeight(grams: number): void;        // live: the bridge's scale, the Bluetooth scale
+  setBlePresent(on: boolean): void;      // live: the Bluetooth scale on or off
   setCamera(on: boolean): void;          // live
   plugHub(on: boolean): void;            // live
   setHubSpool(lane: number, on: boolean): void; // live
@@ -171,6 +203,10 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     if (state.camera) parts.push('camera');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
     if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
+    if (BLE_PRINTERS.includes(h.printer)) {
+      if (state.kernel === 'flsun') parts.push('FLSun 4.9 kernel');
+      if (state.ble) parts.push(state.blePresent ? `BT scale${state.bridge && state.reader ? '' : `, ${state.weight} g`}` : 'BT scale off');
+    }
     card.setStatus(parts.join(', ') || 'none');
   };
   const row = (label: string, control: HTMLElement, note = '') => {
@@ -223,6 +259,8 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       'The Z probe. Unplugged, Kiln OS turns probing off (_KILN_PROBE enabled: False, as in local.cfg): '
       + 'probe moves and new meshes are refused, PRINT_START prints on the saved default mesh. Changing it restarts the printer');
   }
+
+  bleRows();
 
   const kind = () => (!state.reader ? 'off' : state.bridge ? 'bridge' : 'pn532');
   row('Card reader', seg([['off', 'None'], ['pn532', 'PN532 (USB)'], ['bridge', 'LaneTag Bridge']],
@@ -307,6 +345,39 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   if (state.bridge) scaleRow();
   status();
   return api;
+
+  // The V400 pad's kernel and a Bluetooth scale near the printer: before
+  // the reader's rows (which stop here without a reader)
+  function bleRows() {
+    if (!BLE_PRINTERS.includes(h.printer)) return;
+    row('Pad kernel', seg([['mainline', 'Mainline (Bluetooth)'], ['flsun', 'FLSun 4.9 (no Bluetooth)']],
+      () => state.kernel, (v) => {
+        if (v === state.kernel || !h.canRestart()) return;
+        state.kernel = v;
+        save(h.printer, state);
+        location.reload();
+      }, 'Pad kernel'),
+      'The Speeder Pad has Bluetooth under the mainline kernel only; FLSun\'s 4.9 kernel is built without it '
+      + '(LaneTag for Klipper\'s NFC_STATUS then says so). Changing it restarts the printer');
+    row('Bluetooth scale', seg([['off', 'None'], ['renpho', 'Renpho ES-SNG01']],
+      () => (state.ble ? 'renpho' : 'off'), (v) => {
+        if ((v === 'renpho') === state.ble || !h.canRestart()) return;
+        state.ble = v === 'renpho';
+        save(h.printer, state);
+        location.reload();
+      }, 'Bluetooth scale'),
+      'A kitchen scale LaneTag for Klipper reads with the pad\'s own Bluetooth (no LaneTag Bridge): a scanned '
+      + 'spool\'s settled weight goes to its spool. Changing it restarts the printer');
+    if (!state.ble) return;
+    row('Scale power', seg([['on', 'On'], ['off', 'Off']], () => (state.blePresent ? 'on' : 'off'), (v) => {
+      state.blePresent = v === 'on';
+      save(h.printer, state);
+      h.setBlePresent(state.blePresent);
+      status();
+    }, 'Bluetooth scale power'), 'Off, it isn\'t heard: LaneTag for Klipper searches until it is on again');
+    // one pan: the bridge's scale row shows it when there is a bridge
+    if (!(state.reader && state.bridge)) scaleRow();
+  }
 
   // The bridge's scale: what is on its pan (an HX711 load cell, calibrated)
   function scaleRow() {

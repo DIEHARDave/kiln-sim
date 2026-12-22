@@ -3,7 +3,8 @@
 # lanetag_klipper) in the simulator: the plugin as it is, from its
 # folder where Kiln OS installs it (/data/ad5x/plugins/lanetag_klipper),
 # with the simulator's threads, clock, select, termios, fcntl and urllib
-# (py/kiln_shims.py) in place of the host's.
+# (py/kiln_shims.py) in place of the host's, and the page's Bluetooth scale
+# in place of BlueZ (py/kiln_ble.py).
 #
 # extras/lanetag_klipper.py (this simulator's, staged by py/stage.sh)
 # calls load_config() here in place of the plugin's own entry point.
@@ -36,5 +37,8 @@ def load_config(config):
     for name, module in list(sys.modules.items()):
         if module is not None and (name == 'lanetag' or name.startswith('lanetag.')):
             kiln_shims.patch(module)
+    # its Bluetooth scale on the page's scale, not BlueZ (py/kiln_ble.py)
+    import kiln_ble
+    kiln_ble.patch()
     from lanetag import klipper_plugin
     return klipper_plugin.load_config(config, 'kiln')

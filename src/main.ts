@@ -29,7 +29,7 @@ import { helixSupported } from './helix/helixscreen';
 import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard } from './cards';
 import { testsCard } from './tests';
-import { hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, type PeripheralsView } from './peripherals';
+import { bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, type PeripheralsView } from './peripherals';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
 
@@ -840,6 +840,7 @@ if (periph) {
     plug: (on) => session?.plugReader(on),
     setTag: (tag) => session?.setTag(tag),
     setWeight: (grams) => session?.setWeight(grams),
+    setBlePresent: (on) => session?.setBlePresent(on),
     setCamera: (on) => { session?.setCamera(on); cameraFeed(on); },
     plugHub: (on) => session?.plugHub(on),
     setHubSpool: (lane, on) => session?.setHubSpool(lane, on),
@@ -894,6 +895,7 @@ if (delta && klippy && deltaProfile?.board && !powerOff) {
                                   bridge: periph.bridge, weight: periph.weight } : undefined,
         camera: periph.camera,
         hub: hubSetup(periph, profile.id),
+        ble: bleSetup(periph, profile.id),
       } : undefined,
       onHubLanes: (lanes, head) => periphView?.hubLanes(lanes, head),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },

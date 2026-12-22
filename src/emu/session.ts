@@ -50,8 +50,10 @@ export interface Session {
   setTag(tag: { uid: number[]; memory: Uint8Array } | null): void;
   /** A USB camera plugged in or out (Peripherals) */
   setCamera(on: boolean): void;
-  /** Grams on the LaneTag Bridge's scale (Peripherals) */
+  /** Grams on the scale: the LaneTag Bridge's and the Bluetooth one (Peripherals) */
   setWeight(grams: number): void;
+  /** The Bluetooth scale switched on or off (Peripherals) */
+  setBlePresent(on: boolean): void;
   /** The LaneTag Hub plugged in or out (Peripherals) */
   plugHub(on: boolean): void;
   /** A spool put in a hub lane (1-based, across its IFS units) or taken out */
@@ -115,6 +117,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     setTag: (tag) => send({ kind: 'reader-tag', tag }),
     setCamera: (on) => send({ kind: 'camera', on }),
     setWeight: (grams) => send({ kind: 'reader-weight', grams }),
+    setBlePresent: (on) => send({ kind: 'ble-present', on }),
     plugHub: (on) => send({ kind: 'hub-plug', on }),
     setHubSpool: (lane, on) => send({ kind: 'hub-spool', lane, on }),
     setHubUnit: (unit, on) => send({ kind: 'hub-unit', unit, on }),

@@ -64,7 +64,7 @@ if [ -d "$LANETAG/python/lanetag" ]; then
     mkdir -p "$P"
     (cd "$LANETAG" && find python -name __pycache__ -prune -o -type f -print | cpio -pdm --quiet "$P")
     cp "$LANETAG/plugin.json" "$LANETAG/lanetag_klipper.cfg" "$P/"
-    cp "$HERE/kiln_lanetag.py" "$T/home/pyodide/"
+    cp "$HERE/kiln_lanetag.py" "$HERE/kiln_ble.py" "$T/home/pyodide/"
     printf '%s\n' '# LaneTag for Klipper in the simulator: py/kiln_lanetag.py' \
         'def load_config(config):' '    import kiln_lanetag' \
         '    return kiln_lanetag.load_config(config)' > "$T/klippy/extras/lanetag_klipper.py"
