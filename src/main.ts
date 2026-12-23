@@ -30,7 +30,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, SLEIGH_PRINTERS, VDS_PRINTERS, type PeripheralsView } from './peripherals';
+import { addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, SLEIGH_PRINTERS, type PeripheralsView } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
@@ -878,9 +878,9 @@ Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer
 
 // The Peripherals card (Kiln OS's config on an emulated delta: the card
 // reader's plugin is Kiln's lanetag_klipper, the hub's AFC is set up as on
-// a real T1)
+// the deltas' and the AD5X's (Kiln config), and the Creator 5's on Kiln OS's config (its VDS, a LaneTag reader)
 // the deltas' (Kiln config), and the Creator 5's on Kiln OS's config (its VDS)
-const periph = (delta && kilnConfig && boardProfile?.board) || (!delta && emulated && !klipperEngine && kilnConfig && VDS_PRINTERS.includes(profile.id))
+const periph = (delta && kilnConfig && boardProfile?.board) || (!delta && emulated && !klipperEngine && kilnConfig)
   ? loadPeripherals(profile.id) : null;
 let periphView: PeripheralsView | null = null;
 let periphCard: Card | null = null;
@@ -1116,8 +1116,13 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
       disk,
       bridge,
       printerName: `${profile.name} (sim)`,
-      // the Peripherals card's: the VDS in its socket
-      peripherals: periph ? { cfg: peripheralsConfig(periph, profile.id), vds: vdsSetup(periph, profile.id) } : undefined,
+      // the Peripherals card's: the VDS in its socket, a LaneTag card reader
+      peripherals: periph ? {
+        cfg: peripheralsConfig(periph, profile.id),
+        reader: periph.reader ? { path: readerPath(periph), plugged: periph.plugged, tag: tagImage(periph.tag),
+                                  bridge: periph.bridge, weight: periph.weight } : undefined,
+        vds: vdsSetup(periph, profile.id),
+      } : undefined,
       onVds: (v) => periphView?.vds(v),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },

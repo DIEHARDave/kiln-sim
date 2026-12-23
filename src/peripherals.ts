@@ -66,8 +66,9 @@ export function readerPath(s: PeripheralState): string {
   return !s.bridge ? READER_PATH : s.hub ? '/dev/ttyACM1' : '/dev/ttyACM0';
 }
 export const HUB_PATH = '/dev/ttyACM0';
-// the printers with a Peripherals card for the T1-style peripherals (card
-// reader, camera); the Creator 5's card has the VDS only
+// the printers with a USB camera row (Kiln's camera feature as the FLSun
+// images run it); the LaneTag card reader and Bridge are on every printer's
+// card (lanetag_klipper runs on all of them)
 export const USB_PRINTERS = ['flsunt1', 'flsunv400'];
 // the Flashforge VDS dryer: the Creator 5 has its socket (/dev/ttyS3, the
 // UART its stock screen drives it on); elsewhere a USB to RS-485 adapter
@@ -341,14 +342,6 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       + 'probe moves and new meshes are refused, PRINT_START prints on the saved default mesh. Changing it restarts the printer');
   }
 
-  // the Creator 5: the VDS in its socket, nothing else here
-  if (!USB_PRINTERS.includes(h.printer)) {
-    hubRows(); // the AD5X's own IFS
-    vdsRows();
-    status();
-    return api;
-  }
-
   bleRows();
 
   const kind = () => (!state.reader ? 'off' : state.bridge ? 'bridge' : 'pn532');
@@ -363,7 +356,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     'An NFC reader for spool tags, read by LaneTag for Klipper (lanetag_klipper): a PN532 on a USB-serial adapter, or a LaneTag Bridge (a PN532 and a scale on USB). Changing it restarts the printer');
 
   // the camera, live: before the reader's rows, which stop here without one
-  const camRow = row('Camera', seg([['off', 'None'], ['usb', 'USB camera']],
+  const camRow = !USB_PRINTERS.includes(h.printer) ? null : row('Camera', seg([['off', 'None'], ['usb', 'USB camera']],
     () => (state.camera ? 'usb' : 'off'), (v) => {
       state.camera = v === 'usb';
       save(h.printer, state);
@@ -381,6 +374,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   };
   // no picture yet (the first frames, or server/'s camera restarting): again
   view.addEventListener('error', () => { if (state.camera) setTimeout(preview, 2000); });
+  if (camRow) {
   camRow.appendChild(view);
   camRow.hidden = true;
   void h.server.then((on) => {
@@ -393,6 +387,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     // the picture comes a moment after the frames start
     setTimeout(preview, 1500);
   });
+  }
 
   hubRows();
   vdsRows();
