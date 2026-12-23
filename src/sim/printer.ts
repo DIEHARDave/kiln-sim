@@ -47,11 +47,23 @@ export class SimPrinter {
   profile: PrinterProfile;
   time = 0;
   planner: Planner;
-  extruder: Heater;
+  // one hotend a tool (a tool changer has several: extruder, extruder1, ...)
+  tools: Heater[];
   bed: Heater;
   fanSpeed = 0;
   // the tool on the head (a tool changer: profile.toolChanger), -1 none
   activeTool = 0;
+  // the hotend of the tool on the head (the first with none)
+  get extruder(): Heater {
+    return this.tools[Math.max(0, this.activeTool)] ?? this.tools[0];
+  }
+  // Klipper's heater names: extruder, extruder1 ..., heater_bed
+  heaterByName(name: string): Heater | null {
+    const n = name.toLowerCase();
+    if (n === 'heater_bed') return this.bed;
+    const m = /^extruder(\d*)$/.exec(n);
+    return m ? this.tools[m[1] ? Number(m[1]) : 0] ?? null : null;
+  }
   state: 'ready' | 'shutdown' = 'ready';
   stateMessage = 'Printer is ready';
   homed = new Set<'x' | 'y' | 'z'>();
@@ -88,7 +100,7 @@ export class SimPrinter {
   constructor(profile: PrinterProfile) {
     this.profile = profile;
     this.planner = new Planner({ ...profile.limits });
-    this.extruder = new Heater(profile.extruder);
+    this.tools = Array.from({ length: profile.toolChanger?.docks.length ?? 1 }, () => new Heater(profile.extruder));
     this.bed = new Heater(profile.bed);
     // the carriage sits mid-bed, Z at its endstop's side, until homed
     const mx = (profile.min[0] + profile.max[0]) / 2;
@@ -154,7 +166,7 @@ export class SimPrinter {
     this.job = null;
     this.wait = null;
     this.planner.dropQueued();
-    this.extruder.target = 0;
+    for (const t of this.tools) t.target = 0;
     this.bed.target = 0;
     this.fanSpeed = 0;
     this.printState = 'cancelled';
@@ -171,7 +183,7 @@ export class SimPrinter {
     this.commanded = this.livePosition();
     this.planner = new Planner({ ...this.profile.limits });
     this.planner.reset(this.time);
-    this.extruder.target = 0;
+    for (const t of this.tools) t.target = 0;
     this.bed.target = 0;
     this.fanSpeed = 0;
     this.homed.clear();
@@ -195,7 +207,7 @@ export class SimPrinter {
     this.stateMessage = msg;
     this.planner.reset(this.time);
     this.commanded = this.livePosition();
-    this.extruder.target = 0;
+    for (const t of this.tools) t.target = 0;
     this.bed.target = 0;
     this.fanSpeed = 0;
     this.scriptQueue = [];
@@ -218,7 +230,7 @@ export class SimPrinter {
     let left = dt;
     while (left > 0) {
       const h = Math.min(0.1, left);
-      this.extruder.step(h);
+      for (const t of this.tools) t.step(h);
       this.bed.step(h);
       left -= h;
     }
@@ -386,8 +398,12 @@ export class SimPrinter {
       case 'M104':
       case 'M109': {
         const t = num(p, 'S', 0);
-        this.extruder.setTarget(t);
-        if (c.cmd === 'M109' && t > 0) this.waitFor(() => this.extruder.atTarget(), 'extruder');
+        // T: that tool's hotend, as Klipper's M104/M109 T
+        const tool = p.T !== undefined ? num(p, 'T', 0) : Math.max(0, this.activeTool);
+        const heater = this.tools[tool];
+        if (!heater) throw new Error(`Invalid extruder T${tool}`);
+        heater.setTarget(t);
+        if (c.cmd === 'M109' && t > 0) this.waitFor(() => heater.atTarget(), tool ? `extruder${tool}` : 'extruder');
         return;
       }
       case 'M140':
@@ -399,14 +415,14 @@ export class SimPrinter {
       }
       case 'SET_HEATER_TEMPERATURE': {
         const h = (p.HEATER || '').toLowerCase();
-        const heater = h === 'extruder' ? this.extruder : h === 'heater_bed' ? this.bed : null;
+        const heater = this.heaterByName(h);
         if (!heater) throw new Error(`Unknown heater '${p.HEATER}'`);
         heater.setTarget(num(p, 'TARGET', 0));
         return;
       }
       case 'TEMPERATURE_WAIT': {
         const s = (p.SENSOR || '').toLowerCase();
-        const heater = s === 'extruder' ? this.extruder : s === 'heater_bed' ? this.bed : null;
+        const heater = this.heaterByName(s);
         if (!heater) throw new Error(`Unknown sensor '${p.SENSOR}'`);
         const min = num(p, 'MINIMUM', -Infinity);
         const max = num(p, 'MAXIMUM', Infinity);
@@ -414,7 +430,7 @@ export class SimPrinter {
         return;
       }
       case 'TURN_OFF_HEATERS':
-        this.extruder.target = 0;
+        for (const t of this.tools) t.target = 0;
         this.bed.target = 0;
         return;
       case 'M106':

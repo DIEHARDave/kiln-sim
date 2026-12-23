@@ -81,11 +81,12 @@ export class SimMoonraker implements Transport {
         homing_origin: [...p.homingOrigin, 0].map((v) => round(v)),
         gcode_position: p.gcodePosition().map((v) => round(v)),
       },
-      extruder: {
-        temperature: round(p.extruder.temperature, 1),
-        target: p.extruder.target,
-        power: round(p.extruder.power, 2),
-      },
+      // each hotend under Klipper's name: extruder, extruder1, ...
+      ...Object.fromEntries(p.tools.map((h, i) => [i ? `extruder${i}` : 'extruder', {
+        temperature: round(h.temperature, 1),
+        target: h.target,
+        power: round(h.power, 2),
+      }])),
       heater_bed: {
         temperature: round(p.bed.temperature, 1),
         target: p.bed.target,
