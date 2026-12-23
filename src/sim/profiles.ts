@@ -263,7 +263,7 @@ export const FLSUN_T1: PrinterProfile = {
   stock: 'FLSun 1.0.9.8',
 };
 
-// The FLSun V400 (emulated only): the V400's mainboard runs the T1's image
+// The FLSun V400, emulated (the V400's mainboard runs the T1's image) and simulated
 export const FLSUN_V400: PrinterProfile = {
   id: 'flsunv400',
   name: 'FLSun V400',
@@ -305,8 +305,8 @@ export const FLSUN_V400: PrinterProfile = {
 
 // The emulated deltas, by ?printer=
 export const FLSUN_DELTAS = [FLSUN_T1, FLSUN_V400];
-// the simulated printers: the T1 as well
-PROFILES.push(FLSUN_T1);
+// the simulated printers: the deltas as well
+PROFILES.push(FLSUN_T1, FLSUN_V400);
 // the printers the emulated page boots on boards of their own (profile.board)
 export const BOARD_PROFILES: PrinterProfile[] = [...FLSUN_DELTAS, PROFILES.find((p) => p.id === 'ad5x')!,
   PROFILES.find((p) => p.id === 'u1')!];
