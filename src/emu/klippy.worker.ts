@@ -37,7 +37,7 @@ export type VdsSetup = { path: string; plugged: boolean; roomRh: number; rate: n
 export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean };
 
 export type ToWorker =
-  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bundle?: string; packages?: string[]; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
+  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bundle?: string; packages?: string[]; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals; prof?: boolean }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'speed'; speed: number }
@@ -135,6 +135,7 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const boards = m.boards.map((b) => ({ board: new KilnBoard(b.memory, b.base), path: b.path }));
   board = boards[0].board;
   speed = m.speed;
+  (globalThis as { kilnProf?: boolean }).kilnProf = !!m.prof; // ?prof: klippyhost.js logs where the time goes
   post({ kind: 'stage', text: 'Loading Python and klippy…' });
   const pyodideUrl = new URL('/pyodide/', m.origin).href;
   const { loadPyodide } = await import(/* @vite-ignore */ pyodideUrl + 'pyodide.mjs');

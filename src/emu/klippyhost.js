@@ -159,21 +159,47 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
   const seqs = await Promise.all(boards.map(({ board: bd }) => bd.parked(0)));
   const now = () => Math.min(...boards.map(({ board: bd }) => bd.parkTime())) / 1e9;
   let wake = () => {};
+  // ?prof: where the wall time goes (klippy, pace, the boards), logged every 10 s
+  const prof = globalThis.kilnProf ? { t0: performance.now(), out: performance.now(), klippy: 0, pace: 0,
+    world: 0, run: 0, per: boards.map(() => 0), last: boards.map(() => 0), runs: 0, calls: 0, emu0: now(), mark: performance.now() } : null;
+  const profLog = () => {
+    const t = performance.now(), wall = (t - prof.t0) / 1000, emu = now() - prof.emu0;
+    const pct = (v) => ((100 * v) / (t - prof.t0)).toFixed(0);
+    console.log(`[prof] wall ${wall.toFixed(1)} s emu ${emu.toFixed(2)} s (${(emu / wall).toFixed(2)}x) ` +
+      `advance ${prof.calls} runs ${prof.runs} (${(emu * 1000 / Math.max(1, prof.runs)).toFixed(2)} ms/run) ` +
+      `klippy ${pct(prof.klippy)}% pace ${pct(prof.pace)}% world ${pct(prof.world)}% boards ${pct(prof.run)}% ` +
+      `last-to-park ${prof.last.join('/')} per-board ms/run ${prof.per.map((v) => (v / Math.max(1, prof.runs)).toFixed(2)).join('/')}`);
+    Object.assign(prof, { t0: t, klippy: 0, pace: 0, world: 0, run: 0, runs: 0, calls: 0, emu0: now(), last: boards.map(() => 0), per: boards.map(() => 0) });
+  };
   const host = {
     async parkTime() { return T0 + now(); },
     status(json) { onStatus(JSON.parse(json)); },
     async advance(waketime) {
       const target = waketime - T0;
+      if (prof) { const t = performance.now(); prof.klippy += t - prof.out; prof.calls++; }
       for (;;) {
         const step = boards.length > 1 ? Math.min(target, now() + QUANTUM) : target;
+        let t = prof ? performance.now() : 0;
         // the pace's wait ends early when G-code comes in
         if (pace) await Promise.race([pace(step), new Promise((r) => { wake = r; })]);
+        if (prof) { const u = performance.now(); prof.pace += u - t; t = u; }
         world?.update(); // the switches, where the head now is
+        if (prof) { const u = performance.now(); prof.world += u - t; t = u; }
         boards.forEach(({ board: bd }) => bd.resume(step * 1e9));
-        for (let i = 0; i < boards.length; i++) seqs[i] = await boards[i].board.parked(seqs[i]);
+        if (prof) {
+          // which board parks last (the one the others wait for)
+          let lastI = 0;
+          await Promise.all(boards.map(async ({ board: bd }, i) => { seqs[i] = await bd.parked(seqs[i]); lastI = i; prof.per[i] += performance.now() - t; }));
+          prof.last[lastI]++;
+          prof.run += performance.now() - t;
+          prof.runs++;
+        } else {
+          for (let i = 0; i < boards.length; i++) seqs[i] = await boards[i].board.parked(seqs[i]);
+        }
         boards.forEach(({ board: bd }, i) => { if (!opened[i] && bd.txPending()) bd.readTx(); });
         if (now() >= target - 1e-9 || boards.some(({ board: bd }, i) => opened[i] && bd.txPending())) break;
       }
+      if (prof) { prof.out = performance.now(); if (prof.out - prof.t0 > 10000) profLog(); }
       return T0 + now();
     },
   };

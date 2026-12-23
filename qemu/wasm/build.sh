@@ -36,10 +36,16 @@ mkdir -p "$Q/build-wasm"
 docker run --rm -u "$(id -u):$(id -g)" -v "$Q:/qemu" -w /qemu/build-wasm -e JOBS="${JOBS:-16}" "$IMAGE" bash -c '
     set -e
     export HOME=/tmp
-    [ -f build.ninja ] || emconfigure ../configure --static --cpu=wasm64 \
+    # configured again when the cross file changed (a patch here): meson
+    # takes the link flags (-sTOTAL_MEMORY) from it only at setup, and its
+    # own regenerations keep the old ones
+    if [ ! -f build.ninja ] || ! cmp -s ../configs/meson/emscripten.txt .kiln-cross.txt; then
+      emconfigure ../configure --static --cpu=wasm64 \
         --target-list=arm-softmmu --disable-tools --disable-docs \
         --disable-pixman --disable-sdl --disable-gtk --disable-vnc \
         --disable-slirp --disable-werror
+      cp ../configs/meson/emscripten.txt .kiln-cross.txt
+    fi
     ninja -j${JOBS:-16} qemu-system-arm.js'
 
 mkdir -p "$SIM/public/qemu"

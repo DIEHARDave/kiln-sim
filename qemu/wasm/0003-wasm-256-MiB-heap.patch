@@ -1,0 +1,25 @@
+From: DIEHARDave
+Subject: [PATCH] wasm: a 256 MiB heap, not 2 GiB
+
+Each board is its own QEMU, and the page and klippy's worker hold every
+board's memory to reach its bridge. V8 counts a shared memory at its
+full size: five 2 GiB boards (the Snapmaker U1) put the worker's heap
+limit 8 MB from its size, so it ran a full mark-compact about every
+10 ms and the printer ran at 0.2x real time. A board needs far less:
+the firmware is 1 MiB, the TCG buffer is sized from the heap (1/8, 32 MiB
+here). 256 MiB: the U1 idles at 1.1x.
+
+diff --git a/configs/meson/emscripten.txt b/configs/meson/emscripten.txt
+--- a/configs/meson/emscripten.txt
++++ b/configs/meson/emscripten.txt
+@@ -4,8 +4,8 @@ cpp_args = ['-pthread']
+ objc_args = ['-pthread']
+ # -sPROXY_TO_PTHREAD link time flag always requires -pthread even during
+ # configuration so explicitly add the flag here.
+-c_link_args = ['-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sASYNCIFY_REMOVE=@/qemu/tcg/wasm64/asyncify-remove.json','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
+-cpp_link_args = ['-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sASYNCIFY_REMOVE=@/qemu/tcg/wasm64/asyncify-remove.json','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
++c_link_args = ['-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=256MB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sASYNCIFY_REMOVE=@/qemu/tcg/wasm64/asyncify-remove.json','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
++cpp_link_args = ['-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=256MB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sASYNCIFY_REMOVE=@/qemu/tcg/wasm64/asyncify-remove.json','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
+ 
+ [project options]
+ # Workaround for failure to find glib-2.0 when building idef parser,

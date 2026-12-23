@@ -117,7 +117,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
          config: o.config, speed: o.speed, origin: location.origin, bundle: o.bundle, packages: o.packages,
          bridge: o.bridge, hostname: o.hostname, printerName: o.printerName, disk: o.disk,
-         peripherals: o.peripherals });
+         peripherals: o.peripherals, prof: new URLSearchParams(location.search).has('prof') });
   return {
     board,
     boards: Object.fromEntries(specs.map((sp, i) => [sp.machine, all[i].board])),

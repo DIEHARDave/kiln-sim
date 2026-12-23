@@ -33,6 +33,8 @@ export class KilnBoard {
     const M = await factory({
       arguments: ['-M', machine, '-kernel', '/fw.bin', '-display', 'none',
                   '-icount', 'shift=0,sleep=off', '-d', 'guest_errors',
+                  // the translated code's buffer in the 256 MiB heap (qemu/wasm/0003-*.patch)
+                  '-accel', 'tcg,tb-size=32',
                   '-monitor', 'none', '-serial', 'null'],
       instantiateWasm(imports, done) {
         memory = imports.env?.memory ?? imports.a?.memory;
@@ -55,12 +57,15 @@ export class KilnBoard {
     this.memory = memory;
     this.base = base;
   }
-  get u32() { return new Uint32Array(this.memory.buffer, this.base, 24); }
+  // The views on the bridge, made once, not at every access (several per
+  // lockstep step). Shared memory never detaches, and the bridge sits in
+  // the memory QEMU starts with, so they stay valid
+  get u32() { return (this._u32 ??= new Uint32Array(this.memory.buffer, this.base, 24)); }
   // through the input ring's head and tail (version 2)
-  get u32in() { return new Uint32Array(this.memory.buffer, this.base, IN_TAIL / 4 + 1); }
-  get i32() { return new Int32Array(this.memory.buffer, this.base, 24); }
-  get u8() { return new Uint8Array(this.memory.buffer, this.base); }
-  get view() { return new DataView(this.memory.buffer, this.base); }
+  get u32in() { return (this._u32in ??= new Uint32Array(this.memory.buffer, this.base, IN_TAIL / 4 + 1)); }
+  get i32() { return (this._i32 ??= new Int32Array(this.memory.buffer, this.base, 24)); }
+  get u8() { return (this._u8 ??= new Uint8Array(this.memory.buffer, this.base)); }
+  get view() { return (this._view ??= new DataView(this.memory.buffer, this.base)); }
 
   setFlag(flag, on) {
     if (on) Atomics.or(this.u32, FLAGS / 4, flag);
