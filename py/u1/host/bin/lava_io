@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+# Kiln simulator, Snapmaker U1: a stand-in for the U1's lava_io tool.
+#
+# On the printer lava_io drives the SoC's GPIOs to the MCUs: their power
+# rails (MAIN_MCU_POWER, HEAD_MCU_POWER) and the heads' BOOT pins.
+# Snapmaker's klippy power-cycles the boards with it (klippy.py
+# set_extruder_power, set_main_mcu_power). Here each "set" goes to the
+# relay's control socket ($KILN_LAVA_IO_SOCKET), which resets a board when
+# its rail comes back on; "get" prints the last values set.
+#
+# lava_io set NAME=VALUE [NAME=VALUE ...]
+# lava_io get [NAME ...]
+import os
+import socket
+import sys
+
+SOCK = os.environ.get("KILN_LAVA_IO_SOCKET", "/run/kiln-u1/lava_io.sock")
+
+
+def ask(line):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(SOCK)
+    s.sendall((line + "\n").encode())
+    out = b""
+    while not out.endswith(b"\n"):
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        out += chunk
+    return out.decode().strip()
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] not in ("set", "get"):
+        print("usage: lava_io set NAME=VALUE ... | lava_io get [NAME ...]",
+              file=sys.stderr)
+        return 2
+    if argv[1] == "set" and not all("=" in a for a in argv[2:]):
+        print("lava_io: set takes NAME=VALUE", file=sys.stderr)
+        return 2
+    try:
+        reply = ask(" ".join(argv[1:]))
+    except OSError as e:
+        print("lava_io: no relay at %s: %s" % (SOCK, e), file=sys.stderr)
+        return 1
+    if reply.startswith("error"):
+        print("lava_io: " + reply, file=sys.stderr)
+        return 1
+    if reply != "ok":
+        print(reply)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -14,7 +14,12 @@
 # The heads' own events are read and dropped: a channel nobody reads
 # fills up and stalls its board.
 #
-# relay.py MAIN_SOCKET HEAD0_SOCKET [HEAD1_SOCKET ...]
+# With --lava-io PATH the relay also serves the lava_io stand-in
+# (py/u1/host/bin/lava_io) on that socket: the SoC's power rails to the
+# MCUs. A board is reset (IN_RESET) when its rail comes back on.
+#
+# relay.py [--lava-io PATH] MAIN_SOCKET HEAD0_SOCKET [HEAD1_SOCKET ...]
+import os
 import select
 import socket
 import struct
@@ -25,10 +30,13 @@ REC = struct.Struct("<QBBHI")
 EV_TOOL = 10
 EV_GAP = 11
 IN_ANALOG = 0x82
+IN_RESET = 0x83
 IN_VALUE = 0x84
 PRESSED, IDLE = 0, 3911 << 4      # 16-bit levels (the board keeps 12)
 ACTIVE = (1, 1)                   # PB1
 GRAB_VALID = (0, 3)               # PA3
+LAVA_NAMES = ("MAIN_MCU_POWER", "HEAD_MCU_POWER", "HEAD_MCU0_BOOT",
+              "HEAD_MCU1_BOOT", "HEAD_MCU2_BOOT", "HEAD_MCU3_BOOT")
 
 
 def connect(path):
@@ -46,14 +54,82 @@ def analog(sock, pin, pressed):
     sock.sendall(REC.pack(0, IN_ANALOG, port, idx, PRESSED if pressed else IDLE))
 
 
-def main():
-    main_sock = connect(sys.argv[1])
-    heads = [connect(p) for p in sys.argv[2:]]
+class LavaIo:
+    """The SoC's GPIOs to the MCUs, as lava_io sets them."""
+
+    def __init__(self, main_sock, heads):
+        self.main, self.heads = main_sock, heads
+        self.values = {n: 1 if n.endswith("POWER") else 0 for n in LAVA_NAMES}
+
+    def command(self, line):
+        words = line.split()
+        if not words or words[0] not in ("set", "get"):
+            return "error: set or get"
+        if words[0] == "get":
+            names = words[1:] or list(LAVA_NAMES)
+            bad = [n for n in names if n not in self.values]
+            if bad:
+                return "error: unknown %s" % " ".join(bad)
+            return " ".join("%s=%d" % (n, self.values[n]) for n in names)
+        changes = []
+        for w in words[1:]:
+            name, _, val = w.partition("=")
+            if name not in self.values or val not in ("0", "1"):
+                return "error: bad %s" % w
+            changes.append((name, int(val)))
+        for name, val in changes:
+            old, self.values[name] = self.values[name], val
+            if old or not val or not name.endswith("POWER"):
+                continue
+            boards = [self.main] if name == "MAIN_MCU_POWER" else self.heads
+            for b in boards:
+                b.sendall(REC.pack(0, IN_RESET, 0, 0, 0))
+            print("relay: %s on, %d board(s) reset" % (name, len(boards)),
+                  flush=True)
+        return "ok"
+
+
+def main(argv):
+    lava_path = None
+    if len(argv) > 2 and argv[1] == "--lava-io":
+        lava_path, argv = argv[2], argv[2:]
+    main_sock = connect(argv[1])
+    heads = [connect(p) for p in argv[2:]]
     print("relay: main and %d heads connected" % len(heads), flush=True)
+    lava = LavaIo(main_sock, heads)
+    listener = None
+    if lava_path:
+        try:
+            os.unlink(lava_path)
+        except FileNotFoundError:
+            pass
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(lava_path)
+        listener.listen(4)
+    boards = [main_sock] + heads
+    clients = {}
     buf = b""
     while True:
-        ready, _, _ = select.select([main_sock] + heads, [], [])
+        watch = boards + list(clients) + ([listener] if listener else [])
+        ready, _, _ = select.select(watch, [], [])
         for s in ready:
+            if s is listener:
+                c, _ = s.accept()
+                clients[c] = b""
+                continue
+            if s in clients:
+                data = s.recv(4096)
+                clients[s] += data
+                if data and b"\n" not in clients[s]:
+                    continue
+                line = clients.pop(s).decode(errors="replace").strip()
+                if line:
+                    try:
+                        s.sendall((lava.command(line) + "\n").encode())
+                    except OSError:
+                        pass
+                s.close()
+                continue
             data = s.recv(65536)
             if not data:
                 return
@@ -72,5 +148,6 @@ def main():
                     heads[unit].sendall(REC.pack(0, IN_VALUE, 0, 0, val))
             buf = buf[n:]
 
+
 if __name__ == "__main__":
-    main()
+    main(sys.argv)
