@@ -1501,9 +1501,14 @@ static void head_steps(int port, uint32_t old_odr)
  * goes past the nozzle melts (the tip stays there, the wheels turn). The
  * tip at the switch goes to the head as EV_FILAMENT.
  *
+ * A lane's filament also has a tail once its spool runs out: the end
+ * goes past the port sensor, then the switch, then the gears, and when
+ * it goes past the nozzle the lane is empty.
+ *
  * The host loads lanes with IN_VALUE unit 2 (index the lane; value 0
- * none, 1 put in at the port, 2 loaded to the nozzle) and moves them
- * with unit 1 (index the head, value the um its extruder moved).
+ * none, 1 put in at the port, 2 loaded to the nozzle, 3 the spool runs
+ * out: its end at the port now) and moves them with unit 1 (index the
+ * head, value the um its extruder moved).
  * Lanes are numbered by extruder: e0 is the left feeder's lane 2.
  ****************************************************************/
 
@@ -1524,6 +1529,7 @@ typedef struct {
     uint8_t feeder, dir;        /* dir 1: the A pin, 2: the B pin */
     bool present;
     double tip;
+    double tail;                /* the filament's end; NO_TAIL: on the spool */
     double wheel;               /* mm the wheels have turned, either way */
     int sent;
 } Lane;
@@ -1548,6 +1554,13 @@ static Feeder feeders[2] = {
 
 static int64_t feed_t_last;
 
+#define NO_TAIL (-1e9)
+
+static bool lane_at(const Lane *ln, double where)
+{
+    return ln->present && ln->tip >= where && ln->tail < where;
+}
+
 static int out_level(int port, int pin)
 {
     return pin_mode(port, pin) == 1 && ((gpio[port].odr >> pin) & 1);
@@ -1556,9 +1569,8 @@ static int out_level(int port, int pin)
 static void lane_update(int l)
 {
     Lane *ln = &lanes[l];
-    analog_level[0][ln->adc_pin] =
-        ln->present && ln->tip >= 0 ? PORT_FILAMENT : PORT_EMPTY;
-    int at = ln->present && ln->tip >= PATH_SWITCH;
+    analog_level[0][ln->adc_pin] = lane_at(ln, 0) ? PORT_FILAMENT : PORT_EMPTY;
+    int at = lane_at(ln, PATH_SWITCH);
     if (at != ln->sent) {
         ln->sent = at;
         kiln_event(EV_FILAMENT, l, 0, at);
@@ -1574,7 +1586,18 @@ static void lane_move(int l, double mm)
         return;
     }
     ln->tip = MIN(ln->tip + mm, PATH_NOZZLE); /* past the nozzle it melts */
-    ln->wheel += fabs(mm);
+    if (ln->tail != NO_TAIL) {
+        ln->tail += mm;
+        if (ln->tail >= PATH_NOZZLE) {
+            ln->present = false;    /* all of it gone */
+            ln->tip = -1;
+            ln->tail = NO_TAIL;
+            qemu_log("kiln-u1: lane %d ran out\n", l);
+        }
+    }
+    if (lane_at(ln, 0)) {
+        ln->wheel += fabs(mm);      /* the wheels sit just past the port */
+    }
     double edges = ln->wheel * WHEEL_EDGES / WHEEL_MM;
     gpio_set_input(ln->wa_port, ln->wa_pin, (long)floor(edges) & 1);
     gpio_set_input(ln->wb_port, ln->wb_pin, (long)floor(edges + 0.5) & 1);
@@ -1609,7 +1632,7 @@ static void feeders_advance(void)
         double mm = fabs(turns) / FEED_RATIO * WHEEL_MM;
         for (int l = 0; l < 4; l++) {
             Lane *ln = &lanes[l];
-            if (ln->feeder == f && ln->dir == dir && ln->present && ln->tip < PATH_GEARS) {
+            if (ln->feeder == f && ln->dir == dir && lane_at(ln, 0) && ln->tip < PATH_GEARS) {
                 lane_move(l, MIN(mm, PATH_GEARS - ln->tip));
             }
         }
@@ -1624,14 +1647,22 @@ static void feeder_host(int unit, int index, uint32_t value)
     Lane *ln = &lanes[index];
     feeders_advance();
     if (unit == 1) {            /* the head's extruder, on filament in its gears */
-        if (ln->present && ln->tip >= PATH_GEARS - 0.01) {
+        if (lane_at(ln, PATH_GEARS - 0.01)) {
             lane_move(index, (int32_t)value / 1000.0);
         }
     } else if (unit == 2) {
-        ln->present = value != 0;
-        ln->tip = value == 2 ? PATH_NOZZLE : value == 1 ? 0 : -1;
-        qemu_log("kiln-u1: lane %d %s\n", index,
-                 value == 2 ? "loaded" : value == 1 ? "put in at the port" : "empty");
+        if (value == 3) {
+            if (ln->present && ln->tail == NO_TAIL) {
+                ln->tail = 0;
+                qemu_log("kiln-u1: lane %d: the spool ran out\n", index);
+            }
+        } else {
+            ln->present = value != 0;
+            ln->tip = value == 2 ? PATH_NOZZLE : value == 1 ? 0 : -1;
+            ln->tail = NO_TAIL;
+            qemu_log("kiln-u1: lane %d %s\n", index,
+                     value == 2 ? "loaded" : value == 1 ? "put in at the port" : "empty");
+        }
         lane_update(index);
     }
 }
@@ -1653,6 +1684,7 @@ static void feeders_init(void)
     for (int l = 0; l < 4; l++) {
         lanes[l].present = true;
         lanes[l].tip = PATH_NOZZLE;
+        lanes[l].tail = NO_TAIL;
         lanes[l].sent = -1;
     }
     feed_t_last = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);

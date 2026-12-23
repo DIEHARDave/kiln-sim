@@ -22,8 +22,9 @@
 # With --lava-io PATH the relay also serves the lava_io stand-in
 # (py/u1/host/bin/lava_io) on that socket: the SoC's power rails to the
 # MCUs. A board is reset (IN_RESET) when its rail comes back on. The same
-# socket takes "filament LANE out|in|loaded": no filament in the lane,
-# filament put in at the feeder's port, or loaded to the nozzle.
+# socket takes "filament LANE out|in|loaded|end": no filament in the lane,
+# filament put in at the feeder's port, loaded to the nozzle, or the
+# spool running out (its end at the port now).
 #
 # relay.py [--lava-io PATH] MAIN_SOCKET HEAD0_SOCKET [HEAD1_SOCKET ...]
 import os
@@ -45,7 +46,7 @@ PRESSED, IDLE = 0, 3911 << 4      # 16-bit levels (the board keeps 12)
 ACTIVE = (1, 1)                   # PB1
 GRAB_VALID = (0, 3)               # PA3
 FILAMENT_SWITCH = (0, 1)          # PA1
-LANE_STATES = {"out": 0, "in": 1, "loaded": 2}
+LANE_STATES = {"out": 0, "in": 1, "loaded": 2, "end": 3}
 LAVA_NAMES = ("MAIN_MCU_POWER", "HEAD_MCU_POWER", "HEAD_MCU0_BOOT",
               "HEAD_MCU1_BOOT", "HEAD_MCU2_BOOT", "HEAD_MCU3_BOOT")
 
@@ -77,7 +78,7 @@ class LavaIo:
         if words and words[0] == "filament":
             if (len(words) != 3 or words[1] not in ("0", "1", "2", "3")
                     or words[2] not in LANE_STATES):
-                return "error: filament LANE out|in|loaded"
+                return "error: filament LANE out|in|loaded|end"
             self.main.sendall(REC.pack(0, IN_VALUE, 2, int(words[1]),
                                        LANE_STATES[words[2]]))
             return "ok"
