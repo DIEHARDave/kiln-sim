@@ -45,8 +45,12 @@ const server = {
       return [at, helixScreen(at, port(name, Number(base) + i))];
     }))),
   '/kiln-bridge/': { target: `ws://127.0.0.1:${port('KS_BRIDGE', 7127)}`, ws: true },
-  // the printer's host on the containers: limits and load (server/limits.py)
+  // Sleigh the Demons (server/sleighd_sim.py): its stand-in root helper,
+  // and the game's own screen stream (/kiln-sleigh/game/ws-screen)
+  '/kiln-sleigh/game/': { target: `http://127.0.0.1:${port('KS_SLEIGH_GAME', 8495)}`, ws: true, rewrite: (p: string) => p.replace(/^\/kiln-sleigh\/game/, '') },
+  '/kiln-sleigh/': { target: `http://127.0.0.1:${port('KS_SLEIGH', 7136)}`, rewrite: (p: string) => p.replace(/^\/kiln-sleigh/, '') },
   '/kiln-camera/': { target: `http://127.0.0.1:${port('KS_CAMERA', 7129)}`, rewrite: (p: string) => p.replace(/^\/kiln-camera/, '') },
+  // the printer's host on the containers: limits and load (server/limits.py)
   '/kiln-limits/': { target: `http://127.0.0.1:${port('KS_LIMITS', 7128)}`, rewrite: (p: string) => p.replace(/^\/kiln-limits/, '') },
   // its Moonraker's HTTP API: the G-code files (the worker's uploads, a
   // print's file)

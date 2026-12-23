@@ -77,6 +77,15 @@ services:
       # the camera (camera.py, in this container's network on :80): the page
       # sends its frames here (/kiln-camera/)
       - "127.0.0.1:${KS_CAMERA:-7129}:80"
+      # Sleigh the Demons: its game's page on the LAN (the QR code on the
+      # printer's screen; phones are the gamepads), and the stand-in for
+      # its root helper (sleighd_sim.py: the page's screen, /kiln-sleigh/)
+      - "${KS_SLEIGH_GAME:-8495}:${KS_SLEIGH_GAME:-8495}"
+      - "127.0.0.1:${KS_SLEIGH:-7136}:7136"
+    environment:
+      SLEIGH_PORT: ${KS_SLEIGH_GAME:-8495}
+      # the address the QR code gives phones: this machine's on the LAN
+      SLEIGH_ADDR: ${KS_LAN_ADDR:-10.0.1.169}
     volumes:
       - moonraker-data:/data
   helix-kiln-480x272:

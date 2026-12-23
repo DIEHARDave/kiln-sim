@@ -334,8 +334,33 @@ def patch(module):
 
 
 # klippy's extras that get the shims as they load: AFC (AFC*.py), the IFS
-# module (ifs.py) and the hub's own (hub_lanes.py, lanetag_hub.py)
-PATCHED = ('extras.AFC', 'extras.ifs', 'extras.hub_lanes', 'extras.lanetag_hub')
+# module (ifs.py), the hub's own (hub_lanes.py, lanetag_hub.py) and Kiln
+# OS's speaker (ad5x_sound.py: its player thread, below)
+PATCHED = ('extras.AFC', 'extras.ifs', 'extras.hub_lanes', 'extras.lanetag_hub',
+           'extras.ad5x_sound')
+
+
+class NoSpeaker(object):
+    """ad5x_sound's PlayerWorker without its thread: the simulator has no
+    speaker and runs no programs (the player), so a request only goes to
+    the log. A thread that waits for work forever can't run as a reactor
+    callback (SOUND_STOP shut klippy down: "can't start new thread")"""
+    def __init__(self, reactor):
+        self.proc = None
+    def submit(self, request):
+        if isinstance(request, (list, tuple)):
+            logging.info('kiln-sim: no speaker: %s', ' '.join(map(str, request)))
+    def playing(self):
+        return False
+    def idle(self, timeout):
+        return True
+    def close(self, timeout=None):
+        pass
+
+
+def _special(module):
+    if module.__name__ == 'extras.ad5x_sound' and hasattr(module, 'PlayerWorker'):
+        module.PlayerWorker = NoSpeaker
 
 
 def _wanted(name):
@@ -351,6 +376,7 @@ class _Loader(importlib.abc.Loader):
     def exec_module(self, module):
         self._loader.exec_module(module)
         patch(module)
+        _special(module)
         logging.info('kiln-sim: %s runs with the simulator\'s threads and clock',
                      module.__name__)
 

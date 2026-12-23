@@ -25,6 +25,11 @@
 // here), and which kernel the pad runs: mainline has Bluetooth, FLSun's 4.9
 // none. Both restart the printer; switching the scale on and off and the
 // weight on its pan are live.
+// And a Kiln OS plugin with a screen of its own: Sleigh the Demons
+// (kilnos-labs/kiln-sleigh, plugin "sleigh"), its macros (plugin.cfg) in
+// the printer's config, its Moonraker part and its game in server/ (the
+// game takes the Screen card while it runs: src/sleighscreen.ts). Adding it
+// restarts the printer.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -51,6 +56,7 @@ export interface PeripheralState {
   vdsRoom: number;          // the room's humidity (%), where an idle chamber creeps back to
   vdsFast: boolean;         // the dryer's clock at 60x the printer's (an 8 h run in 8 min)
   vdsFaults: string[];      // each chamber's fault (src/emu/vds.js FAULTS, '' none)
+  sleigh: boolean;          // the plugin Sleigh the Demons installed (SLEIGH_PRINTERS)
 }
 export interface TagImage { uid: number[]; memory: Uint8Array }
 
@@ -85,6 +91,9 @@ const PROBE_UNPLUGGED = ['flsunv400'];
 // printers whose host has Bluetooth the simulator knows: the V400's Speeder
 // Pad (under the mainline kernel), with these kernel releases
 export const BLE_PRINTERS = ['flsunv400'];
+// Sleigh the Demons: an 800x480 game (the AD5X's screen; the Creator 5's is
+// the same size). The AD5X here has no klippy to run its macros
+export const SLEIGH_PRINTERS = ['creator5pro'];
 const KERNELS: Record<string, string> = { mainline: '7.3.0-kiln-v400', flsun: '4.9.191' };
 
 // Spools' tags as their makers' writers leave them (OpenSpool), and a
@@ -113,12 +122,13 @@ export function loadPeripherals(printer: string): PeripheralState {
              probe: typeof s.probe === 'boolean' ? s.probe : !PROBE_UNPLUGGED.includes(printer),
              ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
              vds: !!s.vds, vdsPlugged: s.vdsPlugged !== false, vdsRoom: Number(s.vdsRoom) || 45, vdsFast: !!s.vdsFast,
-             vdsFaults: [0, 1].map((i) => (Array.isArray(s.vdsFaults) && typeof s.vdsFaults[i] === 'string' ? s.vdsFaults[i] : '')) };
+             vdsFaults: [0, 1].map((i) => (Array.isArray(s.vdsFaults) && typeof s.vdsFaults[i] === 'string' ? s.vdsFaults[i] : '')),
+             sleigh: !!s.sleigh };
   } catch {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
              ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
-             vdsFaults: ['', ''] };
+             vdsFaults: ['', ''], sleigh: false };
   }
 }
 function save(printer: string, s: PeripheralState): void {
@@ -169,6 +179,12 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
     '[temperature_sensor VDS_B]',
     'sensor_type: ff_vds',
     'vds_chamber: B',
+    '',
+  );
+  if (s.sleigh && SLEIGH_PRINTERS.includes(printer)) out.push(
+    '# The page\'s Peripherals card: the Kiln OS plugin Sleigh the Demons, its',
+    '# macros as ENABLE_PLUGIN includes them (py/stage.sh puts the file there)',
+    '[include /data/ad5x/plugins/sleigh/plugin.cfg]',
     '',
   );
   if (!s.probe && PROBE_PRINTERS.includes(printer)) out.push(
@@ -254,6 +270,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
     }
     if (state.camera) parts.push('camera');
+    if (state.sleigh && SLEIGH_PRINTERS.includes(h.printer)) parts.push('Sleigh the Demons');
     if (state.vds && VDS_PRINTERS.includes(h.printer)) parts.push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
     if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
@@ -312,6 +329,20 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       }, 'Level switch'),
       'The Z probe. Unplugged, Kiln OS turns probing off (_KILN_PROBE enabled: False, as in local.cfg): '
       + 'probe moves and new meshes are refused, PRINT_START prints on the saved default mesh. Changing it restarts the printer');
+  }
+
+  // a plugin with its own screen
+  if (SLEIGH_PRINTERS.includes(h.printer)) {
+    row('Sleigh the Demons', seg([['off', 'Not installed'], ['on', 'Installed']],
+      () => (state.sleigh ? 'on' : 'off'), (v) => {
+        if ((v === 'on') === state.sleigh || !h.canRestart()) return;
+        state.sleigh = v === 'on';
+        save(h.printer, state);
+        location.reload();
+      }, 'Sleigh the Demons'),
+      'The Kiln OS plugin (kilnos-labs/kiln-sleigh): a Christmas game on the printer\'s screen with a phone as the gamepad. '
+      + 'Start it with SLEIGH_START; it takes the Screen card until it ends. Its Moonraker part and game run in server/. '
+      + 'Changing it restarts the printer');
   }
 
   // the Creator 5: the VDS in its socket, nothing else here

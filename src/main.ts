@@ -30,7 +30,8 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, VDS_PRINTERS, type PeripheralsView } from './peripherals';
+import { bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, SLEIGH_PRINTERS, VDS_PRINTERS, type PeripheralsView } from './peripherals';
+import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
 
@@ -872,6 +873,19 @@ const periph = (delta && kilnConfig && deltaProfile?.board) || (!delta && emulat
   ? loadPeripherals(profile.id) : null;
 let periphView: PeripheralsView | null = null;
 let periphCard: Card | null = null;
+// Sleigh the Demons installed: its game takes the screen while it runs
+// (server/sleighd_sim.py stands in for the plugin's root helper)
+if (periph?.sleigh && SLEIGH_PRINTERS.includes(profile.id)) {
+  void serverReady.then((on) => {
+    if (!on || powerOff) return;
+    sleighScreen(screenHost.parentElement as HTMLElement, (active) => {
+      if (!active) { showScreen(); return; }
+      screenCard.setStatus('Sleigh the Demons (the game has the screen)');
+      screenNote.textContent = 'Sleigh the Demons has the printer\'s screen, as the plugin\'s helper lends it on the AD5X. '
+        + 'Hold EXIT (top right) for a second, or run SLEIGH_STOP, to give it back. Phones play at the QR code\'s address.';
+    });
+  });
+}
 if (periph) {
   periphCard = cards.add('peripherals', 'Peripherals', ICONS.peripherals);
   periphView = peripheralsCard(periphCard, periph, {

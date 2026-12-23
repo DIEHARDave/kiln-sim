@@ -202,6 +202,20 @@ body {
   transform: scale(var(--scale));
   transform-origin: top left;
 }
+/* Sleigh the Demons' game over the screen while it has it (src/sleighscreen.ts) */
+.sleigh-screen {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  width: 800px;
+  height: 480px;
+  z-index: 2;
+  touch-action: none;
+  background: #000;
+}
+.bezel.unpowered > .sleigh-screen {
+  display: none;
+}
 .screen-note {
   max-width: 60ch;
   margin: 0;

@@ -165,6 +165,27 @@ the page's: 640x480 JPEG frames of the chamber from the 3D view, POSTed
 to `/kiln-camera/frame` (:7129, the test stack's :7229) five times a
 second.
 
+## Sleigh the Demons
+
+The Kiln OS plugin `sleigh` (kilnos-labs/kiln-sleigh, `SLEIGH_REF` in the
+Dockerfile): a Christmas game on the printer's 800x480 screen with phones
+as gamepads. Moonraker's image has the plugin at `/data/ad5x/plugins/sleigh`
+with its game built for this machine from the plugin's source, and Kiln
+OS's Moonraker patch that loads the enabled plugins' components
+(`moonraker-plugin-components.patch`, kiln-os's 0002); `entrypoint.sh`
+enables its component (`[sleigh]`). `sleighd_sim.py` stands in for its
+root helper (`sleighd`): it starts the game with a plain file for a
+screen and a pipe for a touch panel, and tells the page (`/kiln-sleigh/`,
+:7136, the test stack's :7236) when the game has the screen. The page then
+shows the game's own screen stream over the Screen card and sends touches
+back (src/sleighscreen.ts). The game's page is on the LAN at :8495 (test
+:8595); the QR code gives `KS_LAN_ADDR` (10.0.1.169), not the container's
+address. The macros come from the Peripherals card (Creator 5 Pro on Kiln
+OS's config: **Sleigh the Demons**, Installed), which includes the
+plugin's `plugin.cfg` (py/stage.sh, `SLEIGH`). Kiln's speaker module runs
+without its player thread here (py/kiln_shims.py `NoSpeaker`): there is no
+speaker. Toolhead moves are not tried yet.
+
 ## A second stack for tests
 
 Tests that drive a hidden page (a browser with no window) take the

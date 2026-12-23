@@ -58,6 +58,17 @@ python3 "$HERE/kiln_flsun_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1
 # LaneTag for Klipper (lanetag-klipper), where Kiln OS installs the
 # plugin, for the Peripherals card's card reader: its package as it is,
 # and this simulator's entry point (py/kiln_lanetag.py) in klippy's extras
+# Sleigh the Demons (kilnos-labs/kiln-sleigh), where Kiln OS installs the
+# plugin: its macros (the Peripherals card includes them); its Moonraker
+# part and game are in server/
+SLEIGH=${SLEIGH:-$HOME/workspace/kiln-sleigh}
+if [ -f "$SLEIGH/plugin.cfg" ]; then
+    mkdir -p "$T/data/ad5x/plugins/sleigh"
+    cp "$SLEIGH/plugin.cfg" "$SLEIGH/plugin.json" "$T/data/ad5x/plugins/sleigh/"
+    echo "sleigh $(jq -r .version "$SLEIGH/plugin.json") from $SLEIGH"
+else
+    echo "no kiln-sleigh at $SLEIGH: Sleigh the Demons has no macros"
+fi
 LANETAG=${LANETAG:-$HOME/workspace/lanetag-klipper}
 if [ -d "$LANETAG/python/lanetag" ]; then
     P=$T/data/ad5x/plugins/lanetag_klipper
