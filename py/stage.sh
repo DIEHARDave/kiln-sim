@@ -50,11 +50,14 @@ jq -n --arg rn "${KILN_RELEASE_NAME:-v1.3.0}" \
       --arg rc "$(git -C "${KILN:-$HOME/workspace/kiln-c5-integration3}" rev-parse --short HEAD 2>/dev/null || true)" \
       --arg dn "${KILN_DEV_NAME:-flsunt1}" --arg dc "$(cat "$KDEV/COMMIT" 2>/dev/null || true)" \
       '{release: {name: $rn, commit: $rc, printers: ["creator5pro"]},
-        dev: {name: $dn, commit: $dc, printers: ["creator5pro", "flsunt1", "flsunv400"]}}' \
+        dev: {name: $dn, commit: $dc, printers: ["creator5pro", "flsunt1", "flsunv400", "ad5x"]}}' \
       > "$SIM/public/klippy/builds.json"
 # Kiln OS's FLSun T1 and V400 configs (config/t1-kiln.cfg, v400-kiln.cfg,
 # config/kiln-flsun/), from a Kiln OS tree with the FLSun printers
 python3 "$HERE/kiln_flsun_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}" "$T/config"
+# Kiln OS's Flashforge AD5X config (config/ad5x-kiln.cfg, config/kiln-ad5x/),
+# from the same tree
+python3 "$HERE/kiln_ad5x_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}" "$T/config"
 # LaneTag for Klipper (lanetag-klipper), where Kiln OS installs the
 # plugin, for the Peripherals card's card reader: its package as it is,
 # and this simulator's entry point (py/kiln_lanetag.py) in klippy's extras
@@ -172,8 +175,9 @@ rm -f "$SIM/public/klippy/klippy.zip"
 FW=${KILN_FW:-$(ls -d "$HOME"/workspace/kiln-c5-integration3/firmware/builds/creator5/v* | sort -V | tail -1)}
 mkdir -p "$SIM/public/fw"
 cp "$FW/mainboard.bin" "$FW/mainboard-stageb.bin" "$SIM/public/fw/"
-for b in heaterboard eboard; do
-    python3 - "$FW/$b.hex" "$SIM/public/fw/$b.bin" <<'PY'
+# an Intel hex as a flash image from 0x08000000
+hex2bin() {
+    python3 - "$1" "$2" <<'PY'
 import sys
 data, base = {}, 0
 for line in open(sys.argv[1]):
@@ -190,6 +194,18 @@ for a, b in data.items():
     img[a - lo] = b
 open(sys.argv[2], "wb").write(img)
 PY
+}
+for b in heaterboard eboard; do
+    hex2bin "$FW/$b.hex" "$SIM/public/fw/$b.bin"
 done
 echo "firmware from $FW"
+# The AD5X's: Kiln OS's builds for its main and toolhead boards (the
+# newest firmware folder with both), from the tree with its config
+AFW=$(for d in $(ls -d "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}"/klipper/mcu-firmware/v* 2>/dev/null | sort -V); do
+    [ -f "$d/mainboard.bin" ] && [ -f "$d/eboard.hex" ] && echo "$d"; done | tail -1)
+if [ -n "$AFW" ]; then
+    cp "$AFW/mainboard.bin" "$SIM/public/fw/ad5x-mainboard.bin"
+    hex2bin "$AFW/eboard.hex" "$SIM/public/fw/ad5x-eboard.bin"
+    echo "AD5X firmware from $AFW"
+fi
 ls -la "$SIM/public/klippy" "$SIM/public/pyodide" "$SIM/public/fw" | head -30
