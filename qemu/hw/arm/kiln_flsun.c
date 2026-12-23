@@ -614,10 +614,28 @@ typedef struct {
 
 static SdCard sd = { .fd = -1 };
 
-static const uint8_t sd_cid[16] = {
-    0x03, 'S', 'D', 'K', 'I', 'L', 'N', 'S', 0x10,
-    0x12, 0x34, 0x56, 0x78, 0x01, 0x6c, 0x01,
-};
+static uint8_t sd_crc7(const uint8_t *d, int n)
+{
+    uint8_t c = 0;
+    for (int i = 0; i < n; i++) {
+        for (int b = 7; b >= 0; b--) {
+            int top = ((c >> 6) & 1) ^ ((d[i] >> b) & 1);
+            c = (c << 1) & 0x7f;
+            if (top) {
+                c ^= 0x09;
+            }
+        }
+    }
+    return c;
+}
+
+static void sd_cid(uint8_t *c)
+{
+    static const uint8_t t[15] = { 0x03, 'S', 'D', 'K', 'I', 'L', 'N', 'S', 0x10,
+                                   0x12, 0x34, 0x56, 0x78, 0x01, 0x6c };
+    memcpy(c, t, 15);
+    c[15] = (sd_crc7(c, 15) << 1) | 1;
+}
 
 static void sd_csd(uint8_t *c)
 {
@@ -628,6 +646,7 @@ static void sd_csd(uint8_t *c)
     c[7] = (cs >> 16) & 0x3f;
     c[8] = cs >> 8;
     c[9] = cs;
+    c[15] = (sd_crc7(c, 15) << 1) | 1;
 }
 
 static uint32_t sd_status(void)
@@ -760,8 +779,9 @@ static int sd_command(int idx, uint32_t arg, uint32_t r[4])
         if (idx == 2) {
             sd.state = 2;
         }
+        sd_cid(d);
         for (int i = 0; i < 4; i++) {
-            r[i] = ldl_be_p(sd_cid + i * 4);
+            r[i] = ldl_be_p(d + i * 4);
         }
         return 2;
     case 3:
@@ -1089,7 +1109,7 @@ static void sdio_reset(void)
 
 static struct {
     int bits;
-    uint8_t in, out;
+    uint8_t in;
     uint8_t cmd[6];
     int cmdn;
     uint8_t q[600];
@@ -1190,7 +1210,7 @@ static void ss_command(void)
         if (idx == 9) {
             sd_csd(d);
         } else {
-            memcpy(d, sd_cid, 16);
+            sd_cid(d);
         }
         ss_put_block(d, 16);
         return;
@@ -1251,6 +1271,11 @@ static void ss_byte(uint8_t b)
     }
 }
 
+static uint8_t ss_peek(void)
+{
+    return ss.qpos < ss.qn ? ss.q[ss.qpos] : 0xff;
+}
+
 static void ss_set_miso(int level)
 {
     GpioPort *g = &gpio[SDSPI_MISO_PORT];
@@ -1264,10 +1289,11 @@ static void sdspi_gpio(int port, uint32_t old_odr)
         return;
     }
     uint32_t changed = old_odr ^ gpio[port].odr;
+    /* A byte leaves the queue only once all of it is clocked out: the
+     * host may raise CS between a command and reading its answer */
     if (port == SDSPI_CS_PORT && ((changed >> SDSPI_CS_PIN) & 1)) {
         ss.bits = 0;
-        ss.out = 0xff;
-        ss_set_miso(1);
+        ss_set_miso(pin_level(SDSPI_CS_PORT, SDSPI_CS_PIN) ? 1 : ss_peek() >> 7);
     }
     if (port != SDSPI_SCK_PORT || !((changed >> SDSPI_SCK_PIN) & 1)
         || pin_level(SDSPI_CS_PORT, SDSPI_CS_PIN)) {
@@ -1277,11 +1303,13 @@ static void sdspi_gpio(int port, uint32_t old_odr)
         ss.in = (ss.in << 1) | pin_level(SDSPI_MOSI_PORT, SDSPI_MOSI_PIN);
         if (++ss.bits == 8) {
             ss.bits = 0;
+            if (ss.qpos < ss.qn) {
+                ss.qpos++;
+            }
             ss_byte(ss.in);
-            ss.out = ss.qpos < ss.qn ? ss.q[ss.qpos++] : 0xff;
         }
     } else {                                            /* falling: next bit */
-        ss_set_miso((ss.out >> (7 - ss.bits)) & 1);
+        ss_set_miso((ss_peek() >> (7 - ss.bits)) & 1);
     }
 }
 
@@ -1296,7 +1324,6 @@ static void sdcard_init(MemoryRegion *sys)
         }
         sd.blocks = lseek(sd.fd, 0, SEEK_END) / 512;
     }
-    ss.out = 0xff;
     memory_region_init_io(&dma2_mr, NULL, &dma2_ops, NULL, "flsun.dma2", 0x400);
     memory_region_add_subregion_overlap(sys, DMA2_BASE, &dma2_mr, 1);
     memory_region_init_io(&sdio_mr, NULL, &sdio_ops, NULL, "flsun.sdio", 0x400);
