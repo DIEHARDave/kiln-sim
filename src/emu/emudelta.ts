@@ -71,9 +71,9 @@ export class EmulatedDelta {
    * bed's z (mm), each toolhead board its filament (mm); their events are
    * the world's (u1world.js), so not read here */
   pollPositions(board: DeltaBoard, heads: DeltaBoard[]): void {
+    this.time = Math.max(this.time, board.parkTime() / 1e9);
     const [x, y, z] = board.motorAngles(3);
     if (!x && !y && !z) return; // not published yet
-    this.time = Math.max(this.time, board.parkTime() / 1e9);
     this.filament = heads.reduce((sum, h) => sum + h.motorAngles(1)[0], 0);
     this.pos = [x, y, z, 0];
     this.moved();

@@ -86,6 +86,11 @@ export class Panel {
   }
 
   // Another printer behind the same transport (a profile change)
+  /** The system the bar names: Kiln OS, or the maker's own firmware */
+  setSystem(name: string): void {
+    this.refs.system.textContent = name;
+  }
+
   printerChanged(): void {
     this.s = {};
     this.lastActions = '';
@@ -124,7 +129,8 @@ export class Panel {
     const bar = el('header', 'hx-bar');
     this.refs.state = el('span', 'hx-state');
     this.refs.barTemps = el('span', 'hx-bar-temps');
-    bar.append(el('span', 'hx-name', 'Kiln OS'), this.refs.state, this.refs.barTemps);
+    this.refs.system = el('span', 'hx-name', 'Kiln OS');
+    bar.append(this.refs.system, this.refs.state, this.refs.barTemps);
     main.appendChild(bar);
     const body = el('div', 'hx-body');
     main.appendChild(body);

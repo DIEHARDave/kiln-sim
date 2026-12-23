@@ -1194,6 +1194,10 @@ static void motion_report(void *opaque)
                  head_x(), head_y(), motors[MOT_Z].pos,
                  motors[MOT_A].pos, motors[MOT_B].pos);
     }
+    /* where the head and the bed are from power on, before a move */
+    kiln_publish_angle(0, head_x());
+    kiln_publish_angle(1, head_y());
+    kiln_publish_angle(2, motors[MOT_Z].pos);
     timer_mod(motion_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND);
 }
 

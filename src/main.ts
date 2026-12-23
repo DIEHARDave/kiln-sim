@@ -251,6 +251,10 @@ const osBuild: OsBuild = (() => {
   if (want === 'stock') return hasStock ? 'stock' : dflt;
   return want && has.includes(want as KilnBuild) ? (want as KilnBuild) : dflt;
 })();
+// the screen bar names the system: the maker on its own firmware (the U1
+// has no Kiln OS build, simulated or emulated)
+const systemName = (): string => (osBuild === 'stock' || profile.id === 'u1' ? profile.name.split(' ')[0] : 'Kiln OS');
+panel.setSystem(systemName());
 // Kiln OS's own config (PRINT_START, macros, extras), or the stock one
 const kilnConfig = osBuild !== 'stock' && (!boardProfile || !!boardProfile.board?.kilnConfig);
 const kilnBuild: KilnBuild = osBuild === 'stock' ? DEFAULT_BUILD[profile.id] ?? 'release' : osBuild;
@@ -431,6 +435,7 @@ function switchProfile(id: string): void {
   moon.attach(printer);
   scene.setPrinter(printer);
   panel.printerChanged();
+  panel.setSystem(systemName());
   updateTitle();
 }
 
