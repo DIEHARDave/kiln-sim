@@ -497,6 +497,7 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
     (screenSeg.querySelector('[data-v="helix"]') as HTMLElement).hidden = false;
     const saved = localStorage.getItem('kiln-sim.screen');
     screenView = saved === 'sim' ? 'sim' : 'helix';
+    paceListeners.forEach((f) => f());
     showScreen();
     layout();
   });
