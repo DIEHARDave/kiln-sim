@@ -72,6 +72,8 @@ static void kiln_apply_input(const KilnRecord *r)
         hooks->level(r->unit, le16_to_cpu(r->index), le32_to_cpu(r->value));
     } else if (r->type == 0x82 && le16_to_cpu(r->index) < 16 && hooks && hooks->analog) {
         hooks->analog(r->unit, le16_to_cpu(r->index), le32_to_cpu(r->value));
+    } else if (r->type == IN_VALUE && hooks && hooks->value) {
+        hooks->value(r->unit, le16_to_cpu(r->index), le32_to_cpu(r->value));
     } else if (r->type == IN_RESET) {
         /* the board's reset line, as a brown-out or a reset button */
         qemu_system_reset_request(SHUTDOWN_CAUSE_HOST_UI);

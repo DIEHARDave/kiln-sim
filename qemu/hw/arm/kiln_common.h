@@ -85,6 +85,7 @@ enum {
     EV_PC = 9,          /* KB_PROFILE: value the PC, index the IPSR */
     IN_GPIO_LEVEL = 0x81, /* unit port, index pin, value level */
     IN_RESET = 0x83,      /* reset the board (its NRST) */
+    IN_VALUE = 0x84,      /* a machine's own input: unit, index, value */
 };
 
 void kiln_event(uint8_t type, uint8_t unit, uint16_t index, uint32_t value);
@@ -96,6 +97,7 @@ void kiln_publish_angle(int motor, double rad);
 typedef struct {
     void (*level)(int port, int pin, int level);        /* IN_GPIO_LEVEL */
     void (*analog)(int port, int pin, uint32_t level);  /* 0x82 */
+    void (*value)(int unit, int index, uint32_t value); /* IN_VALUE */
 } KilnHostHooks;
 
 /*
