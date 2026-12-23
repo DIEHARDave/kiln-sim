@@ -16,8 +16,8 @@
  * ready bits sit where the RCC's do, the GPIO, USART and watchdog are
  * F1-style. Modeled so far: flash, SRAM, system memory (flash size, unique
  * ID), the CRM's ready bits, the DWT cycle counter (Klipper's clock), GPIO
- * A-G, ADC1/ADC2, SPI with the X/Y TMC2240s, the host link USART, a bxCAN
- * stub and the watchdog; other peripherals are a
+ * A-G, ADC1/ADC2, SPI with the X/Y TMC2240s, the TMC2209s on UART (Z, the
+ * extruders), the host link USART, a bxCAN stub and the watchdog; other peripherals are a
  * sparse register store whose first use is logged (-d unimp).
  *
  * The world (heaters, motion, the drivers, the docks) comes next
@@ -788,6 +788,170 @@ static void spi_cs_changed(int port, uint32_t old_odr)
 }
 
 /****************************************************************
+ * TMC2209s on single-wire UARTs (Klipper bit-bangs them, src/tmcuart.c:
+ * 8N1 frames, LSB first): Z on the main board (PB4, address 0), the
+ * extruder on each toolhead (PA15, address 3). The driver times the
+ * request's edges, decodes it (sync, its address, the register with
+ * bit 7 set for a write, 4 data bytes, CRC8), takes a write (IFCNT counts
+ * it) and answers a read 8 bit times after the request (sync 0x05, master
+ * address 0xff, register, data, CRC8) by the line's level at the virtual
+ * time the MCU samples it. As kiln_flsun.c's V400 drivers.
+ ****************************************************************/
+
+#define TMCU_MAX_EDGES 128
+typedef struct {
+    int port, pin, addr;
+    uint32_t reg[128];
+    int64_t edge_ns[TMCU_MAX_EDGES];
+    int nedges;
+    int64_t bit_ns;
+    int64_t reply_ns;      /* the reply's start bit (0: no reply) */
+    uint8_t reply_bytes[8];
+} Tmc2209;
+static Tmc2209 tmcu;       /* this board's one driver on a UART */
+
+static uint8_t tmc_crc8(const uint8_t *data, int len)
+{
+    uint8_t crc = 0;
+    for (int i = 0; i < len; i++) {
+        uint8_t b = data[i];
+        for (int k = 0; k < 8; k++) {
+            if ((crc >> 7) ^ (b & 1)) {
+                crc = (crc << 1) ^ 0x07;
+            } else {
+                crc <<= 1;
+            }
+            b >>= 1;
+        }
+    }
+    return crc;
+}
+
+static void tmc2209_reset(Tmc2209 *t)
+{
+    memset(t->reg, 0, sizeof(t->reg));
+    t->nedges = 0;
+    t->reply_ns = 0;
+}
+
+static uint32_t tmc2209_read(Tmc2209 *t, unsigned addr)
+{
+    switch (addr) {
+    case 0x06:                          /* IOIN: VERSION 0x21 */
+        return 0x21u << 24;
+    case 0x12:                          /* TSTEP: standing still */
+        return 0xfffff;
+    case 0x6f: {                        /* DRV_STATUS: stst, CS_ACTUAL */
+        uint32_t ihold = t->reg[0x10] & 0x1f;
+        return (1u << 31) | (ihold << 16);
+    }
+    }
+    return t->reg[addr];
+}
+
+/* The request's frames from its edges (the first edge: the sync byte's
+ * start bit; Klipper's sync 0xf5 gives the bit time over its first five
+ * edges). Returns the frames decoded. */
+static int tmc_uart_frames(Tmc2209 *t, uint8_t *out, int max)
+{
+    int n = t->nedges;
+    if (n < 5) {
+        return 0;
+    }
+    int64_t b = (t->edge_ns[4] - t->edge_ns[0]) / 4;
+    if (b <= 0) {
+        return 0;
+    }
+    t->bit_ns = b;
+    uint8_t bits[10 * 8];
+    int nbits = 0;
+    for (int i = 0; i + 1 < n && nbits < (int)sizeof(bits); i++) {
+        int64_t dt = t->edge_ns[i + 1] - t->edge_ns[i];
+        int k = (int)((dt + b / 2) / b);
+        for (int j = 0; j < k && nbits < (int)sizeof(bits); j++) {
+            bits[nbits++] = i & 1;
+        }
+    }
+    while (nbits < (int)sizeof(bits)) {
+        bits[nbits++] = 1;
+    }
+    int frames = 0;
+    for (int f = 0; f < max && f < 8; f++) {
+        const uint8_t *fb = bits + 10 * f;
+        if (fb[0] != 0 || fb[9] != 1) {
+            break;
+        }
+        uint8_t v = 0;
+        for (int k = 0; k < 8; k++) {
+            v |= fb[1 + k] << k;
+        }
+        out[frames++] = v;
+    }
+    return frames;
+}
+
+static void tmc_uart_finish(Tmc2209 *t)
+{
+    uint8_t m[8];
+    int frames = tmc_uart_frames(t, m, 8);
+    int64_t start = t->nedges ? t->edge_ns[0] : 0;
+    t->nedges = 0;
+    if (frames < 4 || (m[0] & 0x0f) != 0x05 || m[1] != t->addr) {
+        qemu_log("kiln-u1: tmc2209: not a request for %d (%d frames)\n", t->addr, frames);
+        return;
+    }
+    bool write = m[2] & 0x80;
+    unsigned addr = m[2] & 0x7f;
+    int len = write ? 8 : 4;
+    if (frames < len || tmc_crc8(m, len - 1) != m[len - 1]) {
+        qemu_log("kiln-u1: tmc2209: bad request (%d frames, crc)\n", frames);
+        return;
+    }
+    if (write) {
+        if (addr != 0x06 && addr != 0x02) {
+            t->reg[addr] = ldl_be_p(m + 3);
+            if (addr == 0x01) {
+                t->reg[addr] = 0;       /* GSTAT: write 1 to clear */
+            }
+        }
+        t->reg[0x02] = (t->reg[0x02] + 1) & 0xff;   /* IFCNT */
+        return;
+    }
+    uint32_t v = tmc2209_read(t, addr);
+    t->reply_bytes[0] = 0x05;
+    t->reply_bytes[1] = 0xff;
+    t->reply_bytes[2] = addr;
+    stl_be_p(t->reply_bytes + 3, v);
+    t->reply_bytes[7] = tmc_crc8(t->reply_bytes, 7);
+    t->reply_ns = start + (len * 10 + 8) * t->bit_ns + t->bit_ns / 2;
+}
+
+static void tmc_uart_gpio(int port, uint32_t old_odr)
+{
+    Tmc2209 *t = &tmcu;
+    if (t->port != port || !(((old_odr ^ gpio[port].odr) >> t->pin) & 1)
+        || pin_mode(port, t->pin) != 1) {
+        return;
+    }
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (t->nedges && t->bit_ns && now - t->edge_ns[t->nedges - 1] > 12 * t->bit_ns) {
+        tmc_uart_finish(t);   /* a write, done long ago */
+    }
+    if (t->nedges == 0) {
+        t->reply_ns = 0;
+        if ((gpio[port].odr >> t->pin) & 1) {
+            return;           /* not a start bit */
+        }
+    }
+    if (t->nedges < TMCU_MAX_EDGES) {
+        t->edge_ns[t->nedges++] = now;
+    }
+    if (t->nedges == 5) {
+        t->bit_ns = (t->edge_ns[4] - t->edge_ns[0]) / 4;
+    }
+}
+
+/****************************************************************
  * bxCAN (CAN1 0x40006400, CAN2 0x40006800): the main board brings up
  * CAN2 on PB5/PB6. Nothing is on the bus: init and sleep requests are
  * acknowledged at once, the transmit mailboxes stay empty, nothing
@@ -830,7 +994,25 @@ static const MemoryRegionOps can_ops = {
 
 static bool tmc_uart_level(int port, int pin, int *level)
 {
-    return false;
+    Tmc2209 *t = &tmcu;
+    if (t->port != port || t->pin != pin) {
+        return false;
+    }
+    if (t->nedges) {
+        tmc_uart_finish(t);   /* the MCU listens: the request is done */
+    }
+    *level = 1;
+    if (t->reply_ns) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        int64_t k = now >= t->reply_ns ? (now - t->reply_ns) / t->bit_ns : -1;
+        if (k >= 0 && k < 80) {
+            int f = k / 10, bit = k % 10;
+            *level = bit == 0 ? 0 : bit == 9 ? 1 : (t->reply_bytes[f] >> (bit - 1)) & 1;
+        } else if (k >= 80) {
+            t->reply_ns = 0;
+        }
+    }
+    return true;
 }
 
 static void heaters_advance(void)
@@ -842,6 +1024,7 @@ static void motion_gpio(int port, uint32_t old_odr)
     if (board == &board_main) {
         spi_cs_changed(port, old_odr);
     }
+    tmc_uart_gpio(port, old_odr);
 }
 
 static void analog_set(int port, int pin, uint32_t level)
@@ -861,6 +1044,7 @@ static void kiln_u1_reset(void *opaque)
     store_set(RCC_BASE + 0x00, 0x83); /* HICK on */
     gpio_reset();
     spi_reset();
+    tmc2209_reset(&tmcu);
     for (int i = 0; i < 2; i++) {
         memset(adcs[i].reg, 0, sizeof(adcs[i].reg));
         timer_del(adcs[i].done);
@@ -931,6 +1115,11 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
         adcs[i].done = timer_new_ns(QEMU_CLOCK_VIRTUAL, adc_done, &adcs[i]);
         memory_region_init_io(&adcs[i].mr, NULL, &adc_ops, &adcs[i], "u1.adc", 0x400);
         memory_region_add_subregion_overlap(sys, i ? ADC2_BASE : ADC1_BASE, &adcs[i].mr, 1);
+    }
+    if (b == &board_main) {         /* Z: PB4, address 0 */
+        tmcu.port = 1, tmcu.pin = 4, tmcu.addr = 0;
+    } else {                        /* the extruder: PA15, address 3 */
+        tmcu.port = 0, tmcu.pin = 15, tmcu.addr = 3;
     }
     if (b == &board_main) {
         spi_add(sys, 0x40003800, &tmc_x);  /* spi2 */
