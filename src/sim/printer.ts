@@ -274,6 +274,9 @@ export class SimPrinter {
         this.log('response', `Done printing file ${this.job.name}`);
         this.job = null;
         this.printState = 'complete';
+        // a delta homes when the print is done, as Kiln OS's FLSun
+        // PRINT_END does (_PARK_END: G28): the effector up out of the way
+        if (this.profile.delta) this.scriptQueue.push('G28');
       }
     }
   }

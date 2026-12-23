@@ -477,7 +477,8 @@ for (const [label, list, engine, suffix] of [
 }
 picker.addEventListener('change', () => {
   const [engine, id] = picker.value.split(':') as [Engine, string];
-  if (engine === 'sim' && engineNow === 'sim') switchProfile(id);
+  // the U1's top cover has its own Peripherals card: to or from the U1 the page reloads
+  if (engine === 'sim' && engineNow === 'sim' && !HAT_PRINTERS.includes(id) && !HAT_PRINTERS.includes(profile.id)) switchProfile(id);
   else openPrinter(engine, id);
 });
 function updateTitle(): void {
