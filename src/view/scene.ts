@@ -16,10 +16,12 @@ import type { Deposit, SimPrinter } from '../sim/printer';
 import { Creator5Model } from './creator5';
 import { DeltaModel } from './deltaview';
 import { Ad5xModel } from './ad5x';
+import { U1Model } from './u1';
 
 // A printer-specific model: its parts the scene moves and lights
 type PrinterModel = Pick<Creator5Model, 'root' | 'bed' | 'beam' | 'head' | 'bedHeat' | 'nozzleTip' | 'fanBlades' | 'nozzleY' | 'partY'> & {
   fixedBed?: boolean; // the bed doesn't move in Z (a delta)
+  toolColors?: number[];
   update(pos: ArrayLike<number>, dt: number, printer: SimPrinter): void;
 };
 
@@ -153,6 +155,7 @@ export class PrinterScene {
     if (this.printer.profile.id === 'creator5pro') this.buildModel(new Creator5Model(this.printer.profile));
     else if (this.printer.profile.kinematics === 'delta') this.buildModel(new DeltaModel(this.printer.profile));
     else if (this.printer.profile.id === 'ad5x') this.buildModel(new Ad5xModel(this.printer.profile));
+    else if (this.printer.profile.id === 'u1') this.buildModel(new U1Model(this.printer.profile));
     else this.buildGeneric();
     // the extruded part
     this.active = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), this.mat(this.filamentColor, { roughness: 0.5 }));
@@ -379,7 +382,9 @@ export class PrinterScene {
     this.lines.setMatrixAt(this.count, this.tmp.matrix);
     // slightly darker every other layer, so layers read
     const layer = Math.round(d.from[2] / LINE_H);
-    this.color.setHex(this.filamentColor).multiplyScalar(layer % 2 ? 0.86 : 1);
+    // a tool changer's line in its tool's filament (the model's spools)
+    const tc = d.tool !== undefined ? this.model?.toolColors?.[d.tool] : undefined;
+    this.color.setHex(tc ?? this.filamentColor).multiplyScalar(layer % 2 ? 0.86 : 1);
     this.lines.setColorAt(this.count, this.color);
     this.count++;
   }

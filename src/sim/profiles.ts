@@ -42,6 +42,10 @@ export interface PrinterProfile {
   // The maker's own system on a QEMU board (server/stock/), shown on the
   // Screen card through the DeltaKit Remote Screen: its name and version
   stock?: string;
+  // A tool changer the simulation runs (T0-Tn): where each tool parks
+  // (Klipper's xy_park_position), how far in front of its dock the head
+  // lines up, and the speed it goes there at (mm/s)
+  toolChanger?: { docks: [number, number][]; approach: number; speed: number };
 }
 
 export interface DeltaGeometry {
@@ -158,6 +162,47 @@ export const PROFILES: PrinterProfile[] = [
     screen: { w: 800, h: 480 },
     // the bed is 220 square from 0 (the axes reach past it: the cutter, the purge box)
     bedCenter: [110, 110],
+  },
+  {
+    // Snapmaker U1: Snapmaker's lava/printer.cfg (u1-klipper 2.1.0)
+    id: 'u1',
+    name: 'Snapmaker U1',
+    kinematics: 'corexy',
+    min: [0, 0, -6],
+    max: [271, 335, 275],
+    limits: {
+      maxVelocity: 500,
+      maxAccel: 20000,
+      squareCornerVelocity: 8,
+      maxZVelocity: 20,
+      maxZAccel: 500,
+    },
+    homingSpeed: [80, 80, 20],
+    // X and Y home sensorless at 0; Z homes with the bed down at its max
+    endstop: [0, 0, 275],
+    // its four heads park at the back (xy_park_position), the head lines
+    // up 40 mm in front of the dock first
+    toolChanger: {
+      docks: [[35, 332.2], [102.7, 332.2], [170.2, 332.2], [237.7, 332.2]],
+      approach: 40,
+      speed: 300,
+    },
+    extruder: nozzle(300, { kp: 22.2, ki: 1.08, kd: 114 }),
+    bed: {
+      name: 'heater_bed',
+      ambient: 25,
+      heatRate: 1.1,
+      lossRate: 0.006,
+      maxTemp: 110,
+      pid: { kp: 54.03, ki: 0.73, kd: 1000 },
+    },
+    rotationDistance: { ab: 40, z: 8 },
+    fullSteps: 200,
+    microsteps: 16,
+    speedCap: 0,
+    screen: { w: 480, h: 320 },
+    // the build plate: 270 x 270 from 0 (Y goes on to the docks)
+    bedCenter: [135, 135],
   },
 ];
 

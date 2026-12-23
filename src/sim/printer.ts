@@ -23,6 +23,8 @@ export interface Deposit {
   from: [number, number, number];
   to: [number, number, number];
   move: Move;
+  // the tool that laid it, on a tool changer (profile.toolChanger)
+  tool?: number;
 }
 
 export interface ConsoleLine {
@@ -48,6 +50,8 @@ export class SimPrinter {
   extruder: Heater;
   bed: Heater;
   fanSpeed = 0;
+  // the tool on the head (a tool changer: profile.toolChanger), -1 none
+  activeTool = 0;
   state: 'ready' | 'shutdown' = 'ready';
   stateMessage = 'Printer is ready';
   homed = new Set<'x' | 'y' | 'z'>();
@@ -532,10 +536,43 @@ export class SimPrinter {
       case 'HELP':
         this.log('response', 'Simulated: G0 G1 G2 G3 G4 G17 G21 G28 G90 G91 G92 M82 M83 M84 M104 M106 M107 M109 M112 M117 M140 M190 M204 M220 M221 M400 SET_GCODE_OFFSET SET_HEATER_TEMPERATURE SET_FAN_SPEED SET_VELOCITY_LIMIT TURN_OFF_HEATERS SET_PRESSURE_ADVANCE PRINT_START PRINT_END PAUSE RESUME CANCEL_PRINT FIRMWARE_RESTART GET_POSITION STATUS');
         return;
+      case '_SIM_GO': {
+        // the tool changer's moves, in machine coordinates (toolChange)
+        const t = [...this.commanded] as Vec4;
+        t[0] = num(p, 'X', t[0]);
+        t[1] = num(p, 'Y', t[1]);
+        this.moveTo(t, num(p, 'F', 100));
+        return;
+      }
+      case '_SIM_TOOL':
+        this.activeTool = num(p, 'T', -1);
+        return;
       default:
-        if (/^T\d+$/.test(c.cmd)) return; // tool change: one tool in the simulation
+        if (/^T\d+$/.test(c.cmd)) return this.toolChange(Number(c.cmd.slice(1)));
         this.log('error', `Unknown command:"${c.cmd}" (skipped)`);
     }
+  }
+
+  // Tn on a tool changer: the held tool back to its dock, the new one
+  // picked from its own, then back where the head was. One tool and no
+  // changer: nothing to do
+  private toolChange(n: number): void {
+    const tc = this.profile.toolChanger;
+    if (!tc || n === this.activeTool) return;
+    if (n >= tc.docks.length) throw new Error(`T${n}: no such tool`);
+    if (!this.homed.has('x') || !this.homed.has('y')) throw new Error(`T${n}: home X and Y first`);
+    const back = this.commanded;
+    const F = `F=${tc.speed}`;
+    const lines: string[] = [];
+    const visit = (d: [number, number], tool: number) => {
+      lines.push(`_SIM_GO X=${d[0]} Y=${d[1] - tc.approach} ${F}`, `_SIM_GO X=${d[0]} Y=${d[1]} F=${tc.speed / 4}`,
+        'M400', `_SIM_TOOL T=${tool}`, `_SIM_GO X=${d[0]} Y=${d[1] - tc.approach} F=${tc.speed / 4}`);
+    };
+    if (this.activeTool >= 0) visit(tc.docks[this.activeTool], -1);
+    visit(tc.docks[n], n);
+    lines.push(`_SIM_GO X=${back[0]} Y=${back[1]} ${F}`);
+    this.log('response', `T${n}: tool change`);
+    this.runInline(lines);
   }
 
   // Lines that a macro expands to, run before anything else queued
@@ -659,6 +696,7 @@ export class SimPrinter {
         from: [start[0], start[1], start[2]],
         to: [end[0], end[1], end[2]],
         move: m,
+        ...(this.profile.toolChanger ? { tool: this.activeTool } : {}),
       });
     }
   }

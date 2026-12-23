@@ -59,6 +59,7 @@ export class SimMoonraker implements Transport {
       toolhead: {
         position: pos.map((v) => round(v)),
         homed_axes: homed,
+        extruder: p.profile.toolChanger && p.activeTool > 0 ? `extruder${p.activeTool}` : 'extruder',
         print_time: round(p.time, 2),
         max_velocity: p.planner.limits.maxVelocity,
         max_accel: p.planner.limits.maxAccel,
