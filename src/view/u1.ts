@@ -50,6 +50,9 @@ const HAT_UNITS = [
 ];
 /** The cover's inside height over a place Y (under the lid or the roof) */
 const hatRoof = (y: number) => (y >= HAT.slopeY ? HAT.top : HAT.front + (HAT.top - HAT.front) * Math.max(0, y - Y0) / (HAT.slopeY - Y0));
+// the carriage (head coordinates, the nozzle at 0): in front of the nozzle,
+// the beam's rods through it; the held head behind it, on the nozzle
+const CARRIAGE = { w: 56, y0: -50, y1: -20, rodY: -36, h0: 8, h1: 88 };
 const LOOP_LEN = 480;     // stalk to head: an arch over the docks, longer than the reach to any corner
 // the spools: two a side, 200 across, 70 wide
 const SPOOL_R = 100, SPOOL_W = 70;
@@ -368,13 +371,14 @@ export class U1Model {
     }
     // the Y rails along the sides
     for (const x of [ix0, ix1]) {
-      this.box(r, M.rod, x - 8, x + 8, Y0 + 30, Y1 - 30, rail - 6, rail + 6, 2);
+      this.box(r, M.rod, x - 8, x + 8, Y0 + WALL + 2, Y1 - 30, rail - 6, rail + 6, 2);
       this.box(r, M.black, x - 22, x + 22, Y1 - 70, Y1 - 28, rail + 6, rail + 42, 4); // the motors at the back
     }
-    // the beam (moves in Y): two dark rods along X, blocks on the rails
+    // the beam (moves in Y): two dark rods along X through the carriage, in
+    // front of the nozzle (the head hangs on the carriage's back), blocks on the rails
     const bm = this.beam;
-    for (const h of [RAIL + 14, RAIL - 8]) this.cylX(bm, M.rod, 5, ix0 + 6, ix1 - 6, 30, NOZZLE_Y + h);
-    for (const x of [ix0, ix1]) this.box(bm, M.black, x - 16, x + 16, 12, 48, NOZZLE_Y + RAIL - 20, NOZZLE_Y + RAIL + 26, 4);
+    for (const h of [RAIL + 14, RAIL - 8]) this.cylX(bm, M.rod, 5, ix0 + 6, ix1 - 6, CARRIAGE.rodY, NOZZLE_Y + h);
+    for (const x of [ix0, ix1]) this.box(bm, M.black, x - 16, x + 16, CARRIAGE.y0, CARRIAGE.y1, NOZZLE_Y + RAIL - 20, NOZZLE_Y + RAIL + 26, 4);
   }
 
   // A head, origin at its nozzle's tip: the black body, the yellow-trimmed
@@ -473,19 +477,22 @@ export class U1Model {
 
   private buildHead(): void {
     const h = this.head, M = this.M;
-    // the carriage: white, the orange ring on its front; the held tool under it
-    this.box(h, M.carriage, -26, 26, 22, 56, NOZZLE_Y * 0 + RAIL - 34, RAIL + 30, 8);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(10, 3, 10, 28), M.orange);
-    ring.position.set(0, RAIL - 2, -56 - 0.5);
-    ring.rotation.y = Math.PI;
-    // (on the carriage's front, facing the front: +z)
-    ring.position.z = -22 + 0.5;
-    ring.rotation.y = 0;
+    // the carriage (the photos): white, in front of the nozzle on the beam's
+    // rods; the held head clips onto its back, the head's black top showing
+    // behind it. On its face the snapmaker logo over the part fan: an orange
+    // blower wheel in a round opening
+    const c = CARRIAGE, face = -c.y0;   // three z of the carriage's front face
+    this.box(h, M.carriage, -c.w / 2, c.w / 2, c.y0, c.y1, c.h0, c.h1, 8);
+    const hole = new THREE.Mesh(new THREE.CircleGeometry(13, 32), mat(0x1c1d20, { roughness: 0.8 }));
+    hole.position.set(0, c.h0 + 22, face + 0.4);
+    h.add(hole);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(13, 1.6, 8, 32), mat(0xeeeeea, { roughness: 0.4 }));
+    ring.position.set(0, c.h0 + 22, face + 0.6);
     h.add(ring);
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(8, 24), mat(0xffb04a, { emissive: new THREE.Color(0x7a3a00), emissiveIntensity: 0.5 }));
-    disc.position.set(0, RAIL - 2, -22 + 0.6);
-    h.add(disc);
-    this.decal(h, logo('#9aa0a8'), 40, 9, new THREE.Vector3(0, RAIL + 18, -22 + 0.6), 'front');
+    const wheel = new THREE.Mesh(new THREE.CircleGeometry(10, 24), mat(0xe2673a, { roughness: 0.5, emissive: new THREE.Color(0x5a1a00), emissiveIntensity: 0.25 }));
+    wheel.position.set(0, c.h0 + 22, face + 0.8);
+    h.add(wheel);
+    this.decal(h, logo('#9aa0a8'), 40, 9, new THREE.Vector3(0, c.h0 + 50, face + 0.6), 'front');
     for (let i = 0; i < DOCKS.length; i++) {
       const t = this.makeTool(i, true);
       t.visible = i === 0;
