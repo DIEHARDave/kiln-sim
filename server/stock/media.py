@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The stock host's removable media, for the sim's Peripherals card.
+"""The stock host's removable media, for the sim's Storage card.
 
 A small HTTP service next to standin.py (the page reaches it through the dev
 server's /stock-media/ proxy). It keeps two libraries of disk images in
@@ -31,6 +31,9 @@ KIND is "sticks", "cards" or "mcucards":
   POST   /power-cycle                    the printer's power switch, off and on:
                                          standin.py (SIGUSR1) stops the host board and
                                          starts the mainboard again from its flash
+  POST   /power                          {"on": false}: the printer's power off (both
+                                         boards stop, and stay off); {"on": true}: on
+                                         again (standin.py boots it as at power on)
   POST   /mcu-reset                      the mainboard's flash back to mcu-flash.bin
                                          (as the board came), then a power cycle
 
@@ -356,6 +359,23 @@ def power_cycle():
         raise Fail(409, "the stock host isn't running (no standin.pid)")
 
 
+def set_power(on):
+    off = os.path.join(D, "power-off")
+    if on:
+        if not os.path.exists(off):
+            return
+        os.unlink(off)
+    else:
+        if os.path.exists(off):
+            return
+        open(off, "w").close()
+    try:
+        power_cycle()
+    except Fail:
+        # the host isn't running: it starts as the file says
+        pass
+
+
 def mcu_reset():
     # standin.py makes run-mcu-flash.bin again from mcu-flash.bin when it
     # starts the mainboard and the file is gone. The running mainboard keeps
@@ -505,6 +525,7 @@ def types(k):
 
 def library():
     out = {"builds": builds(), "board": os.path.exists(os.path.join(D, "monitor.sock")),
+           "power": not os.path.exists(os.path.join(D, "power-off")),
            "mainboard": mainboard(), "kinds": {}}
     for k in TYPES:
         os.makedirs(lib(k), exist_ok=True)
@@ -723,6 +744,11 @@ class Handler(BaseHTTPRequestHandler):
                     insert(k, str(j.get("name", "")), bool(j.get("ro")))
                 else:
                     eject(k)
+            return
+        if method == "POST" and parts == ["power"]:
+            on = bool(self.body_json().get("on"))
+            with LOCK:
+                set_power(on)
             return
         if method == "POST" and parts in (["power-cycle"], ["mcu-reset"]):
             with LOCK:

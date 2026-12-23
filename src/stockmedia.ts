@@ -1,4 +1,4 @@
-// The stock host's removable media, on the Peripherals card: a USB stick, a
+// The stock host's removable media, on the Storage card: a USB stick, a
 // microSD card, and the mainboard's microSD card (the MKS boot loader
 // flashes Robin_nano35.bin off it at power on), with the printer's power
 // switch and what the mainboard's flash holds. Libraries of their images live on the server

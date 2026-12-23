@@ -626,6 +626,19 @@ async function hostLimits(): Promise<void> {
   mark();
 }
 
+// The stock firmware's printer is the stock host (server/stock/): its
+// power is its own (media.py /power), not the tab's. Off: both its boards
+// stop dead and stay off; on: it boots from its disk as at power on
+async function stockPower(on: boolean): Promise<boolean> {
+  try {
+    return (await fetch('/stock-media/power', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }),
+    })).ok;
+  } catch {
+    return false;
+  }
+}
+
 // The power button's actions (also the Tests card's): the plug pulled
 // (the printer stopped dead, its disk kept, the page reloads unplugged) and
 // plugged back in (the page reloads, the printer boots on that disk)
@@ -675,6 +688,16 @@ async function hostPower(on: boolean): Promise<boolean> {
   };
   mark(!powerOff);
   btn.addEventListener('click', async () => {
+    if (osBuild === 'stock') {
+      // the stock host's plug (stockprinter.ts follows it back up)
+      if (!powerOff && !confirm('Pull the plug? The printer stops dead, as in a power cut. It boots from its disk when it comes back on.')) return;
+      btn.disabled = true;
+      if (!(await stockPower(powerOff))) { btn.disabled = false; panel.notify("The stock host didn't answer (server/stock/media.py)."); return; }
+      if (powerOff) power.plugIn(powerKey);
+      else await power.pullPlug(powerKey, []);
+      location.reload();
+      return;
+    }
     if (powerOff) {
       btn.disabled = true;
       void plugBackIn();
@@ -929,14 +952,14 @@ if (periph) {
     addonsCard(cards.add('addons', 'Add-ons', ICONS.addons), periph, { printer: profile.id, canRestart: periphCanRestart });
 }
 
-// The stock host's USB stick (server/stock/media.py), where this printer has
-// a stock host and its media service runs: on the Peripherals card, made
-// here when this printer has no other peripherals
+// The Storage card: the stock host's removable media and flash
+// (server/stock/media.py: the USB stick, the microSD card, the mainboard's
+// card and flash), where this printer has a stock host and its media
+// service runs
 if (profile.stock) {
   void stockMediaReady().then((on) => {
     if (!on) return;
-    periphCard ??= cards.add('peripherals', 'Peripherals', ICONS.peripherals);
-    stockMediaRows(periphCard.body);
+    stockMediaRows(cards.add('storage', 'Storage', ICONS.storage).body);
   });
 }
 

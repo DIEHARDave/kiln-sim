@@ -185,6 +185,7 @@ export const ICONS = {
   motor: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 4v4M12 16v4"/>',
   load: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/>',
   addons: '<path d="M12 3l2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8z"/>',
+  storage: '<path d="M8 3h8l3 3v15H5V6z"/><path d="M9 3v4M12 3v4M15 3v4M8 13h8"/>',
   peripherals: '<rect x="7" y="3" width="10" height="8" rx="1"/><path d="M9 11v3h6v-3M12 14v7M10 6h4"/>',
   tests: '<path d="M9 3h6M10 3v6L5 19a1.5 1.5 0 0 0 1.3 2h11.4a1.5 1.5 0 0 0 1.3-2L14 9V3"/><path d="M7.5 15h9"/>',
 };

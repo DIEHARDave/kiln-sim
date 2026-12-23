@@ -147,7 +147,7 @@ can't take spaces or commas in a path.
 
 ### From the page
 
-The Peripherals card has the same as a **USB stick** row, and a
+The Storage card has the same as a **USB stick** row, and a
 **microSD card** row (see below), through
 `media.py` (`/stock-media/` on the dev server, port `KS_STOCK_MEDIA`,
 7381):

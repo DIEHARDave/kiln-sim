@@ -1156,6 +1156,10 @@ def write_pid():
         f.write("%d\n" % os.getpid())
 
 
+# media.py /power off: the printer's power stays off (main())
+POWER_OFF = os.path.join(D, "power-off")
+
+
 def main():
     if not os.path.exists(DISK):
         sys.exit("standin.py: no %s (run.sh makes it)" % DISK)
@@ -1164,6 +1168,9 @@ def main():
     write_pid()
     stopping = []
     power = []
+    # its power left off (media.py /power): off until it is turned on
+    if os.path.exists(POWER_OFF):
+        power.append(0)
 
     def quit_guest():
         # straight on the socket: the main loop may be inside the
@@ -1179,9 +1186,11 @@ def main():
         quit_guest()
 
     def power_cycle(sig, frm):
-        # SIGUSR1 (media.py's /power-cycle): the printer's power switch.
-        # Both boards lose power: the guest stops, the mainboard restarts
-        # from its flash (its boot loader looks at its card again)
+        # SIGUSR1 (media.py's /power-cycle, /power): the printer's power
+        # switch. Both boards lose power: the guest stops, the mainboard
+        # restarts from its flash (its boot loader looks at its card again),
+        # unless power-off is there (media.py /power off): then both stay
+        # off until it is gone and the switch is turned again
         power.append(sig)
         quit_guest()
     signal.signal(signal.SIGTERM, stop)
@@ -1192,8 +1201,17 @@ def main():
         while not stopping:
             if power:
                 del power[:]
-                log("power cycle")
                 stop_mcu(mcu)
+                if os.path.exists(POWER_OFF):
+                    log("power off")
+                    while os.path.exists(POWER_OFF) and not stopping:
+                        time.sleep(0.5)
+                    if stopping:
+                        break
+                    del power[:]
+                    log("power on")
+                else:
+                    log("power cycle")
                 mcu = start_mcu()
                 word = 0
             disk = Disk(DISK)
