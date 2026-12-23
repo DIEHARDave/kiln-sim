@@ -41,6 +41,15 @@ const WIN = { x0: -12, x1: 282, h0: 34, h1: 318 };
 // the docks (lava/printer.cfg xy_park_position)
 const DOCKS: [number, number][] = [[35, 332.2], [102.7, 332.2], [170.2, 332.2], [237.7, 332.2]];
 const STALK_Y = Y1 - 14, STALK_H = 90; // the cable stalks on the back rim, their height over it
+// the top cover: straight up at the front, its lid sloping back to the roof;
+// its two units in the back corners, clear of the outer stalks
+const HAT = { top: H + 250, front: H + 125, slopeY: Y0 + 175 };
+const HAT_UNITS = [
+  { x0: X0 + 6, x1: X0 + 96, y0: Y1 - 84, y1: Y1 - 6, h0: H + 140, h1: H + 242, push: 1 },     // exhaust (left)
+  { x0: X1 - 100, x1: X1 - 6, y0: Y1 - 112, y1: Y1 - 6, h0: H + 125, h1: H + 242, push: -1 },  // purifier (right)
+];
+/** The cover's inside height over a place Y (under the lid or the roof) */
+const hatRoof = (y: number) => (y >= HAT.slopeY ? HAT.top : HAT.front + (HAT.top - HAT.front) * Math.max(0, y - Y0) / (HAT.slopeY - Y0));
 const LOOP_LEN = 480;     // stalk to head: an arch over the docks, longer than the reach to any corner
 // the spools: two a side, 200 across, 70 wide
 const SPOOL_R = 100, SPOOL_W = 70;
@@ -418,10 +427,48 @@ export class U1Model {
     g.clear();
     const a: Vec = [DOCKS[i][0], STALK_Y, H + STALK_H];
     const b: Vec = [x, y + 2, NOZZLE_Y + HEAD.h1 + 14];
-    const { points } = cableCurve({ pos: a, dir: [0, 0.9, 1] }, { pos: b, dir: [0, -0.5, 1] }, LOOP_LEN, 40);
+    let { points } = cableCurve({ pos: a, dir: [0, 0.9, 1] }, { pos: b, dir: [0, -0.5, 1] }, LOOP_LEN, 40);
+    if (this.hatOn) points = this.fitUnderHat(points);
     const off = (dx: number) => points.map((p) => [p[0] + dx, p[1], p[2]] as Vec);
     this.tube(g, this.M.tube, 3.2, off(-3.5), 48);
     this.tube(g, this.M.cable, 2.6, off(3.5), 48);
+  }
+
+  // a loop under the top cover: below the lid and the roof, inside the
+  // walls, round the two units (to their open side or under them), then
+  // smoothed where it was moved
+  private fitUnderHat(points: Vec[]): Vec[] {
+    const R = 12; // the sleeve and the cable side by side, and a little air
+    const moved = points.map(() => false);
+    const clamp = (p: Vec, k: number): Vec => {
+      let [x, y, h] = p;
+      if (h <= H) return [x, y, h] as Vec;
+      const x2 = Math.min(X1 - R, Math.max(X0 + R, x)), y2 = Math.min(Y1 - R, y);
+      let h2 = Math.min(h, hatRoof(y2) - R);
+      x = x2; y = y2;
+      const U = R + 4; // the spline between points bows a little
+      for (const u of HAT_UNITS) {
+        if (x > u.x0 - U && x < u.x1 + U && y > u.y0 - U && y < u.y1 + U && h2 > u.h0 - U) {
+          const side = u.push > 0 ? u.x1 + U : u.x0 - U;
+          if (Math.abs(side - x) < Math.abs(h2 - (u.h0 - U))) x = side; else h2 = u.h0 - U;
+        }
+      }
+      if (x !== p[0] || y !== p[1] || h2 !== p[2]) moved[k] = true;
+      return [x, y, h2] as Vec;
+    };
+    const out = points.map((p, k) => clamp(p, k));
+    for (let pass = 0; pass < 3; pass++) {
+      for (let k = 1; k + 1 < out.length; k++) {
+        if (!moved[k] && !moved[k - 1] && !moved[k + 1]) continue;
+        const a = out[k - 1], c = out[k + 1];
+        const m: Vec = [(a[0] + 2 * out[k][0] + c[0]) / 4, (a[1] + 2 * out[k][1] + c[1]) / 4, (a[2] + 2 * out[k][2] + c[2]) / 4];
+        // smoothing must not pull it back up through the roof
+        if (m[2] > H) m[2] = Math.min(m[2], hatRoof(m[1]) - R);
+        out[k] = m;
+      }
+    }
+    // the smoothing may have pulled a point back in: the last word is the clamp's
+    return out.map((p, k) => clamp(p, k));
   }
 
   private buildHead(): void {
@@ -572,9 +619,13 @@ export class U1Model {
 
   /** The top cover (the Peripherals card): on top of the rim or not there */
   setHat(on: boolean): void {
+    if (on === this.hatOn && (this.hat || !on)) return;
     this.hatOn = on;
     if (on && !this.hat) this.buildHat();
     if (this.hat) this.hat.visible = on;
+    // the loops: under the cover with it, free without
+    DOCKS.forEach(([x, y], i) => { if (this.dockLoops[i]) this.drawLoop(this.dockLoops[i], i, x, y); });
+    this.loopAt.set(1e9, 1e9, -9);
   }
 
   /** The top cover's fans (rpm): 0 the exhaust, 1 the inner (filter) fan */
@@ -592,7 +643,7 @@ export class U1Model {
     const g = new THREE.Group();
     this.hat = g;
     this.root.add(g);
-    const top = H + 250, frontTop = H + 125, slopeY = Y0 + 175;
+    const top = HAT.top, frontTop = HAT.front, slopeY = HAT.slopeY;
     // the shell: its side profile (Y, height), swept across the width
     const prof: [number, number][] = [[Y0, H], [Y0, frontTop], [slopeY, top], [Y1, top], [Y1, H]];
     const xs = [X0 + 1, X1 - 1];
@@ -619,15 +670,20 @@ export class U1Model {
     // the lid's hinge line across the roof and the strip where it meets the front
     this.box(g, frame, X0 + 2, X1 - 2, slopeY - 3, slopeY + 3, top - 4, top + 1);
     this.box(g, frame, X0 + 2, X1 - 2, Y0 - 1, Y0 + 4, frontTop - 3, frontTop + 2);
-    // the base band on the rim
-    this.box(g, mat(0xd7dade, { roughness: 0.35, transparent: true, opacity: 0.75 }), X0, X1, Y0, Y1, H, H + 10, 4);
+    // the base band on the rim: a frame round the open bottom (the cover
+    // has no floor: it sits open over the printer)
+    const band = mat(0xd7dade, { roughness: 0.35, transparent: true, opacity: 0.75 });
+    this.box(g, band, X0, X1, Y0, Y0 + 8, H, H + 10);
+    this.box(g, band, X0, X1, Y1 - 8, Y1, H, H + 10);
+    this.box(g, band, X0, X0 + 8, Y0, Y1, H, H + 10);
+    this.box(g, band, X1 - 8, X1, Y0, Y1, H, H + 10);
     const M = this.M;
     // the exhaust unit (left), its fan in the back wall
-    const ex = { x0: X0 + 14, x1: X0 + 104, y0: Y1 - 84, y1: Y1 - 4, h0: H + 135, h1: top - 6 };
+    const ex = HAT_UNITS[0];
     this.box(g, M.black, ex.x0, ex.x1, ex.y0, ex.y1, ex.h0, ex.h1, 6);
     this.fanRotors[0] = this.fan(g, (ex.x0 + ex.x1) / 2, ex.y1 + 1, (ex.h0 + ex.h1) / 2, 34, -1);
     // the purifier (right): the filter stack, its inner fan's grille to the front
-    const pu = { x0: X1 - 134, x1: X1 - 14, y0: Y1 - 124, y1: Y1 - 4, h0: H + 120, h1: top - 6 };
+    const pu = HAT_UNITS[1];
     this.box(g, M.black, pu.x0, pu.x1, pu.y0, pu.y1, pu.h0, pu.h1, 8);
     this.fanRotors[1] = this.fan(g, (pu.x0 + pu.x1) / 2, pu.y0 - 1, (pu.h0 + pu.h1) / 2, 40, 1);
     // the filter's three stages, seen through the side
