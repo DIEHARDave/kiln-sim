@@ -99,20 +99,20 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
    board brings up CAN2 on PB5/PB6; nothing on the bus), ADC1/ADC2, and SPI
    with the X/Y TMC2240 register files. With these, Snapmaker's klippy
    (native, on ai-apps2) reaches ready on the full `lava/printer.cfg`.
-   Pacing as the T1's mainboard: `-icount shift=0,align=off,sleep=on`,
-   `KILN_VCLOCK`, `KILN_IDLE_WFI=1` (without it: "Rescheduled timer in the
-   past"). Still to do:
-   - `kiln-u1-main` (AT32F403A):
-     - CRM, the AT32 clock unit, which the firmware polls at start;
-     - GPIO (F1 style);
-     - USART5 as the host link;
-     - timers, ADC, SPI2/SPI4 with TMC2240 models (DIAG stall for
-       sensorless homing);
-     - TMC2209 single-wire UART (already modeled for the V400);
-     - bed and chamber thermal models, fan tachometers.
-   - `kiln-u1-head` x4 (AT32F415): GPIO, timers, ADC, TMC2209 UART,
-     heater thermal model, fan tachometers, inductance-coil timer input,
-     SPI accelerometer.
+   Pacing: `-icount shift=3,align=off,sleep=on`, `KILN_VCLOCK`,
+   `KILN_IDLE_WFI=1` (without it: "Rescheduled timer in the past"; with
+   shift 0-2 five boards on one host now and then fall behind: "Timer too
+   close"; shift 3 still does it about one start in ten).
+   Modeled since (2026-12-23), and checked with Snapmaker's klippy:
+   - TMC2209 single-wire UART (Z, the head extruders), TMC2240 MSCNT;
+   - the bed (PE9, PC2) and the cavity sensor (PC0), the hotends (PB5,
+     PA2): M140/M104 heat, verify_heater is happy;
+   - the extruders and the head filament switch (PA1, a presence switch
+     read as an analog button);
+   - the power rails: `py/u1/host/bin/lava_io` and the relay's control
+     socket (klippy power-cycles all five MCUs every time it starts).
+   Still to do: fan tachometers, the accelerometers, a rail that is off
+   holding its board off, the heads' clock jitter.
    - **Toolhead link (decided 2026-12-22):** serial first (a USART
      build of the toolhead firmware), USB later: the AT32 OTG FS device
      controller with USB CDC, true to the real board and the path a
@@ -128,12 +128,18 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      `fm175xx_reader` (host SPI; a tag model later, as the PN532);
    - Python 3.11 code on Pyodide 3.14: check what breaks;
    - lockstep with five boards, as the C5 runs three.
-4. **The machine's world:**
-   - CoreXY motion;
-   - four docks with park detectors, so toolhead pick and park work;
-   - sensorless homing (the drivers' stall flag at the frame ends);
-   - the inductance coil Z probe;
-   - filament motion sensors and the feeders (`filament_feed`).
+4. **The machine's world:** DONE 2026-12-23, natively (QEMU +
+   `server/u1/relay.py`); the browser's world does the same later.
+   - CoreXY motion; sensorless homing (each motor slips at the frame and
+     raises its driver's DIAG); G28 with precise corexy homing;
+   - four docks with park detectors: T0-T3 pick and park;
+   - the inductance coil Z probe on whichever head is picked;
+   - the feeders: motors through the swing gear, tachometers, counting
+     wheels, port sensors. Each lane's filament has a tip and, once the
+     spool runs out, a tail along the path (head switch at 1000 mm, gears
+     1002, nozzle 1060). Snapmaker's preload, `FEED_AUTO LOAD=1`, `UNLOAD=1`
+     and a runout pause mid-print all work. The relay's control socket
+     takes `filament LANE out|in|loaded|end`.
 5. **Moonraker and the screen:**
    - u1-moonraker in server/ (its own compose services);
    - PAXX: the HelixScreen homeserver with the snapmaker-u1 target;
