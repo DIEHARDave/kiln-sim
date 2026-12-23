@@ -9,3 +9,5 @@ public/pyodide/
 public/klippy/
 public/test/
 public/helix/
+# the Christmas game's build is kept (sleigh/README.md)
+!sleigh/dist/
