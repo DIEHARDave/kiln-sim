@@ -34,7 +34,7 @@ export interface SessionOptions {
   onStatus?: (st: Status) => void;
   onExit?: (r: string) => void;
   // the world (world.js): the toolhead board's events, the tool held, its log
-  onWorld?: (w: { events: number[][]; tool: number; log: string[] }) => void;
+  onWorld?: (w: { events: number[][]; tool: number; log: string[]; fans?: number[] }) => void;
 }
 
 export interface Session {
@@ -72,6 +72,7 @@ export interface Session {
   setVdsRoom(rh: number): void;
   /** The VDS's clock against the printer's (1: real time) */
   setVdsRate(rate: number): void;
+  setHat(on: boolean): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
 }
@@ -139,6 +140,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     setVdsFault: (chamber, fault) => send({ kind: 'vds-fault', chamber, fault }),
     setVdsRoom: (rh) => send({ kind: 'vds-room', rh }),
     setVdsRate: (rate) => send({ kind: 'vds-rate', rate }),
+    setHat: (on) => send({ kind: 'hat', on }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

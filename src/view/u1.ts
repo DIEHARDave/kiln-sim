@@ -192,6 +192,10 @@ export class U1Model {
   private loopAt = new THREE.Vector3(1e9, 1e9, -9);
   private belts: THREE.LineSegments;
   private M: Record<string, THREE.MeshStandardMaterial>;
+  private hat: THREE.Group | null = null;   // the top cover, built when first put on
+  private hatOn = false;
+  private fanRotors: THREE.Group[] = [];     // its exhaust and inner fans' blades
+  private fanRpm = [0, 0];
 
   constructor(_profile: PrinterProfile) {
     this.M = {
@@ -566,7 +570,97 @@ export class U1Model {
     arr.needsUpdate = true;
   }
 
+  /** The top cover (the Peripherals card): on top of the rim or not there */
+  setHat(on: boolean): void {
+    this.hatOn = on;
+    if (on && !this.hat) this.buildHat();
+    if (this.hat) this.hat.visible = on;
+  }
+
+  /** The top cover's fans (rpm): 0 the exhaust, 1 the inner (filter) fan */
+  setFans(rpm: number[]): void {
+    this.fanRpm = [rpm[0] || 0, rpm[1] || 0];
+  }
+
+  // The top cover, from Snapmaker's photos: a clear smoky shell on the
+  // rim, straight up at the front, then a hinged lid sloping back to a
+  // flat roof. Inside at the back, two black units: on the left the
+  // exhaust fan, blowing out of the back; on the right the purifier, its
+  // inner fan (behind a round grille, facing the front) drawing the air
+  // through the G3 pre-filter, the coconut-shell carbon and the H12 HEPA
+  private buildHat(): void {
+    const g = new THREE.Group();
+    this.hat = g;
+    this.root.add(g);
+    const top = H + 250, frontTop = H + 125, slopeY = Y0 + 175;
+    // the shell: its side profile (Y, height), swept across the width
+    const prof: [number, number][] = [[Y0, H], [Y0, frontTop], [slopeY, top], [Y1, top], [Y1, H]];
+    const xs = [X0 + 1, X1 - 1];
+    const v = (x: number, p: [number, number]) => [x, p[1], -p[0]];
+    const pos: number[] = [];
+    const tri = (a: number[], b: number[], c: number[]) => pos.push(...a, ...b, ...c);
+    for (let i = 0; i + 1 < prof.length; i++) {
+      const a0 = v(xs[0], prof[i]), b0 = v(xs[0], prof[i + 1]), a1 = v(xs[1], prof[i]), b1 = v(xs[1], prof[i + 1]);
+      tri(a0, b0, b1); tri(a0, b1, a1);
+    }
+    for (const x of xs) for (let i = 1; i + 1 < prof.length; i++) tri(v(x, prof[0]), v(x, prof[i]), v(x, prof[i + 1]));
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.computeVertexNormals();
+    const clear = new THREE.MeshPhysicalMaterial({ color: 0x9aa0a8, transparent: true, opacity: 0.22, roughness: 0.05,
+      metalness: 0, side: THREE.DoubleSide, depthWrite: false });
+    const shell = new THREE.Mesh(geo, clear);
+    shell.renderOrder = 2;
+    g.add(shell);
+    // its edges and the lid's frame, darker
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 20), new THREE.LineBasicMaterial({ color: 0x5d636b }));
+    g.add(edges);
+    const frame = mat(0x2b2e33, { roughness: 0.5 });
+    // the lid's hinge line across the roof and the strip where it meets the front
+    this.box(g, frame, X0 + 2, X1 - 2, slopeY - 3, slopeY + 3, top - 4, top + 1);
+    this.box(g, frame, X0 + 2, X1 - 2, Y0 - 1, Y0 + 4, frontTop - 3, frontTop + 2);
+    // the base band on the rim
+    this.box(g, mat(0xd7dade, { roughness: 0.35, transparent: true, opacity: 0.75 }), X0, X1, Y0, Y1, H, H + 10, 4);
+    const M = this.M;
+    // the exhaust unit (left), its fan in the back wall
+    const ex = { x0: X0 + 14, x1: X0 + 104, y0: Y1 - 84, y1: Y1 - 4, h0: H + 135, h1: top - 6 };
+    this.box(g, M.black, ex.x0, ex.x1, ex.y0, ex.y1, ex.h0, ex.h1, 6);
+    this.fanRotors[0] = this.fan(g, (ex.x0 + ex.x1) / 2, ex.y1 + 1, (ex.h0 + ex.h1) / 2, 34, -1);
+    // the purifier (right): the filter stack, its inner fan's grille to the front
+    const pu = { x0: X1 - 134, x1: X1 - 14, y0: Y1 - 124, y1: Y1 - 4, h0: H + 120, h1: top - 6 };
+    this.box(g, M.black, pu.x0, pu.x1, pu.y0, pu.y1, pu.h0, pu.h1, 8);
+    this.fanRotors[1] = this.fan(g, (pu.x0 + pu.x1) / 2, pu.y0 - 1, (pu.h0 + pu.h1) / 2, 40, 1);
+    // the filter's three stages, seen through the side
+    [0x8a8f96, 0x1a1a1a, 0xf1f1ec].forEach((c, i) => this.box(g, mat(c, { roughness: 0.9 }),
+      pu.x0 - 1, pu.x0 + 2, pu.y0 + 18 + i * 30, pu.y0 + 42 + i * 30, pu.h0 + 14, pu.h1 - 14));
+    g.visible = this.hatOn;
+  }
+
+  // a fan: a ring and a five-blade rotor facing front (dir 1) or back (-1)
+  private fan(parent: THREE.Object3D, X: number, Y: number, h: number, r: number, dir: number): THREE.Group {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 2.5, 8, 32), mat(0x55595f, { metalness: 0.4, roughness: 0.4 }));
+    ring.position.set(X, h, -Y);
+    parent.add(ring);
+    const rotor = new THREE.Group();
+    rotor.position.set(X, h, -Y + dir * 0.5);
+    const blade = mat(0x2e3135, { roughness: 0.6, side: THREE.DoubleSide });
+    rotor.add(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.3, r * 0.3, 4, 20).rotateX(Math.PI / 2), mat(0x3b3f45)));
+    for (let i = 0; i < 5; i++) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(r * 0.62, r * 0.34, 1.2), blade);
+      b.position.x = r * 0.58;
+      b.rotation.x = 0.45;
+      const arm = new THREE.Group();
+      arm.rotation.z = (i / 5) * Math.PI * 2;
+      arm.add(b);
+      rotor.add(arm);
+    }
+    parent.add(rotor);
+    return rotor;
+  }
+
   update(pos: ArrayLike<number>, _dt: number, printer?: { activeTool?: unknown }): void {
+    // the cover's fans turn as fast as the eye can follow (a tenth of their rpm)
+    if (this.hat?.visible) this.fanRotors.forEach((f, i) => { if (f) f.rotation.z += (this.fanRpm[i] / 60) * 2 * Math.PI * _dt * 0.1; });
     const x = pos[0], y = pos[1];
     this.head.position.set(x, NOZZLE_Y, -y);
     this.beam.position.z = -y;

@@ -57,6 +57,7 @@ export interface PeripheralState {
   vdsFast: boolean;         // the dryer's clock at 60x the printer's (an 8 h run in 8 min)
   vdsFaults: string[];      // each chamber's fault (src/emu/vds.js FAULTS, '' none)
   sleigh: boolean;          // the plugin Sleigh the Demons installed (SLEIGH_PRINTERS)
+  hat: boolean;             // the top cover on the printer (HAT_PRINTERS)
 }
 export interface TagImage { uid: number[]; memory: Uint8Array }
 
@@ -100,6 +101,13 @@ export const BLE_PRINTERS = ['flsunv400'];
 // Sleigh the Demons: an 800x480 game (the AD5X's screen; the Creator 5's is
 // the same size). The AD5X here has no klippy to run its macros
 export const SLEIGH_PRINTERS = ['creator5pro', 'ad5x'];
+// The Snapmaker U1's top cover: a clear hood over the rim with its own
+// airflow, a recirculation fan through a three-stage filter (G3 pre-filter,
+// coconut-shell activated carbon, H12 HEPA) and an exhaust fan out of the
+// back. Snapmaker's klippy ([purifier]) senses it on the main board and runs
+// both fans; put on or taken off live, no restart. The U1 runs its maker's
+// klippy, so the cover is its only row here
+export const HAT_PRINTERS = ['u1'];
 const KERNELS: Record<string, string> = { mainline: '7.3.0-kiln-v400', flsun: '4.9.191' };
 
 // Spools' tags as their makers' writers leave them (OpenSpool), and a
@@ -129,12 +137,12 @@ export function loadPeripherals(printer: string): PeripheralState {
              ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
              vds: !!s.vds, vdsPlugged: s.vdsPlugged !== false, vdsRoom: Number(s.vdsRoom) || 45, vdsFast: !!s.vdsFast,
              vdsFaults: [0, 1].map((i) => (Array.isArray(s.vdsFaults) && typeof s.vdsFaults[i] === 'string' ? s.vdsFaults[i] : '')),
-             sleigh: !!s.sleigh };
+             sleigh: !!s.sleigh, hat: !!s.hat };
   } catch {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
              ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
-             vdsFaults: ['', ''], sleigh: false };
+             vdsFaults: ['', ''], sleigh: false, hat: false };
   }
 }
 function save(printer: string, s: PeripheralState): void {
@@ -144,6 +152,8 @@ function save(printer: string, s: PeripheralState): void {
 /** kiln-sim-peripherals.cfg for these peripherals ('' : none) */
 export function peripheralsConfig(s: PeripheralState, printer: string): string {
   const out: string[] = [];
+  // the maker's own klippy: its printer.cfg has the cover's [purifier] already
+  if (HAT_PRINTERS.includes(printer)) return '';
   if (!s.reader && s.ble && BLE_PRINTERS.includes(printer)) out.push(
     '# The page\'s Peripherals card: no card reader, a Bluetooth scale read with',
     '# the printer\'s own Bluetooth (src/emu/blescale.js, py/kiln_ble.py)',
@@ -250,6 +260,7 @@ export interface PeripheralsHooks {
   setVdsFault(chamber: number, fault: string): void; // live
   setVdsRoom(rh: number): void;          // live
   setVdsRate(rate: number): void;        // live
+  setHat(on: boolean): void;             // live: the U1's top cover
   server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
 }
 
@@ -264,10 +275,12 @@ export interface PeripheralsView {
   hubLanes(lanes: HubLaneView[], head: boolean): void;
   /** The VDS's chambers as the dryer sees them (session.onVds) */
   vds(v: VdsView): void;
+  /** The top cover's fans (rpm: exhaust, inner) as the board turns them */
+  hatFans(rpm: number[]): void;
 }
 
 export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks): PeripheralsView {
-  const api: PeripheralsView = { hubLanes: () => {}, vds: () => {} };
+  const api: PeripheralsView = { hubLanes: () => {}, vds: () => {}, hatFans: () => {} };
   const body = card.body;
   body.classList.add('periph');
   const status = () => {
@@ -277,6 +290,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       parts.push(!state.plugged ? 'reader unplugged'
         : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
     }
+    if (HAT_PRINTERS.includes(h.printer)) parts.push(state.hat ? 'top cover' : 'no top cover');
     if (state.camera) parts.push('camera');
     if (state.vds && VDS_PRINTERS.includes(h.printer)) parts.push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
@@ -328,6 +342,13 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     mark();
     return s;
   };
+
+  // the U1's top cover: its only row (its maker's klippy has no Kiln plugins)
+  if (HAT_PRINTERS.includes(h.printer)) {
+    hatRows();
+    status();
+    return api;
+  }
 
   // the level switch: part of the printer, so first
   if (PROBE_PRINTERS.includes(h.printer)) {
@@ -498,6 +519,35 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     box.append(range, shown, preset('Empty', 0), preset('Full spool', 1245), preset('Half', 745));
     shown.textContent = state.weight ? `${state.weight} g` : 'empty';
     row('Scale', box, 'The weight on the bridge\'s scale (a 1 kg spool with its 245 g reel when full). Set a spool down after a scan: the plugin saves what is left once it knows the empty reel\'s weight');
+  }
+
+  // The U1's top cover: on or off, and its two fans as the board runs them
+  function hatRows() {
+    let fansRow: HTMLElement | null = null;
+    const fanText = document.createElement('small');
+    const paintFans = () => { if (fansRow) fansRow.style.display = state.hat ? '' : 'none'; };
+    row('Top cover', seg([['off', 'None'], ['on', 'Top cover']], () => (state.hat ? 'on' : 'off'), (v) => {
+      if ((v === 'on') === state.hat) return;
+      state.hat = v === 'on';
+      save(h.printer, state);
+      h.setHat(state.hat);
+      paintFans();
+      status();
+    }, 'Top cover'),
+    'The clear hood over the rim, with its airflow: a recirculation fan through a three-stage filter '
+      + '(G3 pre-filter, coconut-shell activated carbon, H12 HEPA) and an exhaust fan out of the back. '
+      + 'The main board senses it (PA7); Snapmaker\'s [purifier] runs both fans (SET_PURIFIER, M106 P3). '
+      + 'Put on or taken off live');
+    const box = document.createElement('span');
+    box.className = 'periph-tagbox';
+    fanText.textContent = 'Exhaust off, filter fan off';
+    box.appendChild(fanText);
+    fansRow = row('Cover fans', box, 'As the emulated main board turns them (TIM1 PWM, PE15 power); the filter fan\'s tachometer on PA6');
+    paintFans();
+    api.hatFans = (rpm) => {
+      const f = (r: number) => (r > 0 ? `${Math.round(r)} rpm` : 'off');
+      fanText.textContent = `Exhaust ${f(rpm[0])}, filter fan ${f(rpm[1])}`;
+    };
   }
 
   // The Flashforge VDS dryer's rows: before the reader's (which stop without one)

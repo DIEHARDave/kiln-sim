@@ -266,6 +266,7 @@ static int pin_level(int port, int pin)
 
 static void heaters_advance(void);
 static void feeders_advance(void);
+static void fans_advance(void);
 static void motion_gpio(int port, uint32_t old_odr);
 
 /* Pins whose level changes don't go out as events (the step pins: the
@@ -299,6 +300,7 @@ static uint64_t gpio_read(void *opaque, hwaddr off, unsigned size)
     case 0x08: {
         uint32_t v = 0;
         feeders_advance(); /* the tachometers as of now */
+        fans_advance();
         for (int pin = 0; pin < 16; pin++) {
             v |= (uint32_t)pin_level(port, pin) << pin;
         }
@@ -545,6 +547,16 @@ static const MemoryRegionOps iwdg_ops = {
 #define ADC2_BASE 0x40012800
 #define ANALOG_IDLE 3911
 static uint16_t analog_level[NPORTS][16];
+/*
+ * The top cover (Snapmaker's "purifier", its [purifier] section): the
+ * main board senses it on PA7 (power_det_pin, present below 0.88 of
+ * 3.3 V). The page puts it on or takes it off (IN_VALUE unit 3 index 0);
+ * it stays over a reset, as the cover stays on the printer.
+ */
+#define HAT_DET_PORT  0
+#define HAT_DET_PIN   7
+#define HAT_DET_LEVEL 1490      /* 1.2 V: its divider with the cover on */
+static bool hat_present;
 
 /*
  * The heaters: a heater in a block (C1) that loses heat to the air (L)
@@ -619,6 +631,9 @@ static uint32_t analog_now(int port, int pin)
     if (board == &board_main && port == CAVITY_PORT && pin == CAVITY_PIN) {
         heaters_advance();
         return ntc_level(AMBIENT_C + (heater.block - AMBIENT_C) * 0.1);
+    }
+    if (board == &board_main && port == HAT_DET_PORT && pin == HAT_DET_PIN) {
+        return hat_present ? HAT_DET_LEVEL : ANALOG_IDLE;
     }
     return analog_level[port][pin];
 }
@@ -1202,6 +1217,7 @@ static void motion_report(void *opaque)
     kiln_publish_angle(0, head_x());
     kiln_publish_angle(1, head_y());
     kiln_publish_angle(2, motors[MOT_Z].pos);
+    fans_advance();
     timer_mod(motion_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND);
 }
 
@@ -1427,6 +1443,11 @@ static void host_value(int unit, int index, uint32_t value)
 {
     if (board == &board_head && unit == 0 && index == 0) {
         coil_gap = (int32_t)value / 1000.0;
+    } else if (board == &board_main && unit == 3 && index == 0) {
+        if (hat_present != !!value) {
+            qemu_log("kiln-u1: top cover %s\n", value ? "on" : "off");
+        }
+        hat_present = !!value;
     } else if (board == &board_main) {
         feeder_host(unit, index, value);
     }
@@ -1711,6 +1732,87 @@ static void feeders_init(void)
 }
 
 /****************************************************************
+ * The top cover's fans (its [purifier]): the exhaust fan (PA8, TIM1
+ * channel 1) and the inner fan (PA9, TIM1 channel 2, behind the G3 /
+ * activated carbon / H12 HEPA filter), both hardware PWM, inverted (the
+ * host sends 1 - speed), powered through PE15 (power_enable_pin, on while
+ * either runs). The inner fan's tachometer is PA6: 2 pulses a turn,
+ * Klipper's counter counts both edges. Without the cover nothing turns.
+ * Each fan's speed goes to the host (EV_FAN, unit the fan, value rpm).
+ ****************************************************************/
+
+#define EV_FAN        14        /* unit: 0 exhaust, 1 inner; value: rpm */
+#define TIM1_BASE     0x40012c00
+#define FAN_TAU       0.6       /* s, spin-up and run-down */
+#define FAN_EN_PORT   4
+#define FAN_EN_PIN    15
+typedef struct {
+    uint8_t pin;                /* on port A, its TIM1 channel's */
+    uint8_t ccr;                /* CCRx's offset */
+    int8_t tach_pin;            /* on port A, -1 none */
+    double rpm_max, rpm, turns;
+    uint32_t sent;
+} HatFan;
+static HatFan hat_fans[2] = {
+    { 8, 0x34, -1, 4200 },      /* exhaust */
+    { 9, 0x38, 6, 3600 },       /* inner */
+};
+static int64_t fans_t_last;
+
+static double fan_duty(HatFan *f)
+{
+    if (!hat_present || pin_mode(0, f->pin) != 2
+        || pin_mode(FAN_EN_PORT, FAN_EN_PIN) != 1
+        || !((gpio[FAN_EN_PORT].odr >> FAN_EN_PIN) & 1)) {
+        return 0;
+    }
+    uint32_t arr = store_get(TIM1_BASE + 0x2c) & 0xffff;
+    uint32_t ccr = store_get(TIM1_BASE + f->ccr) & 0xffff;
+    return CLAMP(1.0 - (double)ccr / (arr + 1), 0.0, 1.0);
+}
+
+static void fans_advance(void)
+{
+    if (board != &board_main) {
+        return;
+    }
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    double dt = (now - fans_t_last) / 1e9;
+    if (dt <= 0) {
+        return;
+    }
+    fans_t_last = now;
+    for (int i = 0; i < 2; i++) {
+        HatFan *f = &hat_fans[i];
+        double target = fan_duty(f) * f->rpm_max;
+        if (target == 0 && f->rpm < 1) {
+            f->rpm = 0;
+        } else {
+            double k = exp(-dt / FAN_TAU);
+            f->turns += (target * dt + (f->rpm - target) * FAN_TAU * (1 - k)) / 60;
+            f->rpm = target + (f->rpm - target) * k;
+        }
+        if (f->tach_pin >= 0) {
+            gpio_set_input(0, f->tach_pin, (long)floor(f->turns * 4) & 1);
+        }
+        uint32_t rpm = (uint32_t)lround(f->rpm);
+        if ((rpm == 0) != (f->sent == 0) || abs((int)rpm - (int)f->sent) >= 50) {
+            f->sent = rpm;
+            kiln_event(EV_FAN, i, 0, rpm);
+        }
+    }
+}
+
+static void fans_reset(void)
+{
+    fans_t_last = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    for (int i = 0; i < 2; i++) {
+        hat_fans[i].rpm = 0;
+        hat_fans[i].sent = UINT32_MAX;   /* the host hears it again */
+    }
+}
+
+/****************************************************************
  * bxCAN (CAN1 0x40006400, CAN2 0x40006800): the main board brings up
  * CAN2 on PB5/PB6. Nothing is on the bus: init and sleep requests are
  * acknowledged at once, the transmit mailboxes stay empty, nothing
@@ -1808,6 +1910,7 @@ static void kiln_u1_reset(void *opaque)
     if (board == &board_main) {
         docks_reset();
         feeders_reset();
+        fans_reset();
         motion_inputs();
     }
     for (int i = 0; i < 2; i++) {

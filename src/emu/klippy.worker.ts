@@ -34,7 +34,7 @@ export type HubLane = { lane: number; unit: number; present: boolean; loaded: bo
 // FLSun's 4.9, which has no Bluetooth)
 export type BleSetup = { adapter: boolean; kernel: string; present: boolean; weight: number };
 export type VdsSetup = { path: string; plugged: boolean; roomRh: number; rate: number; faults: string[] };
-export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup };
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean };
 
 export type ToWorker =
   | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bundle?: string; packages?: string[]; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
@@ -64,7 +64,9 @@ export type ToWorker =
   | { kind: 'vds-plug'; on: boolean }
   | { kind: 'vds-fault'; chamber: number; fault: string }
   | { kind: 'vds-room'; rh: number }
-  | { kind: 'vds-rate'; rate: number };
+  | { kind: 'vds-rate'; rate: number }
+  // the U1's top cover put on or taken off
+  | { kind: 'hat'; on: boolean };
 
 export type FromWorker =
   | { kind: 'stage'; text: string }
@@ -72,7 +74,7 @@ export type FromWorker =
   | { kind: 'response'; text: string }
   | { kind: 'status'; status: Record<string, Record<string, unknown>> }
   | { kind: 'exit'; result: string }
-  | { kind: 'world'; events: number[][]; tool: number; log: string[] }
+  | { kind: 'world'; events: number[][]; tool: number; log: string[]; fans?: number[] }
   | { kind: 'disk'; files: DiskFiles }
   // klippy's load: its work here and as charged to the host (-1: none), per printer second
   | { kind: 'load'; here: number; host: number }
@@ -107,6 +109,8 @@ let bleScale: ReturnType<typeof addBleScale> | null = null; // the Bluetooth sca
 let hub: ReturnType<typeof addLanetagHub> | null = null; // the LaneTag Hub (Peripherals)
 let ad5xCut: (() => void) | null = null; // the AD5X's cutter on its IFS's strand
 let vds: ReturnType<typeof addVds> | null = null; // the Flashforge VDS dryer (Peripherals)
+let u1World: U1World | null = null; // the Snapmaker U1's world (its top cover)
+let hatLater: boolean | null = null; // the top cover, set before the world is up
 let lastE: number | null = null; // the extruder's live position (mm), for the hub's strands
 let cameraOn: boolean | null = null; // a USB camera (null: not a Peripherals printer)
 // Kiln's runtime features, as its probe-features writes them at start and
@@ -231,7 +235,11 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   // the Snapmaker U1: its docks, coils and feeders between the boards (u1world.js)
   const u1Heads = [0, 1, 2, 3].map((i) => boards.find((x) => x.path === `/dev/kiln-u1-e${i}`)?.board);
   const u1 = u1Heads.every(Boolean) ? new U1World({ main: b, heads: u1Heads as KilnBoard[] }) : undefined;
-  if (u1) setInterval(() => post({ kind: 'world', events: [], tool: u1.heldTool(), log: u1.log.splice(0) }), 100);
+  if (u1) {
+    u1World = u1;
+    u1.setHat(hatLater ?? !!m.peripherals?.hat);
+    setInterval(() => post({ kind: 'world', events: [], tool: u1.heldTool(), log: u1.log.splice(0), fans: u1.fans.slice() }), 100);
+  }
   if (world) {
     setInterval(() => post({ kind: 'world', events: world.takeEboardEvents(), tool: world.heldTool(),
                              log: world.log.splice(0) }), 50);
@@ -391,6 +399,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     vds?.setFault(m.chamber, m.fault);
   } else if (m.kind === 'vds-room') {
     vds?.setRoomHumidity(m.rh);
+  } else if (m.kind === 'hat') {
+    hatLater = m.on;
+    u1World?.setHat(m.on);
   } else if (m.kind === 'vds-rate') {
     vds?.setRate(m.rate);
   } else if (m.kind === 'camera') {

@@ -170,6 +170,19 @@ export class PrinterScene {
     (this.model as { setPowered?: (on: boolean) => void } | null)?.setPowered?.(on);
   }
 
+  private hat = false;
+  private fans = [0, 0];
+  /** The U1's top cover (Peripherals): shown on the model or not */
+  setHat(on: boolean): void {
+    this.hat = on;
+    (this.model as { setHat?: (on: boolean) => void } | null)?.setHat?.(on);
+  }
+  /** The top cover's fans (rpm), for a model that shows them */
+  setFans(rpm: number[]): void {
+    this.fans = rpm.slice();
+    (this.model as { setFans?: (r: number[]) => void } | null)?.setFans?.(rpm);
+  }
+
   /** The IFS's channels (Peripherals), for a model that shows its spools */
   setLanes(lanes: { lane: number; unit?: number; loaded: boolean }[]): void {
     (this.model as { setLanes?: (l: typeof lanes) => void } | null)?.setLanes?.(lanes);
@@ -178,6 +191,8 @@ export class PrinterScene {
   private buildModel(m: PrinterModel): void {
     this.model = m;
     (m as { setPowered?: (on: boolean) => void }).setPowered?.(this.powered);
+    (m as { setHat?: (on: boolean) => void }).setHat?.(this.hat);
+    (m as { setFans?: (r: number[]) => void }).setFans?.(this.fans);
     this.nozzleY = m.nozzleY;
     this.bed = m.bed;
     this.beam = m.beam;

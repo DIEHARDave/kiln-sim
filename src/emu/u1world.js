@@ -11,11 +11,13 @@
 //     the head's filament switch PA1
 //   a head's EV_EXTRUDE (um its extruder moved): the main board's feeders,
 //     IN_VALUE unit 1, index the head
+//   EV_FAN (unit 0 the top cover's exhaust fan, 1 its inner fan; value
+//     rpm): for the page. The cover itself: IN_VALUE unit 3 index 0
 // Every board's events are read here: a ring nobody reads fills up.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
-const EV_TOOL = 10, EV_GAP = 11, EV_FILAMENT = 12, EV_EXTRUDE = 13;
+const EV_TOOL = 10, EV_GAP = 11, EV_FILAMENT = 12, EV_EXTRUDE = 13, EV_FAN = 14;
 const PRESSED = 0, IDLE = 3911 << 4;   // 16-bit levels (the board keeps 12)
 const ACTIVE = [1, 1], GRAB_VALID = [0, 3], FILAMENT_SWITCH = [0, 1];
 export const LANE_STATES = { out: 0, in: 1, loaded: 2, end: 3 };
@@ -33,11 +35,13 @@ export class U1World {
     this.active = heads.map(() => false);
     this.lanes = heads.map(() => false); // filament at each head's switch
     this.log = [];
+    this.fans = [0, 0];      // the top cover's fans (rpm): exhaust, inner
   }
 
   /** Before each run of the boards: the events since the last, through */
   update() {
     for (const [, type, unit, , value] of this.main.readEvents()) {
+      if (type === EV_FAN) { this.fans[unit] = value; continue; }
       const head = this.heads[unit];
       if (!head) continue;
       if (type === EV_TOOL) {
@@ -68,6 +72,12 @@ export class U1World {
    *  'loaded' to the nozzle, 'end' the spool run out (its end at the port) */
   setLane(lane, state) {
     this.main.setValue(2, lane, LANE_STATES[state]);
+  }
+
+  /** The top cover (Snapmaker's purifier) on the printer or not: the main
+   *  board senses it (PA7), its fans run only with it */
+  setHat(on) {
+    this.main.setValue(3, 0, on ? 1 : 0);
   }
 
   /** The SoC's power rails (lava_io): a board is reset when its rail comes back */

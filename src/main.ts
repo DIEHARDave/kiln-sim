@@ -31,7 +31,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, SLEIGH_PRINTERS, type PeripheralsView } from './peripherals';
+import { addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, SLEIGH_PRINTERS, HAT_PRINTERS, type PeripheralsView } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
@@ -965,7 +965,10 @@ Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer
 // the deltas' and the AD5X's (Kiln config), and the Creator 5's on Kiln OS's config (its VDS, a LaneTag reader)
 // the deltas' (Kiln config), and the Creator 5's on Kiln OS's config (its VDS)
 const periph = (delta && kilnConfig && boardProfile?.board) || (!delta && emulated && !klipperEngine && kilnConfig)
+  || HAT_PRINTERS.includes(profile.id)
   ? loadPeripherals(profile.id) : null;
+// the U1's top cover on the model from the start
+if (periph && HAT_PRINTERS.includes(profile.id)) scene.setHat(periph.hat);
 let periphView: PeripheralsView | null = null;
 let periphCard: Card | null = null;
 // Sleigh the Demons installed: its game takes the screen while it runs
@@ -1004,6 +1007,7 @@ if (periph) {
     setVdsFault: (chamber, fault) => session?.setVdsFault(chamber, fault),
     setVdsRoom: (rh) => session?.setVdsRoom(rh),
     setVdsRate: (rate) => session?.setVdsRate(rate),
+    setHat: (on) => { session?.setHat(on); scene.setHat(on); if (!on) scene.setFans([0, 0]); },
     server: serverReady,
   });
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera); });
@@ -1071,6 +1075,7 @@ if (delta && klippy && boardProfile?.board && !powerOff && (osBuild !== 'stock' 
         hub: hubSetup(periph, profile.id),
         ble: bleSetup(periph, profile.id),
         vds: vdsSetup(periph, profile.id),
+        hat: periph.hat,
       } : undefined,
       onHubLanes: (lanes, head) => { periphView?.hubLanes(lanes, head); scene.setLanes(lanes); },
       onVds: (v) => periphView?.vds(v),
@@ -1083,6 +1088,7 @@ if (delta && klippy && boardProfile?.board && !powerOff && (osBuild !== 'stock' 
       // the tool on the carriage (the U1's docks, u1world.js)
       onWorld: (w) => {
         delta.activeTool = w.tool;
+        if (w.fans) { periphView?.hatFans(w.fans); scene.setFans(w.fans); }
         for (const l of w.log) klippy.console(`world: ${l}`, 'response');
       },
     }).then((s) => {
@@ -1221,6 +1227,7 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
         reader: periph.reader ? { path: readerPath(periph), plugged: periph.plugged, tag: tagImage(periph.tag),
                                   bridge: periph.bridge, weight: periph.weight } : undefined,
         vds: vdsSetup(periph, profile.id),
+        hat: periph.hat,
       } : undefined,
       onVds: (v) => periphView?.vds(v),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
