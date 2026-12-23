@@ -1408,6 +1408,64 @@ static void host_value(int unit, int index, uint32_t value)
 }
 
 /****************************************************************
+ * The toolhead's extruder and its filament motion sensor
+ *
+ * The extruder (step PA8, dir PA9, enable !PB2; the head's TMC2209 sets
+ * the microsteps; rotation_distance 4.95, 200 full steps a turn) moves the
+ * filament. Snapmaker's "filament_motion_sensor" on PA1 is a presence
+ * switch read as an analog button (0-1504 ohm = filament there) with a
+ * runout timer behind it: it stays pressed while filament is loaded.
+ * Filament is always loaded for now; the counted travel is for runout
+ * and the feeders later.
+ ****************************************************************/
+
+#define EXT_STEP_PORT 0
+#define EXT_STEP_PIN  8
+#define EXT_DIR_PORT  0
+#define EXT_DIR_PIN   9
+#define EXT_EN_PORT   1
+#define EXT_EN_PIN    2
+#define EXT_MM_TURN   4.95
+#define FIL_SW_PORT   0
+#define FIL_SW_PIN    1
+
+static double filament_mm;      /* moved through the extruder */
+static uint64_t ext_steps;
+static long filament_logged;
+static bool filament_loaded = true;
+
+static void filament_switch_update(void)
+{
+    analog_level[FIL_SW_PORT][FIL_SW_PIN] = filament_loaded ? LEVEL_PRESSED : ANALOG_IDLE;
+}
+
+static void head_steps(int port, uint32_t old_odr)
+{
+    uint32_t changed = old_odr ^ gpio[port].odr;
+    if (port != EXT_STEP_PORT || !((changed >> EXT_STEP_PIN) & 1)
+        || pin_mode(port, EXT_STEP_PIN) != 1) {
+        return;
+    }
+    uint32_t chop = tmcu.reg[0x6c];
+    unsigned usteps = (tmcu.reg[0x00] >> 7) & 1 ? 256 >> MIN((chop >> 24) & 0xf, 8u) : 8;
+    bool dedge = (chop >> 29) & 1, on = (chop & 0xf) != 0;
+    bool rising = (gpio[port].odr >> EXT_STEP_PIN) & 1;
+    if ((!rising && !dedge) || pin_level(EXT_EN_PORT, EXT_EN_PIN) || !on) {
+        return;
+    }
+    int dir = pin_level(EXT_DIR_PORT, EXT_DIR_PIN);
+    filament_mm += (dir ? 1 : -1) * EXT_MM_TURN / (200.0 * usteps);
+    ext_steps++;
+    tmcu.reg[0x6a] = (tmcu.reg[0x6a] + (dir ? 1 : -1) * (int)(256 / usteps)) & 1023;
+    long tens = lround(floor(filament_mm / 10.0));
+    if (tens != filament_logged) {
+        filament_logged = tens;
+        qemu_log("kiln-u1: filament %.1f mm (%" PRIu64 " steps, 1/%u, dir %d)\n",
+                 filament_mm, ext_steps, usteps, dir);
+    }
+}
+
+/****************************************************************
  * bxCAN (CAN1 0x40006400, CAN2 0x40006800): the main board brings up
  * CAN2 on PB5/PB6. Nothing is on the bus: init and sleep requests are
  * acknowledged at once, the transmit mailboxes stay empty, nothing
@@ -1477,6 +1535,8 @@ static void motion_gpio(int port, uint32_t old_odr)
     if (board == &board_main) {
         spi_cs_changed(port, old_odr);
         motion_steps(port, old_odr);
+    } else {
+        head_steps(port, old_odr);
     }
     tmc_uart_gpio(port, old_odr);
 }
@@ -1592,6 +1652,8 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
         memory_region_init_io(&tmr5_mr, NULL, &tmr5_ops, NULL, "u1.tmr5", 0x400);
         memory_region_add_subregion_overlap(sys, TMR5_BASE, &tmr5_mr, 1);
         coil_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, coil_fire, NULL);
+        quiet_pins[EXT_STEP_PORT] |= 1u << EXT_STEP_PIN;
+        filament_switch_update();
     }
     memory_region_init_io(&iwdg_mr, NULL, &iwdg_ops, NULL, "u1.wdt", 0x400);
     memory_region_add_subregion_overlap(sys, IWDG_BASE, &iwdg_mr, 1);
