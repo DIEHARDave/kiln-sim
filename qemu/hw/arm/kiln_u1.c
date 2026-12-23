@@ -543,8 +543,76 @@ static const MemoryRegionOps iwdg_ops = {
 #define ANALOG_IDLE 3911
 static uint16_t analog_level[NPORTS][16];
 
+/*
+ * The heaters: a heater in a block (C1) that loses heat to the air (L)
+ * and warms the thermistor (C2) through G, as kiln_flsun.c's. The main
+ * board has the bed (PE9, thermistor PC2), the toolhead its hotend (PB5,
+ * thermistor PA2); NTC 100k beta 3950 to 3.3 V through 4.7k. The figures
+ * are the T1's for now, not fitted to the U1. The cavity sensor (PC0)
+ * follows the bed a tenth of the way above the room.
+ */
+#define AMBIENT_C 25.0
+typedef struct {
+    int heater_port, heater_pin, sensor_port, sensor_pin;
+    double power, c_block, c_sensor, g, loss;
+    double block, temp;
+    int64_t t_last;
+} Heater;
+static Heater heater;           /* this board's: the bed or the hotend */
+static const Heater bed_heater = { 4, 9, 2, 2, 300.0, 600.0, 60.0, 20.0, 2.4 };
+static const Heater hotend_heater = { 1, 5, 0, 2, 60.0, 5.33, 2.43, 0.526, 0.189 };
+#define CAVITY_PORT 2
+#define CAVITY_PIN  0
+
+static bool heater_on(Heater *h)
+{
+    return pin_mode(h->heater_port, h->heater_pin) == 1
+        && ((gpio[h->heater_port].odr >> h->heater_pin) & 1);
+}
+
+static void heaters_advance(void)
+{
+    Heater *h = &heater;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (!h->power || now <= h->t_last) {
+        return;
+    }
+    double dt = (now - h->t_last) * 1e-9;
+    double p = heater_on(h) ? h->power : 0.0;
+    int n = MAX(1, (int)ceil(dt / 0.05));
+    double h1 = dt / n;
+    for (int i = 0; i < n; i++) {
+        double flow = h->g * (h->block - h->temp);
+        h->block += h1 * (p - flow - h->loss * (h->block - AMBIENT_C)) / h->c_block;
+        h->temp += h1 * flow / h->c_sensor;
+    }
+    h->t_last = now;
+}
+
+static uint32_t ntc_level(double temp)
+{
+    double r = 100000.0 * exp(3950.0 * (1.0 / (temp + 273.15) - 1.0 / 298.15));
+    double v = r / (r + 4700.0);
+    return (uint32_t)lround(CLAMP(v, 0.0, 1.0) * 4095.0);
+}
+
+static void heaters_init(const Heater *h)
+{
+    heater = *h;
+    heater.block = heater.temp = AMBIENT_C;
+    heater.t_last = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
 static uint32_t analog_now(int port, int pin)
 {
+    if (heater.power && port == heater.sensor_port && pin == heater.sensor_pin) {
+        heaters_advance();
+        return ntc_level(heater.temp);
+    }
+    if (board == &board_main && port == CAVITY_PORT && pin == CAVITY_PIN) {
+        heaters_advance();
+        return ntc_level(AMBIENT_C + (heater.block - AMBIENT_C) * 0.1);
+    }
     return analog_level[port][pin];
 }
 
@@ -1403,9 +1471,6 @@ static bool tmc_uart_level(int port, int pin, int *level)
     return true;
 }
 
-static void heaters_advance(void)
-{
-}
 
 static void motion_gpio(int port, uint32_t old_odr)
 {
@@ -1513,6 +1578,7 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
     if (b == &board_main) {
         motion_init();
     }
+    heaters_init(b == &board_main ? &bed_heater : &hotend_heater);
     if (b == &board_main) {         /* Z: PB4, address 0 */
         tmcu.port = 1, tmcu.pin = 4, tmcu.addr = 0;
     } else {                        /* the extruder: PA15, address 3 */
