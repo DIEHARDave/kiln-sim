@@ -1497,8 +1497,9 @@ static void head_steps(int port, uint32_t old_odr)
  * Each lane's filament is its tip, in mm from the port: the head's
  * filament switch at PATH_SWITCH, the extruder's gears at PATH_GEARS.
  * The motor pushes the tip up to the gears; past them, only the head's
- * extruder moves it (its EV_EXTRUDE records, through the host). The tip
- * at the switch goes to the head as EV_FILAMENT.
+ * extruder moves it (its EV_EXTRUDE records, through the host), and what
+ * goes past the nozzle melts (the tip stays there, the wheels turn). The
+ * tip at the switch goes to the head as EV_FILAMENT.
  *
  * The host loads lanes with IN_VALUE unit 2 (index the lane; value 0
  * none, 1 put in at the port, 2 loaded to the nozzle) and moves them
@@ -1508,7 +1509,7 @@ static void head_steps(int port, uint32_t old_odr)
 
 #define PATH_SWITCH   1000.0
 #define PATH_GEARS    1002.0
-#define PATH_NOZZLE   1075.0
+#define PATH_NOZZLE   1060.0
 #define FEED_RPM_MAX  5000.0
 #define FEED_TAU      0.03      /* the motor's spin-up, s */
 #define FEED_RATIO    33.0      /* motor turns per wheel turn */
@@ -1572,7 +1573,7 @@ static void lane_move(int l, double mm)
     if (mm == 0) {
         return;
     }
-    ln->tip += mm;
+    ln->tip = MIN(ln->tip + mm, PATH_NOZZLE); /* past the nozzle it melts */
     ln->wheel += fabs(mm);
     double edges = ln->wheel * WHEEL_EDGES / WHEEL_MM;
     gpio_set_input(ln->wa_port, ln->wa_pin, (long)floor(edges) & 1);
