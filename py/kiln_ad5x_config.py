@@ -12,9 +12,8 @@
 #    /dev/kiln-ad5x-eboard);
 #  - [ad5x_weight] serial: the bed weighing board the page emulates
 #    (/dev/ad5x-weight, src/emu/ad5xweight.js);
-#  - [ifs] serial: the IFS isn't emulated yet; its link is a port no one
-#    answers (/dev/ad5x-ifs: none), so ifs.py finds no IFS, as on a
-#    printer with the IFS unplugged;
+#  - [ifs] serial: the IFS the page emulates on Flashforge's firmware
+#    (/dev/ad5x-ifs, src/emu/ad5xifs.js; gone with its cable out);
 #  - ad5x_resume.py writes its state in place, not in a thread.
 #
 # Kiln's extras for the AD5X (klipper/common/extras and klipper/ad5x/

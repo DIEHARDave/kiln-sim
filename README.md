@@ -416,8 +416,17 @@ behind its 24 V switch and steps the extruder. The X switch is on the
 toolhead board: the page sets it from the head's place on the main
 board (`src/emu/ad5xworld.js`), which also answers for the weighing
 board on its host UART (tare, read: the nozzle's push on the bed).
-Klippy runs Kiln OS's AD5X config (`py/kiln_ad5x_config.py`); the IFS
-isn't emulated yet (its link answers nothing: no IFS).
+Klippy runs Kiln OS's AD5X config (`py/kiln_ad5x_config.py`). The IFS
+is the one Kiln OS drives by default, on Flashforge's firmware
+(`src/emu/ad5xifs.js`: lanetag_hub.js's IFS unit on the printer's own
+port, for ifs.py's serial mode): a strand fed to the head reads on the
+head's filament sensor (the toolhead board's ADC on PA3), and the
+extruder carries the strand in its gears. The Peripherals card has its
+cable and its four spools. The cutter is the lever at the frame's front
+left (`src/emu/ad5xworld.js`): the head pushes it in from x 1 to its
+bottom at x -2, its Hall sensor (eboard PA2) follows, and at the bottom
+the blade cuts the strand 25 mm past the head's sensor, so the IFS's
+stock 60 mm pull clears it. KILN_CUT_CALIBRATE finds that bottom.
 `?engine=emulated&printer=ad5x`.
 
 Natively: run each board with `KILN_VCLOCK=<file> -icount

@@ -14,6 +14,7 @@ import { readDisk, writeDisk, type DiskFiles } from './disk';
 import { addPn532 } from './pn532.js';
 import { addBleScale } from './blescale.js';
 import { addLanetagHub } from './lanetag_hub.js';
+import { addAd5xIfs } from './ad5xifs.js';
 import { addVds } from './vds.js';
 
 type TagImage = { uid: number[]; memory: Uint8Array };
@@ -22,7 +23,8 @@ type TagImage = { uid: number[]; memory: Uint8Array };
 // card reader (a PN532 on /dev/ttyUSB0), plugged in or not, a tag on it;
 // a LaneTag Hub (on /dev/ttyACM0) with its IFS units: their spools, which
 // are powered
-export type HubSetup = { path: string; plugged: boolean; units: number; spools: number[]; powered: boolean[] };
+// direct: the printer's own IFS on its port (the AD5X's, src/emu/ad5xifs.js), no hub
+export type HubSetup = { path: string; plugged: boolean; units: number; spools: number[]; powered: boolean[]; direct?: boolean };
 export type HubLane = { lane: number; unit: number; present: boolean; loaded: boolean; tip: number; state: number; chan: number };
 // (bridge: a LaneTag Bridge, a PN532 with a scale: grams on it); a
 // Bluetooth scale near the printer (src/emu/blescale.js, read by LaneTag's
@@ -102,6 +104,7 @@ let reader: ReturnType<typeof addPn532> | null = null; // the card reader (Perip
 let readerLater: { plugged?: boolean; tag?: TagImage | null; grams?: number } = {}; // ... before it is there
 let bleScale: ReturnType<typeof addBleScale> | null = null; // the Bluetooth scale (Peripherals)
 let hub: ReturnType<typeof addLanetagHub> | null = null; // the LaneTag Hub (Peripherals)
+let ad5xCut: (() => void) | null = null; // the AD5X's cutter on its IFS's strand
 let vds: ReturnType<typeof addVds> | null = null; // the Flashforge VDS dryer (Peripherals)
 let lastE: number | null = null; // the extruder's live position (mm), for the hub's strands
 let cameraOn: boolean | null = null; // a USB camera (null: not a Peripherals printer)
@@ -162,7 +165,19 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   }
   const b = board;
   const hs = m.peripherals?.hub;
-  if (hs) {
+  if (hs?.direct) {
+    // the AD5X's IFS: a strand at the head's filament sensor reads below
+    // 0.30 of full scale on the toolhead board's PA3 (ifs.cfg), none mid-scale
+    const eb = boards.find((x) => x.path === '/dev/kiln-ad5x-eboard')?.board;
+    const head = (present: boolean) => eb?.setAnalog(0, 3, present ? 13107 : 32768);
+    const ifs = addAd5xIfs(py.FS, hs.path, 44, { loaded: hs.spools[0], clock: () => b.parkTime() / 1e9, onHead: head });
+    ad5xCut = () => ifs.cut();
+    hub = ifs;
+    hub.setUnit(1, hs.powered[0] !== false);
+    head(false);
+    hub.plug(hs.plugged);
+    setInterval(() => post({ kind: 'hub-lanes', lanes: hub!.lanes(), head: hub!.head }), 500);
+  } else if (hs) {
     // the hub's multiplexer is its firmware's (public/hub/, hub/build.sh)
     const wasm = await WebAssembly.compile(await (await fetch(new URL('/hub/lanetag-hub.wasm', m.origin))).arrayBuffer());
     // a strand reaching the toolhead trips the T1's runout switch (!PE7:
@@ -210,6 +225,8 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const ad5xEboard = boards.find((x) => x.path === '/dev/kiln-ad5x-eboard')?.board;
   const ad5x = ad5xEboard ? new Ad5xWorld({ main: b, eboard: ad5xEboard }) : undefined;
   if (ad5x) addAd5xWeight(py.FS, '/dev/ad5x-weight', 43, () => ad5x.load());
+  // the cutter's blade through the IFS's strand
+  if (ad5x) ad5x.onCut = () => ad5xCut?.();
   if (world) {
     setInterval(() => post({ kind: 'world', events: world.takeEboardEvents(), tool: world.heldTool(),
                              log: world.log.splice(0) }), 50);

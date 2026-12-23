@@ -16,11 +16,22 @@
 // the probe line when the nozzle is 0.05 mm into the plate (motor angle 2
 // is z); the reading follows, 2 kg a mm, about what a hand press gave
 // (660-1800 g) at the trip point. Its raw count is 56 a gram over 8709000.
+//
+// The cutter: a lever at the left of the frame, in front (Kiln OS ifs.cfg
+// cut_gcode: the head goes to y cut_y_offset - 7.5, then left to x
+// cut_x_offset - 2.5, unit.cfg's offsets 0). The head pushes it in from
+// x 1 and it bottoms out at x -2, where the blade has gone through the
+// strand (onCut). Its Hall sensor (eboard:PA2, ad5x.cfg's
+// KILN_CUT_CALIBRATE) reads mid-scale at rest and falls as the lever goes
+// in, flat past the bottom.
 
 const EAGAIN = 6, POLLIN = 1, POLLOUT = 4;
 const X_SWITCH = { port: 0, pin: 15 };
 const X_SWITCH_AT = 220;
 const RAW_ZERO = 8709000, RAW_PER_GRAM = 56, GRAMS_PER_MM = 2000;
+const KNIFE_HALL = { port: 0, pin: 2 };
+const LEVER_FROM = 1, LEVER_BOTTOM = -2, LEVER_Y = 0;
+const HALL_REST = 32768, HALL_IN = 13107;
 
 export class Ad5xWorld {
   /**
@@ -30,6 +41,10 @@ export class Ad5xWorld {
     this.main = main;
     this.eboard = eboard;
     this.xPressed = null;
+    this.hall = null;
+    this.cut = false;
+    /** @type {(() => void) | null} the blade went through (the IFS's strand) */
+    this.onCut = null;
     this.log = [];
   }
 
@@ -45,6 +60,29 @@ export class Ad5xWorld {
       this.xPressed = pressed;
       this.eboard.setInput(X_SWITCH.port, X_SWITCH.pin, pressed ? 0 : 1);
     }
+    this.knife();
+  }
+
+  /** The cutter lever: how far the head has it in, 0 to 1 */
+  lever() {
+    const [x, y] = this.position();
+    if (y > LEVER_Y || x >= LEVER_FROM) return 0;
+    return Math.min(1, (LEVER_FROM - x) / (LEVER_FROM - LEVER_BOTTOM));
+  }
+
+  knife() {
+    const k = this.lever();
+    const hall = Math.round(HALL_REST + (HALL_IN - HALL_REST) * k);
+    if (hall !== this.hall) {
+      this.hall = hall;
+      this.eboard.setAnalog(KNIFE_HALL.port, KNIFE_HALL.pin, hall);
+    }
+    const bottomed = k >= 1;
+    if (bottomed && !this.cut) {
+      this.log.push('cutter: cut');
+      this.onCut?.();
+    }
+    this.cut = bottomed;
   }
 
   /** grams on the bed now (the nozzle's push) */
