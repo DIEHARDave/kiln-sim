@@ -30,7 +30,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, SLEIGH_PRINTERS, VDS_PRINTERS, type PeripheralsView } from './peripherals';
+import { addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, SLEIGH_PRINTERS, VDS_PRINTERS, type PeripheralsView } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
@@ -886,15 +886,17 @@ if (periph?.sleigh && SLEIGH_PRINTERS.includes(profile.id)) {
     });
   });
 }
+// a Peripherals or Add-ons change restarts the printer: not mid-print unless asked
+function periphCanRestart(): boolean {
+  const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
+  return !(state === 'printing' || state === 'paused')
+    || confirm('A print is running. This restarts the printer and ends it. Go on?');
+}
 if (periph) {
   periphCard = cards.add('peripherals', 'Peripherals', ICONS.peripherals);
   periphView = peripheralsCard(periphCard, periph, {
     printer: profile.id,
-    canRestart: () => {
-      const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
-      return !(state === 'printing' || state === 'paused')
-        || confirm('A print is running. This restarts the printer and ends it. Go on?');
-    },
+    canRestart: periphCanRestart,
     plug: (on) => session?.plugReader(on),
     setTag: (tag) => session?.setTag(tag),
     setWeight: (grams) => session?.setWeight(grams),
@@ -910,6 +912,9 @@ if (periph) {
     server: serverReady,
   });
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera); });
+  // Kiln OS plugins (add-ons) the printer can run here
+  if (SLEIGH_PRINTERS.includes(profile.id))
+    addonsCard(cards.add('addons', 'Add-ons', ICONS.addons), periph, { printer: profile.id, canRestart: periphCanRestart });
 }
 
 // The stock host's USB stick (server/stock/media.py), where this printer has

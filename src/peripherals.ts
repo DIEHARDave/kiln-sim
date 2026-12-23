@@ -25,7 +25,7 @@
 // here), and which kernel the pad runs: mainline has Bluetooth, FLSun's 4.9
 // none. Both restart the printer; switching the scale on and off and the
 // weight on its pan are live.
-// And a Kiln OS plugin with a screen of its own: Sleigh the Demons
+// The Add-ons card (addonsCard, same saved state): Kiln OS plugins. Sleigh the Demons
 // (kilnos-labs/kiln-sleigh, plugin "sleigh"), its macros (plugin.cfg) in
 // the printer's config, its Moonraker part and its game in server/ (the
 // game takes the Screen card while it runs: src/sleighscreen.ts). Adding it
@@ -270,7 +270,6 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
     }
     if (state.camera) parts.push('camera');
-    if (state.sleigh && SLEIGH_PRINTERS.includes(h.printer)) parts.push('Sleigh the Demons');
     if (state.vds && VDS_PRINTERS.includes(h.printer)) parts.push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
     if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
@@ -329,20 +328,6 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       }, 'Level switch'),
       'The Z probe. Unplugged, Kiln OS turns probing off (_KILN_PROBE enabled: False, as in local.cfg): '
       + 'probe moves and new meshes are refused, PRINT_START prints on the saved default mesh. Changing it restarts the printer');
-  }
-
-  // a plugin with its own screen
-  if (SLEIGH_PRINTERS.includes(h.printer)) {
-    row('Sleigh the Demons', seg([['off', 'Not installed'], ['on', 'Installed']],
-      () => (state.sleigh ? 'on' : 'off'), (v) => {
-        if ((v === 'on') === state.sleigh || !h.canRestart()) return;
-        state.sleigh = v === 'on';
-        save(h.printer, state);
-        location.reload();
-      }, 'Sleigh the Demons'),
-      'The Kiln OS plugin (kilnos-labs/kiln-sleigh): a Christmas game on the printer\'s screen with a phone as the gamepad. '
-      + 'Start it with SLEIGH_START; it takes the Screen card until it ends. Its Moonraker part and game run in server/. '
-      + 'Changing it restarts the printer');
   }
 
   // the Creator 5: the VDS in its socket, nothing else here
@@ -687,4 +672,48 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     };
     paint();
   }
+}
+
+/**
+ * The Add-ons card: Kiln OS plugins installed on the printer (the plugin
+ * catalog's add-ons), kept with the Peripherals card's state. Each one
+ * changes klippy's config: picking one restarts the printer
+ */
+export function addonsCard(card: Card, state: PeripheralState,
+                           h: Pick<PeripheralsHooks, 'printer' | 'canRestart'>): void {
+  const body = card.body;
+  body.classList.add('periph');
+  card.setStatus(state.sleigh ? 'Sleigh the Demons' : 'none');
+  const r = document.createElement('div');
+  r.className = 'set-row';
+  const l = document.createElement('span');
+  l.className = 'set-label';
+  l.textContent = 'Sleigh the Demons';
+  const seg = document.createElement('span');
+  seg.className = 'card-seg';
+  seg.setAttribute('role', 'radiogroup');
+  seg.setAttribute('aria-label', 'Sleigh the Demons');
+  for (const [v, text] of [['off', 'Not installed'], ['on', 'Installed']]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.v = v;
+    b.textContent = text;
+    b.setAttribute('role', 'radio');
+    const on = (v === 'on') === state.sleigh;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', String(on));
+    b.addEventListener('click', () => {
+      if ((v === 'on') === state.sleigh || !h.canRestart()) return;
+      state.sleigh = v === 'on';
+      save(h.printer, state);
+      location.reload();
+    });
+    seg.appendChild(b);
+  }
+  const n = document.createElement('small');
+  n.textContent = 'The Kiln OS plugin (kilnos-labs/kiln-sleigh): a Christmas game on the printer\'s screen with a phone as the gamepad. '
+    + 'Start it with SLEIGH_START; it takes the Screen card until it ends. Its Moonraker part and game run in server/. '
+    + 'Changing it restarts the printer';
+  r.append(l, seg, n);
+  body.appendChild(r);
 }
