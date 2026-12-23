@@ -13,7 +13,7 @@ type Vec4 = [number, number, number, number];
 type Vec3 = [number, number, number];
 // a line is laid when the filament has advanced and the nozzle moved this far
 const LAY_MIN_E_MM = 0.002, LAY_MIN_XY_MM = 0.25;
-type EmuDeposit = { from: Vec3; to: Vec3; move: { printTime: number; endTime: number; positionAt: () => { pos: Vec4 } } };
+type EmuDeposit = { from: Vec3; to: Vec3; tool?: number; move: { printTime: number; endTime: number; positionAt: () => { pos: Vec4 } } };
 
 /** What EmulatedDelta reads of the board (KilnBoard) */
 interface DeltaBoard {
@@ -119,6 +119,7 @@ export class EmulatedDelta {
       this.deposits.push({
         from: [this.layFrom[0], this.layFrom[1], this.layFrom[2]],
         to: [to[0], to[1], to[2]],
+        ...(this.activeTool >= 0 ? { tool: this.activeTool } : {}),
         move: { printTime: t, endTime: t, positionAt: () => ({ pos: to }) },
       });
     }

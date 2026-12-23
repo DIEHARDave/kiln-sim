@@ -551,8 +551,12 @@ static uint16_t analog_level[NPORTS][16];
  * and warms the thermistor (C2) through G, as kiln_flsun.c's. The main
  * board has the bed (PE9, thermistor PC2), the toolhead its hotend (PB5,
  * thermistor PA2); NTC 100k beta 3950 to 3.3 V through 4.7k. The figures
- * are the T1's for now, not fitted to the U1. The cavity sensor (PC0)
- * follows the bed a tenth of the way above the room.
+ * are the T1's, but the hotend's power and loss: Snapmaker's config holds
+ * a docked head at half power (idle_hold_max_power: 0.5) and heats it to
+ * print temperature there, so half power must hold well above 205 C
+ * (70 W, 0.16 W/K: about 244 C; the T1's 60 W, 0.189 W/K stopped near
+ * 190 C and klippy's verify_heater shut the printer down). The cavity
+ * sensor (PC0) follows the bed a tenth of the way above the room.
  */
 #define AMBIENT_C 25.0
 typedef struct {
@@ -563,7 +567,7 @@ typedef struct {
 } Heater;
 static Heater heater;           /* this board's: the bed or the hotend */
 static const Heater bed_heater = { 4, 9, 2, 2, 300.0, 600.0, 60.0, 20.0, 2.4 };
-static const Heater hotend_heater = { 1, 5, 0, 2, 60.0, 5.33, 2.43, 0.526, 0.189 };
+static const Heater hotend_heater = { 1, 5, 0, 2, 70.0, 5.33, 2.43, 0.526, 0.16 };
 #define CAVITY_PORT 2
 #define CAVITY_PIN  0
 
