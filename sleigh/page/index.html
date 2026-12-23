@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Sleigh the Demons on the simulator's touchscreen (sleigh/README.md).
+     Copyright (C) 2026  Hunter Laux. SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Sleigh the Demons</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      #view { display: block; width: 100%; height: 100%; image-rendering: pixelated; outline: none; touch-action: none; }
+      #note { position: absolute; inset: 0; display: grid; place-content: center; margin: 0; text-align: center;
+        color: #e5e9f0; font: 600 20px/1.5 system-ui, sans-serif; pointer-events: none; }
+      #note:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" width="320" height="200" tabindex="0" aria-label="Sleigh the Demons, a snowball fight. Arrow keys walk and turn, Ctrl throws, Space opens doors, Enter chooses, Escape is the menu."></canvas>
+    <p id="note" role="status">Loading the sleigh…</p>
+    <script src="audio.js"></script>
+    <script type="module" src="player.js"></script>
+  </body>
+</html>

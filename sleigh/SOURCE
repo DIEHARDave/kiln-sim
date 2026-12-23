@@ -1,0 +1,10 @@
+# The game: Sleigh the Demons, from kilnos-labs/kiln-sleigh at this commit.
+# build.sh builds its sources; vite.sleigh.ts serves the files listed here
+# (path, sha256), fetched from the same commit and checked.
+commit c17601814b51d80a148c9b6c772403456876e1f6
+file data/sleigh.wad ca9c6f8f609d5830e6bd8b1c31b8515b879d8cc1d818c98710141f0e8f0d6f44
+file source/game/web/audio.js 89f222c6246d69434c590e9f266636b1311c9d271afd5f605368925bd6661261
+file source/game/web/gpl-2.0.txt 8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643
+file source/game/web/freedoom-copying.txt dfc55d9a9d696a89fd512c55e0e8645e81bd867726e2d384d22101fffbf9d55a
+file source/game/web/freedoom-credits.txt c86c0e1dfa1de723043a613b249de26db0a911238b4ef226201085e034b0d8a3
+file source/game/CREDITS.md 5f2768c09763ba16eaf76267569ed5d0742b6f5c98ecbbcc1502cdaa76ee4c05

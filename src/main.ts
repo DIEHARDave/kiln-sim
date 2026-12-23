@@ -26,6 +26,8 @@ import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
 import { helixSupported } from './helix/helixscreen';
 import { ensureIsolated, isolationReloadPending } from './coi';
+import { isChristmas } from './xmas/season';
+import { showSleigh } from './xmas/sleigh';
 
 const SPEEDS = [1, 5, 20, 100];
 
@@ -117,6 +119,13 @@ if (params.has('debug'))
     return btoa(s);
   };
 scene.setPrinter(emu ? (emu as unknown as SimPrinter) : printer);
+// Christmas week (?xmas=1 any day, ?xmas=0 never): snow and lights around the
+// printer, and a snowball fight on its touchscreen (below)
+const christmas = isChristmas(new Date(), params.get('xmas'));
+if (christmas) {
+  document.body.classList.add('christmas');
+  scene.setChristmas(matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
 printer.onReset = () => scene.resetPart();
 
 const screenHost = document.getElementById('screen') as HTMLElement;
@@ -337,6 +346,8 @@ requestAnimationFrame(frame);
 // for the console and tests
 Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, klippy } });
 
+// What the touchscreen shows besides the sim's own panel, once it may
+let printerScreen: () => void = () => {};
 // Kiln OS's Klipper: the boards, klippy and the printer in a worker
 if (klipperEngine && emu && klippy && !reloading) {
   const log = (s: string) => console.log('[klippy]', s);
@@ -366,7 +377,10 @@ if (klipperEngine && emu && klippy && !reloading) {
   let printTime = 0;
   klippy.time = () => (printTime = Math.max(printTime, emu.time));
   klippy.connect(ksession.gcode, ksession.addFile);
-  if (screenParam === 'helix') void showHelix(ksession);
+  if (screenParam === 'helix') {
+    const s = ksession;
+    printerScreen = () => void showHelix(s);
+  }
   for (const [name, text] of [['quick_cube_10mm.gcode', calibrationCube(cx, cy, 10, 3)],
                               ['calibration_cube_20mm.gcode', calibrationCube(cx, cy, 20, 20)]] as const)
     void klippy.call('server.files.upload', { filename: name, text });
@@ -374,6 +388,20 @@ if (klipperEngine && emu && klippy && !reloading) {
   // no JSPI here: the simulated printer, and why
   panel.notify("This browser can't run Kiln OS's Klipper and HelixScreen (they need WebAssembly JSPI: Chrome 137 or later, Edge). Showing the simulated printer.");
 }
+
+// In Christmas week the game has the touchscreen first (not when the page
+// was asked for a certain screen, and not before the isolation reload);
+// HelixScreen starts when it ends, so the two never run at once
+if (christmas && !params.has('screen') && !reloading) {
+  showSleigh({
+    host: screenHost,
+    note: document.querySelector('.screen-note'),
+    onEnd: (failed) => {
+      if (failed) panel.notify("The Christmas game didn't start. Here is the printer's screen.");
+      printerScreen();
+    },
+  });
+} else printerScreen();
 
 // Kiln's HelixScreen on the touchscreen (the default with the Klipper
 // engine; ?screen=sim leaves it out): its canvas takes the bezel; the sim's own panel (speed, printer)

@@ -2,6 +2,7 @@
 import { defineConfig, configDefaults } from 'vitest/config';
 import { resolve } from 'node:path';
 import { pyodideDev } from './vite.pyodide';
+import { sleigh } from './vite.sleigh';
 
 // The emulator page runs QEMU compiled to wasm on threads over shared
 // memory, so the pages must be cross-origin isolated (SharedArrayBuffer).
@@ -13,7 +14,7 @@ const isolation = {
 
 export default defineConfig({
   // Pyodide for the Klipper engine without a staged public/pyodide/
-  plugins: [pyodideDev()],
+  plugins: [pyodideDev(), sleigh()],
   server: { headers: isolation },
   preview: { headers: isolation },
   // the workers import modules (the boards, Pyodide) at run time

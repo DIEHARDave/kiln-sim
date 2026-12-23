@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Deposit, SimPrinter } from '../sim/printer';
 import { Creator5Model } from './creator5';
+import { Christmas } from '../xmas/snow';
 
 const LINE_W = 0.45;
 const LINE_H = 0.2;
@@ -48,6 +49,8 @@ export class PrinterScene {
   private printer!: SimPrinter;
   private model: Creator5Model | null = null; // a printer-specific model
   private userMoved = false; // the camera was moved by the user
+  private christmas: Christmas | null = null; // Christmas week's snow and lights
+  private christmasStill: boolean | null = null; // null: not Christmas week
   private nozzleY = 0;
   // extruded lines
   private lines!: THREE.InstancedMesh;
@@ -92,6 +95,24 @@ export class PrinterScene {
     this.build();
     this.resetPart();
     this.frameCamera();
+    this.dressUp();
+  }
+
+  /** Christmas week: snow and lights around the printer (still: they don't move) */
+  setChristmas(still: boolean): void {
+    this.christmasStill = still;
+    this.dressUp();
+  }
+
+  private dressUp(): void {
+    if (this.christmas) {
+      this.scene.remove(this.christmas.root);
+      this.christmas.dispose();
+      this.christmas = null;
+    }
+    if (this.christmasStill === null || !this.printer) return;
+    this.christmas = new Christmas(this.root, this.christmasStill);
+    this.scene.add(this.christmas.root);
   }
 
   private mat(color: number, extra: Partial<THREE.MeshStandardMaterialParameters> = {}) {
@@ -368,6 +389,7 @@ export class PrinterScene {
       this.pulleys[1].rotation.y = b;
     }
     if (!this.model) this.updateBelts(pos[0], pos[1]);
+    this.christmas?.update(dt);
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   }

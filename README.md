@@ -32,6 +32,10 @@ localhost); where neither works the sim's own touchscreen takes its place.
   printer and the simulation speed at load; the touchscreen's Settings
   change both.
 
+In Christmas week (December 20 to 26) it snows, and the touchscreen starts
+with a snowball fight (`sleigh/`). `?xmas=1` shows it any day, `?xmas=0`
+never.
+
 ## What is simulated (`?engine=sim`)
 
 - **Motion** (`src/sim/planner.ts`): Klipper's model. Trapezoid moves,

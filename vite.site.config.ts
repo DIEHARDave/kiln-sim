@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { pyodideAssets } from './vite.pyodide';
+import { sleigh } from './vite.sleigh';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -27,6 +28,7 @@ export default defineConfig({
   },
   plugins: [
     pyodideAssets(),
+    sleigh(),
     {
       // the service worker for cross-origin isolation (src/coi.ts) at the
       // base, and HelixScreen's build (public/helix/: py/stage_helix.sh, or

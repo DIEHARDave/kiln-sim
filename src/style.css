@@ -323,3 +323,30 @@ body.dropping::after {
 .helix-screen { display: block; width: 800px; height: 480px; outline: none; image-rendering: pixelated; }
 .helix-screen[hidden] { display: none; }
 .screen-toggle { margin-top: 10px; }
+
+/* Christmas week (src/xmas/) */
+.sleigh-screen { display: block; width: 800px; height: 480px; border: 0; background: #000; }
+.sleigh-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 760px; }
+.sleigh-bar p { flex: 1 0 100%; margin: 0; text-align: center; color: var(--ink-2); font-size: 13px; }
+.sleigh-bar a { color: var(--accent); }
+.sleigh-bar button {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(22, 26, 32, 0.82);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sleigh-bar button:hover { background: rgba(40, 46, 56, 0.9); }
+.sleigh-bar button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+/* a string of lights under the header */
+.christmas .top {
+  border-bottom-color: #1b5e34;
+  background:
+    radial-gradient(circle 4px at 14px 100%, #e53935 98%, transparent) 0 0 / 112px 100%,
+    radial-gradient(circle 4px at 42px 100%, #ffb300 98%, transparent) 0 0 / 112px 100%,
+    radial-gradient(circle 4px at 70px 100%, #43a047 98%, transparent) 0 0 / 112px 100%,
+    radial-gradient(circle 4px at 98px 100%, #1e88e5 98%, transparent) 0 0 / 112px 100%;
+}
