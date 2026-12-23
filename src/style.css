@@ -875,6 +875,22 @@ body.dropping::after {
   gap: 6px;
   justify-self: start;
 }
+.periph-vds {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-self: start;
+}
+.periph-vds-ch {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.periph-vds-ch b {
+  min-width: 78px;
+}
 .periph-ifs {
   display: flex;
   gap: 6px;

@@ -5,7 +5,7 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 import { KilnBoard, LOCKSTEP } from './kilnboard.js';
-import type { FromWorker, HubLane, Peripherals, ToWorker } from './klippy.worker';
+import type { FromWorker, HubLane, Peripherals, ToWorker, VdsView } from './klippy.worker';
 import type { Status } from '../sim/moonraker';
 import type { DiskFiles } from './disk';
 
@@ -24,6 +24,7 @@ export interface SessionOptions {
   peripherals?: Peripherals;   // the Peripherals card's: config and card reader
   onTagWrite?: (tag: { uid: number[]; memory: Uint8Array }) => void; // klippy wrote the reader's tag
   onHubLanes?: (lanes: HubLane[], head: boolean) => void; // the LaneTag Hub's lanes, twice a second
+  onVds?: (v: VdsView) => void; // the VDS dryer's chambers, twice a second
   onStage?: (s: string) => void;
   onKlippyLoad?: (here: number, host: number) => void; // klippy's load (klippyhost.js)
   onLog?: (s: string) => void;
@@ -60,6 +61,14 @@ export interface Session {
   setHubSpool(lane: number, on: boolean): void;
   /** One of the hub's IFS units powered or not */
   setHubUnit(unit: number, on: boolean): void;
+  /** The VDS dryer plugged in or out (Peripherals) */
+  plugVds(on: boolean): void;
+  /** A VDS chamber's fault (src/emu/vds.js FAULTS, '' none) */
+  setVdsFault(chamber: number, fault: string): void;
+  /** The room's humidity (%) around the VDS */
+  setVdsRoom(rh: number): void;
+  /** The VDS's clock against the printer's (1: real time) */
+  setVdsRate(rate: number): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
 }
@@ -98,6 +107,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'load') o.onKlippyLoad?.(m.here, m.host);
     else if (m.kind === 'reader-write') o.onTagWrite?.(m.tag);
     else if (m.kind === 'hub-lanes') o.onHubLanes?.(m.lanes, m.head);
+    else if (m.kind === 'vds') o.onVds?.(m.view);
   };
   let onDisk: ((f: DiskFiles) => void) | null = null;
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
@@ -121,6 +131,10 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     plugHub: (on) => send({ kind: 'hub-plug', on }),
     setHubSpool: (lane, on) => send({ kind: 'hub-spool', lane, on }),
     setHubUnit: (unit, on) => send({ kind: 'hub-unit', unit, on }),
+    plugVds: (on) => send({ kind: 'vds-plug', on }),
+    setVdsFault: (chamber, fault) => send({ kind: 'vds-fault', chamber, fault }),
+    setVdsRoom: (rh) => send({ kind: 'vds-room', rh }),
+    setVdsRate: (rate) => send({ kind: 'vds-rate', rate }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

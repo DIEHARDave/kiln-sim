@@ -30,7 +30,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, type PeripheralsView } from './peripherals';
+import { bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, VDS_PRINTERS, type PeripheralsView } from './peripherals';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
 
@@ -867,7 +867,9 @@ Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer
 // The Peripherals card (Kiln OS's config on an emulated delta: the card
 // reader's plugin is Kiln's lanetag_klipper, the hub's AFC is set up as on
 // a real T1)
-const periph = delta && kilnConfig && deltaProfile?.board ? loadPeripherals(profile.id) : null;
+// the deltas' (Kiln config), and the Creator 5's on Kiln OS's config (its VDS)
+const periph = (delta && kilnConfig && deltaProfile?.board) || (!delta && emulated && !klipperEngine && kilnConfig && VDS_PRINTERS.includes(profile.id))
+  ? loadPeripherals(profile.id) : null;
 let periphView: PeripheralsView | null = null;
 let periphCard: Card | null = null;
 if (periph) {
@@ -887,6 +889,10 @@ if (periph) {
     plugHub: (on) => session?.plugHub(on),
     setHubSpool: (lane, on) => session?.setHubSpool(lane, on),
     setHubUnit: (unit, on) => session?.setHubUnit(unit, on),
+    plugVds: (on) => session?.plugVds(on),
+    setVdsFault: (chamber, fault) => session?.setVdsFault(chamber, fault),
+    setVdsRoom: (rh) => session?.setVdsRoom(rh),
+    setVdsRate: (rate) => session?.setVdsRate(rate),
     server: serverReady,
   });
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera); });
@@ -949,8 +955,10 @@ if (delta && klippy && deltaProfile?.board && !powerOff) {
         camera: periph.camera,
         hub: hubSetup(periph, profile.id),
         ble: bleSetup(periph, profile.id),
+        vds: vdsSetup(periph, profile.id),
       } : undefined,
       onHubLanes: (lanes, head) => periphView?.hubLanes(lanes, head),
+      onVds: (v) => periphView?.vds(v),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: (s) => console.log('[klippy]', s),
@@ -1079,6 +1087,9 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
       disk,
       bridge,
       printerName: `${profile.name} (sim)`,
+      // the Peripherals card's: the VDS in its socket
+      peripherals: periph ? { cfg: peripheralsConfig(periph, profile.id), vds: vdsSetup(periph, profile.id) } : undefined,
+      onVds: (v) => periphView?.vds(v),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: log,

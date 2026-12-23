@@ -72,6 +72,23 @@ if [ -d "$LANETAG/python/lanetag" ]; then
 else
     echo "no lanetag-klipper at $LANETAG: the card reader has no plugin"
 fi
+# ff-vds (the Flashforge VDS dryer's plugin), where Kiln OS installs it,
+# for the Peripherals card's VDS: its package as it is, and this
+# simulator's entry point (py/kiln_ffvds.py) in klippy's extras
+FFVDS=${FFVDS:-$HOME/workspace/ff-vds}
+if [ -d "$FFVDS/python/ffvds" ]; then
+    P=$T/data/ad5x/plugins/ff-vds
+    mkdir -p "$P"
+    (cd "$FFVDS" && find python -name __pycache__ -prune -o -type f -print | cpio -pdm --quiet "$P")
+    cp "$FFVDS/plugin.json" "$FFVDS/ff-vds.cfg" "$P/"
+    cp "$HERE/kiln_ffvds.py" "$T/home/pyodide/"
+    printf '%s\n' '# ff-vds in the simulator: py/kiln_ffvds.py' \
+        'def load_config(config):' '    import kiln_ffvds' \
+        '    return kiln_ffvds.load_config(config)' > "$T/klippy/extras/ff_vds.py"
+    echo "ff-vds $(jq -r .version "$FFVDS/plugin.json") from $FFVDS"
+else
+    echo "no ff-vds at $FFVDS: the VDS has no plugin"
+fi
 # The LaneTag Hub on a T1 or V400 (the Peripherals card's hub): AFC, its
 # IFS unit and the [ifs] module, set up as on a real T1. FLSUN_AFC's
 # scripts/afc_setup.sh runs AFC's own installer (a BoxTurtle, no buffer,

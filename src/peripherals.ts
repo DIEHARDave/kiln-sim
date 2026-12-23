@@ -46,6 +46,11 @@ export interface PeripheralState {
   ble: boolean;             // a Bluetooth scale near the printer (BLE_PRINTERS)
   blePresent: boolean;      // ... switched on
   kernel: string;           // the pad's kernel: 'mainline' (Bluetooth) or 'flsun' (4.9, none)
+  vds: boolean;             // a Flashforge VDS dryer is part of this printer (ff-vds configured)
+  vdsPlugged: boolean;      // ... and plugged in
+  vdsRoom: number;          // the room's humidity (%), where an idle chamber creeps back to
+  vdsFast: boolean;         // the dryer's clock at 60x the printer's (an 8 h run in 8 min)
+  vdsFaults: string[];      // each chamber's fault (src/emu/vds.js FAULTS, '' none)
 }
 export interface TagImage { uid: number[]; memory: Uint8Array }
 
@@ -55,6 +60,18 @@ export function readerPath(s: PeripheralState): string {
   return !s.bridge ? READER_PATH : s.hub ? '/dev/ttyACM1' : '/dev/ttyACM0';
 }
 export const HUB_PATH = '/dev/ttyACM0';
+// the printers with a Peripherals card for the T1-style peripherals (card
+// reader, camera); the Creator 5's card has the VDS only
+export const USB_PRINTERS = ['flsunt1', 'flsunv400'];
+// the Flashforge VDS dryer: the Creator 5 has its socket (/dev/ttyS3, the
+// UART its stock screen drives it on); elsewhere a USB to RS-485 adapter
+// (a CH340: /dev/ttyUSB*, after the card reader's PN532 adapter)
+export const VDS_PRINTERS = ['creator5pro', 'flsunt1', 'flsunv400'];
+export function vdsPath(s: PeripheralState, printer: string): string {
+  return printer === 'creator5pro' ? '/dev/ttyS3' : s.reader && !s.bridge ? '/dev/ttyUSB1' : '/dev/ttyUSB0';
+}
+const VDS_FAULTS: [string, string][] = [['', 'None'], ['humidity', 'Humidity sensor'], ['thermistor', 'Thermistor'],
+  ['temperature', 'Temperature'], ['fan', 'Fan']];
 export const HUB_UNITS = 2; // as py/stage.sh sets AFC's lanes up (HUB_UNITS)
 // where the hub's AFC is set up as on the real printer (FLSUN_AFC: the T1,
 // its runout switch on PE7)
@@ -94,11 +111,14 @@ export function loadPeripherals(printer: string): PeripheralState {
              hubSpools: Array.from({ length: HUB_UNITS }, (_, i) => (Number(spools[i]) || 0) & 15),
              hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false),
              probe: typeof s.probe === 'boolean' ? s.probe : !PROBE_UNPLUGGED.includes(printer),
-             ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline' };
+             ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
+             vds: !!s.vds, vdsPlugged: s.vdsPlugged !== false, vdsRoom: Number(s.vdsRoom) || 45, vdsFast: !!s.vdsFast,
+             vdsFaults: [0, 1].map((i) => (Array.isArray(s.vdsFaults) && typeof s.vdsFaults[i] === 'string' ? s.vdsFaults[i] : '')) };
   } catch {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
-             ble: false, blePresent: true, kernel: 'mainline' };
+             ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
+             vdsFaults: ['', ''] };
   }
 }
 function save(printer: string, s: PeripheralState): void {
@@ -135,6 +155,22 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
     '[include kiln-flsun/afc-hub/AFC/*.cfg]',
     '',
   );
+  if (s.vds && VDS_PRINTERS.includes(printer)) out.push(
+    printer === 'creator5pro' ? '# The page\'s Peripherals card: a Flashforge VDS dryer in the printer\'s VDS socket'
+      : '# The page\'s Peripherals card: a Flashforge VDS dryer on a USB to RS-485 adapter',
+    '# (src/emu/vds.js), run by ff-vds (py/kiln_ffvds.py); its ff-vds.cfg as it is',
+    '[ff_vds]',
+    `serial: ${vdsPath(s, printer)}`,
+    '',
+    '[temperature_sensor VDS_A]',
+    'sensor_type: ff_vds',
+    'vds_chamber: A',
+    '',
+    '[temperature_sensor VDS_B]',
+    'sensor_type: ff_vds',
+    'vds_chamber: B',
+    '',
+  );
   if (!s.probe && PROBE_PRINTERS.includes(printer)) out.push(
     '# The page\'s Peripherals card: the level switch unplugged. Probing off, as',
     '# Kiln OS has it on a printer without one (local.cfg): probe moves and new',
@@ -144,6 +180,13 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
     '',
   );
   return out.join('\n');
+}
+
+/** What the worker needs for the VDS (undefined: none) */
+export function vdsSetup(s: PeripheralState, printer: string) {
+  return s.vds && VDS_PRINTERS.includes(printer)
+    ? { path: vdsPath(s, printer), plugged: s.vdsPlugged, roomRh: s.vdsRoom, rate: s.vdsFast ? 60 : 1, faults: s.vdsFaults.slice() }
+    : undefined;
 }
 
 /** What the worker needs for the hub (undefined: none) */
@@ -179,18 +222,28 @@ export interface PeripheralsHooks {
   plugHub(on: boolean): void;            // live
   setHubSpool(lane: number, on: boolean): void; // live
   setHubUnit(unit: number, on: boolean): void;  // live
+  plugVds(on: boolean): void;            // live
+  setVdsFault(chamber: number, fault: string): void; // live
+  setVdsRoom(rh: number): void;          // live
+  setVdsRate(rate: number): void;        // live
   server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
 }
 
 export interface HubLaneView { lane: number; loaded: boolean; tip: number; present: boolean; state: number; chan: number }
 
+export interface VdsChamberView { state: number; paused: boolean; temp: number; shown: number; rh: number; target: number;
+  humidityMode: boolean; total: number; fault: string; remaining: number }
+export interface VdsView { version: string; boot: boolean; chambers: VdsChamberView[]; log: string[] }
+
 export interface PeripheralsView {
   /** The hub's lanes as its IFS units report them (session.onHubLanes) */
   hubLanes(lanes: HubLaneView[], head: boolean): void;
+  /** The VDS's chambers as the dryer sees them (session.onVds) */
+  vds(v: VdsView): void;
 }
 
 export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks): PeripheralsView {
-  const api: PeripheralsView = { hubLanes: () => {} };
+  const api: PeripheralsView = { hubLanes: () => {}, vds: () => {} };
   const body = card.body;
   body.classList.add('periph');
   const status = () => {
@@ -201,6 +254,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
     }
     if (state.camera) parts.push('camera');
+    if (state.vds && VDS_PRINTERS.includes(h.printer)) parts.push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
     if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
     if (BLE_PRINTERS.includes(h.printer)) {
@@ -260,6 +314,13 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       + 'probe moves and new meshes are refused, PRINT_START prints on the saved default mesh. Changing it restarts the printer');
   }
 
+  // the Creator 5: the VDS in its socket, nothing else here
+  if (!USB_PRINTERS.includes(h.printer)) {
+    vdsRows();
+    status();
+    return api;
+  }
+
   bleRows();
 
   const kind = () => (!state.reader ? 'off' : state.bridge ? 'bridge' : 'pn532');
@@ -306,6 +367,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   });
 
   hubRows();
+  vdsRows();
   if (!state.reader) { status(); return api; }
 
   row('Plugged in', seg([['in', 'In'], ['out', 'Out']], () => (state.plugged ? 'in' : 'out'), (v) => {
@@ -413,6 +475,88 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     box.append(range, shown, preset('Empty', 0), preset('Full spool', 1245), preset('Half', 745));
     shown.textContent = state.weight ? `${state.weight} g` : 'empty';
     row('Scale', box, 'The weight on the bridge\'s scale (a 1 kg spool with its 245 g reel when full). Set a spool down after a scan: the plugin saves what is left once it knows the empty reel\'s weight');
+  }
+
+  // The Flashforge VDS dryer's rows: before the reader's (which stop without one)
+  function vdsRows() {
+    if (!VDS_PRINTERS.includes(h.printer)) return;
+    const socket = h.printer === 'creator5pro';
+    row('VDS dryer', seg([['off', 'None'], ['vds', socket ? 'VDS (socket)' : 'VDS (USB RS-485)']],
+      () => (state.vds ? 'vds' : 'off'), (v) => {
+        if ((v === 'vds') === state.vds || !h.canRestart()) return;
+        state.vds = v === 'vds';
+        save(h.printer, state);
+        location.reload();
+      }, 'VDS dryer'),
+      (socket ? 'A Flashforge VDS filament dryer in the printer\'s VDS socket (/dev/ttyS3)'
+        : 'A Flashforge VDS filament dryer on a USB to RS-485 adapter')
+      + ', run by ff-vds (VDS_DRY, VDS_STATUS, VDS_FLASH...). Adding or removing it restarts the printer');
+    if (!state.vds) return;
+    row('VDS plugged in', seg([['in', 'In'], ['out', 'Out']], () => (state.vdsPlugged ? 'in' : 'out'), (v) => {
+      state.vdsPlugged = v === 'in';
+      save(h.printer, state);
+      h.plugVds(state.vdsPlugged);
+      status();
+    }, 'VDS plugged in'), socket ? 'Its cable in the socket, /dev/ttyS3: out, the VDS stops answering'
+      : `The adapter's USB port, ${vdsPath(state, h.printer)}: out, the port is gone as when the cable comes out`);
+    const boxes = document.createElement('span');
+    boxes.className = 'periph-vds';
+    const info = document.createElement('small');
+    const shown: HTMLElement[] = [];
+    for (let i = 0; i < 2; i++) {
+      const box = document.createElement('span');
+      box.className = 'periph-vds-ch';
+      const head = document.createElement('b');
+      head.textContent = `Chamber ${'AB'[i]}`;
+      const text = document.createElement('span');
+      const fault = document.createElement('select');
+      fault.setAttribute('aria-label', `Chamber ${'AB'[i]} fault`);
+      for (const [v, l] of VDS_FAULTS) fault.add(new Option(v ? `Fault: ${l}` : 'No fault', v));
+      fault.value = state.vdsFaults[i];
+      fault.addEventListener('change', () => {
+        state.vdsFaults[i] = fault.value;
+        save(h.printer, state);
+        h.setVdsFault(i, fault.value);
+      });
+      box.append(head, text, fault);
+      shown.push(text);
+      boxes.appendChild(box);
+    }
+    boxes.appendChild(info);
+    row('Chambers', boxes, 'What the dryer\'s sensors read (the VDS shows the target while within 2 °C of it). A fault breaks that part: the thermistor and the fan end a run');
+    const room = document.createElement('input');
+    room.type = 'range'; room.min = '10'; room.max = '90'; room.step = '1';
+    room.value = String(state.vdsRoom);
+    room.className = 'periph-weight';
+    room.setAttribute('aria-label', 'Room humidity (%)');
+    const roomShown = document.createElement('span');
+    roomShown.className = 'periph-grams';
+    roomShown.textContent = `${state.vdsRoom} %`;
+    room.addEventListener('input', () => {
+      state.vdsRoom = Number(room.value);
+      roomShown.textContent = `${state.vdsRoom} %`;
+      save(h.printer, state);
+      h.setVdsRoom(state.vdsRoom);
+    });
+    const roomBox = document.createElement('span');
+    roomBox.className = 'periph-tagbox';
+    roomBox.append(room, roomShown);
+    row('Room humidity', roomBox, 'Idle chambers creep back to it; humidity mode starts a chamber above its limit (M21 A / B)');
+    row('VDS clock', seg([['1', 'Real time'], ['60', '60x']], () => (state.vdsFast ? '60' : '1'), (v) => {
+      state.vdsFast = v === '60';
+      save(h.printer, state);
+      h.setVdsRate(state.vdsFast ? 60 : 1);
+    }, 'VDS clock'), 'At 60x an 8 h drying run takes 8 minutes of printer time');
+    const state_ = (c: VdsChamberView) => c.fault === 'thermistor' || c.fault === 'fan' ? 'stopped (fault)'
+      : c.state === 2 ? (c.paused ? 'paused' : `drying to ${c.target} °C, ${Math.floor(c.remaining / 60)}:${String(c.remaining % 60).padStart(2, '0')} left`)
+      : c.state === 1 ? `humidity mode, drying to ${c.target} °C` : 'idle';
+    api.vds = (v) => {
+      v.chambers.forEach((c, i) => {
+        shown[i].textContent = `${c.temp.toFixed(1)} °C (shows ${c.shown}), ${c.rh} % RH, ${state_(c)}`
+          + `${c.humidityMode ? ', humidity mode on' : ''}; dried ${c.total} min in all`;
+      });
+      info.textContent = v.boot ? `In its bootloader (M14 says Boot): waiting for a firmware update` : `Firmware ${v.version}`;
+    };
   }
 
   // The LaneTag Hub's rows: before the reader's (which stop without one)

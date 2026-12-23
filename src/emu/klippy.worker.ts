@@ -13,6 +13,7 @@ import { readDisk, writeDisk, type DiskFiles } from './disk';
 import { addPn532 } from './pn532.js';
 import { addBleScale } from './blescale.js';
 import { addLanetagHub } from './lanetag_hub.js';
+import { addVds } from './vds.js';
 
 type TagImage = { uid: number[]; memory: Uint8Array };
 // What the Peripherals card plugs into the printer's host: the config it
@@ -28,7 +29,8 @@ export type HubLane = { lane: number; unit: number; present: boolean; loaded: bo
 // Bluetooth adapter, and its kernel release (the V400's pad: mainline or
 // FLSun's 4.9, which has no Bluetooth)
 export type BleSetup = { adapter: boolean; kernel: string; present: boolean; weight: number };
-export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup };
+export type VdsSetup = { path: string; plugged: boolean; roomRh: number; rate: number; faults: string[] };
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup };
 
 export type ToWorker =
   | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
@@ -52,7 +54,13 @@ export type ToWorker =
   // an IFS unit powered or not
   | { kind: 'hub-plug'; on: boolean }
   | { kind: 'hub-spool'; lane: number; on: boolean }
-  | { kind: 'hub-unit'; unit: number; on: boolean };
+  | { kind: 'hub-unit'; unit: number; on: boolean }
+  // the VDS dryer plugged in or out, a chamber's fault, the room's humidity,
+  // its clock against the printer's
+  | { kind: 'vds-plug'; on: boolean }
+  | { kind: 'vds-fault'; chamber: number; fault: string }
+  | { kind: 'vds-room'; rh: number }
+  | { kind: 'vds-rate'; rate: number };
 
 export type FromWorker =
   | { kind: 'stage'; text: string }
@@ -68,7 +76,13 @@ export type FromWorker =
   | { kind: 'reader-write'; tag: TagImage }
   // the hub's lanes (twice a second while there is a hub) and the toolhead
   // sensor a load through it reaches
-  | { kind: 'hub-lanes'; lanes: HubLane[]; head: boolean };
+  | { kind: 'hub-lanes'; lanes: HubLane[]; head: boolean }
+  // the VDS's chambers (twice a second while there is one)
+  | { kind: 'vds'; view: VdsView };
+
+export type VdsView = { version: string; boot: boolean; fan: number; rate: number; roomRh: number; log: string[];
+  chambers: { state: number; paused: boolean; temp: number; shown: number; rh: number; target: number;
+              humidityMode: boolean; total: number; fault: string; remaining: number }[] };
 
 const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
 let host: {
@@ -87,6 +101,7 @@ let reader: ReturnType<typeof addPn532> | null = null; // the card reader (Perip
 let readerLater: { plugged?: boolean; tag?: TagImage | null; grams?: number } = {}; // ... before it is there
 let bleScale: ReturnType<typeof addBleScale> | null = null; // the Bluetooth scale (Peripherals)
 let hub: ReturnType<typeof addLanetagHub> | null = null; // the LaneTag Hub (Peripherals)
+let vds: ReturnType<typeof addVds> | null = null; // the Flashforge VDS dryer (Peripherals)
 let lastE: number | null = null; // the extruder's live position (mm), for the hub's strands
 let cameraOn: boolean | null = null; // a USB camera (null: not a Peripherals printer)
 // Kiln's runtime features, as its probe-features writes them at start and
@@ -159,6 +174,19 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     head(false);
     hub.plug(hs.plugged);
     setInterval(() => post({ kind: 'hub-lanes', lanes: hub!.lanes(), head: hub!.head }), 500);
+  }
+  const vs = m.peripherals?.vds;
+  if (vs) {
+    // its clock is the printer's, as ff-vds's is
+    vds = addVds(py.FS, vs.path, 42, { now: () => b.parkTime() / 1e9, roomRh: vs.roomRh });
+    vds.setRate(vs.rate);
+    vs.faults.forEach((f, i) => vds!.setFault(i, f));
+    vds.plug(vs.plugged);
+    setInterval(() => {
+      const view = vds!.view();
+      for (const l of view.log) log(`VDS: ${l}`);
+      post({ kind: 'vds', view });
+    }, 500);
   }
   base = { wall: performance.now(), emu: b.parkTime() / 1e9 };
   const pace = async (to: number) => {
@@ -330,6 +358,14 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     hub?.setSpool(m.lane, m.on);
   } else if (m.kind === 'hub-unit') {
     hub?.setUnit(m.unit, m.on);
+  } else if (m.kind === 'vds-plug') {
+    vds?.plug(m.on);
+  } else if (m.kind === 'vds-fault') {
+    vds?.setFault(m.chamber, m.fault);
+  } else if (m.kind === 'vds-room') {
+    vds?.setRoomHumidity(m.rh);
+  } else if (m.kind === 'vds-rate') {
+    vds?.setRate(m.rate);
   } else if (m.kind === 'camera') {
     cameraOn = m.on;
     writeFeatures();
