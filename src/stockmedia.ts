@@ -1,5 +1,7 @@
-// The stock host's removable media, on the Peripherals card: a USB stick and
-// a microSD card. Libraries of their images live on the server
+// The stock host's removable media, on the Peripherals card: a USB stick, a
+// microSD card, and the mainboard's microSD card (the MKS boot loader
+// flashes Robin_nano35.bin off it at power on), with the printer's power
+// switch and what the mainboard's flash holds. Libraries of their images live on the server
 // (server/stock/media.py, through /stock-media/): made by type (a Kiln OS
 // install stick, a Kiln OS first-boot card, blank ones), files added to a
 // stick (uploaded from here, or a build from the server's build tree), put
@@ -14,13 +16,14 @@
 
 const API = '/stock-media';
 
-type Kind = 'sticks' | 'cards';
+type Kind = 'sticks' | 'cards' | 'mcucards';
+const FAT: Kind[] = ['sticks', 'mcucards'];
 interface StickFile { name: string; size: number | null }
 interface Part { name: string; size: number }
 interface Item {
   name: string; size: number; used: number; mtime: number;
   type: string | null; made: number | null; clean: boolean;
-  files?: StickFile[]; free?: number | null;        // sticks
+  files?: StickFile[]; free?: number | null;        // sticks, mainboard cards
   parts?: Part[]; loader?: boolean;                  // cards
 }
 interface ItemType { id: string; label: string; size_mb: number; note: string; files: string[]; missing: string[] }
@@ -31,7 +34,11 @@ interface KindState {
   sizes_mb: number[];
 }
 interface Build { name: string; id: string; size: number; mtime: number }
-interface Media { builds: Build[]; board: boolean; kinds: Record<Kind, KindState> }
+interface Mainboard {
+  running: boolean; standin: boolean; version: string | null;
+  as_it_came: boolean; mtime: number;
+}
+interface Media { builds: Build[]; board: boolean; mainboard: Mainboard | null; kinds: Record<Kind, KindState> }
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/;
 
@@ -39,6 +46,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/;
 const KINDS: Record<Kind, {
   label: string; one: string; put: string; take: string; ro: string; roHint: string;
   isIn: string; notIn: string; none: string; key: string; base: (t: ItemType) => string;
+  on: string; def: string;
 }> = {
   sticks: {
     label: 'USB stick', one: 'stick', put: 'Plug in', take: 'Pull out', ro: 'read-only',
@@ -47,6 +55,7 @@ const KINDS: Record<Kind, {
     notIn: 'Not plugged in. Plugged in, the system on the host board mounts it as the printer does',
     none: 'No sticks yet: make one below', key: 'kiln-sim.stock-stick',
     base: (t) => (t.id === 'empty' ? 'Stick' : t.label.replace(/,/g, '').replace(/^Kiln OS install/, 'Kiln')),
+    on: 'On the stick', def: 'kiln-settings',
   },
   cards: {
     label: 'microSD card', one: 'card', put: 'Put in', take: 'Take out', ro: 'lock switch',
@@ -56,6 +65,17 @@ const KINDS: Record<Kind, {
     notIn: 'Not in the slot. In it, the T1\'s boot ROM tries it before the eMMC at every start',
     none: 'No cards yet: make one below', key: 'kiln-sim.stock-card',
     base: (t) => (t.id === 'blank' ? 'Blank card' : t.label),
+    on: 'On the card', def: 'kiln-first-boot',
+  },
+  mcucards: {
+    label: 'Mainboard microSD', one: 'card', put: 'Put in', take: 'Take out', ro: '',
+    roHint: '',
+    isIn: 'In the mainboard\'s microSD slot. Klipper\'s spi_flash writes to it over SPI; '
+      + 'the boot loader flashes Robin_nano35.bin off it at the next power cycle',
+    notIn: 'Not in the mainboard\'s slot. In it, the MKS boot loader flashes Robin_nano35.bin at power on',
+    none: 'No mainboard cards yet: make one below', key: 'kiln-sim.stock-mcucard',
+    base: (t) => (t.id === 'empty' ? 'Mainboard card' : `${t.label} card`),
+    on: 'On the card', def: 'klipper',
   },
 };
 
@@ -79,11 +99,11 @@ async function call(method: string, path: string, body?: unknown): Promise<Media
   return j as Media;
 }
 
-/** A file up to the stick, with progress (fetch has none for uploads). */
-function upload(stick: string, file: File, progress: (done: number) => void): Promise<Media> {
+/** A file up to a stick or mainboard card, with progress (fetch has none for uploads). */
+function upload(k: Kind, item: string, file: File, progress: (done: number) => void): Promise<Media> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('PUT', `${API}/sticks/${encodeURIComponent(stick)}/files/${encodeURIComponent(file.name)}`);
+    x.open('PUT', `${API}/${k}/${encodeURIComponent(item)}/files/${encodeURIComponent(file.name)}`);
     x.upload.onprogress = (e) => progress(e.loaded);
     x.onload = () => {
       let j: Media & { error?: string };
@@ -119,11 +139,12 @@ const button = (text: string, f: () => void, title = '') => {
   return b;
 };
 
-/** The USB stick's and the microSD card's rows, at the end of the card's body. */
+/** The USB stick's, the microSD card's and the mainboard's rows, at the end of the card's body. */
 export function stockMediaRows(body: HTMLElement): void {
   let media: Media | null = null;
   let busy = false;
-  const views = (['sticks', 'cards'] as Kind[]).map((k) => kindRows(k));
+  const views = (['sticks', 'cards', 'mcucards'] as Kind[]).map((k) => kindRows(k));
+  views.push(mainboardRow());
 
   async function act(f: () => Promise<void>, note: HTMLElement): Promise<boolean> {
     if (busy) return false;
@@ -160,6 +181,7 @@ export function stockMediaRows(body: HTMLElement): void {
     pick.setAttribute('aria-label', K.label);
     const ro = el('label', 'periph-ro');
     ro.title = K.roHint;
+    ro.hidden = !K.ro;
     const roBox = el('input');
     roBox.type = 'checkbox';
     ro.append(roBox, ` ${K.ro}`);
@@ -174,22 +196,22 @@ export function stockMediaRows(body: HTMLElement): void {
 
     // the selected one: what is on it, its clean state
     const itemRow = el('div', 'set-row periph-stick');
-    itemRow.append(el('span', 'set-label', k === 'sticks' ? 'On the stick' : 'On the card'));
+    itemRow.append(el('span', 'set-label', K.on));
     const list = el('ul', 'periph-files');
     const adders = el('div', 'periph-tagbox');
     const input = el('input');
     input.type = 'file';
     input.multiple = true;
     input.hidden = true;
-    const addFiles = button('Add files…', () => input.click(), 'Copy files from this computer onto the stick');
+    const addFiles = button('Add files…', () => input.click(), `Copy files from this computer onto the ${K.one}`);
     const buildPick = el('select', 'periph-tag');
     buildPick.setAttribute('aria-label', 'Build');
     const addBuild = button('Add', () => void act(async () => {
       const b = media?.builds.find((x) => x.id === buildPick.value);
       if (!b) return;
       media = await call('POST', `${path(selected, 'files', b.name)}?build=${encodeURIComponent(b.id)}`);
-    }, itemNote), 'Copy this file from the server onto the stick');
-    if (k === 'sticks') adders.append(addFiles, input, buildPick, addBuild);
+    }, itemNote), `Copy this file from the server onto the ${K.one}`);
+    if (FAT.includes(k)) adders.append(addFiles, input, buildPick, addBuild);
     const reset = button('Reset to clean', () => {
       if (!confirm(`Put "${selected}" back as it was made? What was written to it since is erased.`)) return;
       void act(async () => {
@@ -272,7 +294,7 @@ export function stockMediaRows(body: HTMLElement): void {
       void act(async () => {
         for (const f of files) {
           if (!NAME.test(f.name)) throw new Error(`"${f.name}": rename it (letters, digits, ".", "_", "-" and spaces)`);
-          media = await upload(selected, f, (done) => {
+          media = await upload(k, selected, f, (done) => {
             itemNote.textContent = `Copying ${f.name}: ${bytes(done)} of ${bytes(f.size)}`;
           });
         }
@@ -301,10 +323,12 @@ export function stockMediaRows(body: HTMLElement): void {
       pick.disabled = busy || !s.items.length;
       plug.textContent = other || !s.inserted ? K.put : K.take;
       plug.classList.toggle('on', isIn || (!!s.inserted && !s.inserted.name));
-      plug.disabled = busy || other || (!s.inserted && (!item || !m.board));
+      // the mainboard's card goes in with or without the board running (standin.py puts it in at start)
+      const ready = k === 'mcucards' ? !!m.mainboard : m.board;
+      plug.disabled = busy || other || (!s.inserted && (!item || !ready));
       roBox.checked = s.inserted && !other ? s.inserted.ro : roBox.checked;
       roBox.disabled = busy || !!s.inserted;
-      note.textContent = !m.board ? "The host board isn't running (server/stock/run.sh)"
+      note.textContent = !ready ? (k === 'mcucards' ? 'No mainboard (mcu-flash.bin in STOCK_DIR)' : "The host board isn't running (server/stock/run.sh)")
         : other ? `"${s.inserted!.name}" is in: ${K.take.toLowerCase()} that one first`
           : s.inserted ? `${K.isIn}${s.inserted.ro ? ` (${K.ro})` : ''}${s.inserted.name ? '' : `: ${s.inserted.image} (not in the library)`}`
             : !s.items.length ? K.none : K.notIn;
@@ -312,13 +336,13 @@ export function stockMediaRows(body: HTMLElement): void {
       itemRow.hidden = !item;
       if (item) {
         const rows: HTMLLIElement[] = [];
-        if (k === 'sticks') {
+        if (FAT.includes(k)) {
           for (const f of item.files ?? []) {
             const li = el('li');
             li.append(el('span', '', f.name), el('span', 'periph-size', bytes(f.size)));
             const x = button('×', () => void act(async () => {
               media = await call('DELETE', path(selected, 'files', f.name));
-            }, itemNote), `Delete ${f.name} from the stick`);
+            }, itemNote), `Delete ${f.name} from the ${K.one}`);
             x.disabled = busy || isIn;
             li.append(x);
             rows.push(li);
@@ -347,14 +371,14 @@ export function stockMediaRows(body: HTMLElement): void {
           itemNote.textContent = (isIn ? 'In the board: take it out to change it. ' : '')
             + `${s.types.find((t) => t.id === item.type)?.label ?? K.label}`
             + `${item.made ? `, made ${new Date(item.made * 1000).toLocaleString()}` : ''}`
-            + (k === 'sticks' ? `. ${bytes(item.free)} free of ${bytes(item.size)}` : `. ${bytes(item.size)}, ${bytes(item.used)} written`)
+            + (FAT.includes(k) ? `. ${bytes(item.free)} free of ${bytes(item.size)}` : `. ${bytes(item.size)}, ${bytes(item.used)} written`)
             + `${item.clean ? '' : '. No clean state yet (Save as clean)'}`;
         }
       }
 
       if (!newType.options.length) {
         newType.replaceChildren(...s.types.map((t) => new Option(t.label, t.id)));
-        newType.value = s.types.find((t) => t.id === (k === 'sticks' ? 'kiln-settings' : 'kiln-first-boot') && !t.missing.length)?.id
+        newType.value = s.types.find((t) => t.id === K.def && !t.missing.length)?.id
           ?? s.types[0].id;
         newSize.replaceChildren(...s.sizes_mb.map((mb) => new Option(mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`, String(mb))));
         newSize.value = String(chosenType()?.size_mb ?? s.sizes_mb[0]);
@@ -370,6 +394,43 @@ export function stockMediaRows(body: HTMLElement): void {
         newNote.textContent = t.missing.length
           ? `Needs ${t.missing.join(', ')} on the server (KS_STOCK_BUILDS): there is none`
           : `${t.note}. Made from the build there is now`;
+      }
+    };
+  }
+
+  /** What the mainboard's flash holds, and the printer's power switch. */
+  function mainboardRow(): (m: Media) => void {
+    const row = el('div', 'set-row periph-stick');
+    row.append(el('span', 'set-label', 'Mainboard flash'));
+    const box = el('div', 'periph-tagbox');
+    const fw = el('span', 'periph-fw');
+    const cycle = button('Power cycle', () => {
+      if (!confirm('Turn the printer off and on? The system stops without shutting down, as at the power switch.')) return;
+      void act(async () => {
+        media = await call('POST', '/power-cycle');
+      }, note).then((ok) => { if (ok) note.textContent = 'Power cycled: the mainboard\'s boot loader runs, then the system starts'; });
+    }, 'Both boards lose power and start again: the boot loader looks at the mainboard\'s microSD card');
+    const back = button('Back to as it came', () => {
+      if (!confirm('Put the mainboard\'s flash back as the board came (its own firmware), and power cycle?')) return;
+      void act(async () => {
+        media = await call('POST', '/mcu-reset');
+      }, note).then((ok) => { if (ok) note.textContent = 'The mainboard\'s flash is as it came; power cycled'; });
+    }, 'The flash as the board came from the factory, then a power cycle');
+    box.append(fw, cycle, back);
+    const note = el('small');
+    row.append(box, note);
+    body.append(row);
+    return (m: Media) => {
+      const b = m.mainboard;
+      row.hidden = !b;
+      if (!b) return;
+      fw.textContent = `Klipper ${b.version ?? '(no version found)'}${b.as_it_came ? ', as the board came' : ''}`;
+      cycle.disabled = busy || !b.standin;
+      back.disabled = busy || !b.standin || b.as_it_came;
+      if (!busy && !note.textContent) {
+        note.textContent = !b.standin ? "The stock host isn't running (server/stock/run.sh)"
+          : !b.running ? 'The mainboard is starting'
+            : `Written ${new Date(b.mtime * 1000).toLocaleString()}. The boot loader rewrites it from the mainboard's card at power on`;
       }
     };
   }

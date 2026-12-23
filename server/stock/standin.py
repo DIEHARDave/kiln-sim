@@ -41,6 +41,7 @@ import gzip
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import struct
@@ -938,19 +939,68 @@ def make_dtb():
     return out
 
 
+MCU_FLASH = "run-mcu-flash.bin"
+
+
 def start_mcu():
+    """The mainboard from its flash as the printer left it: the MKS boot
+    loader at 0x08000000 runs first and flashes Robin_nano35.bin off the
+    board's microSD card, as on the real board. mcu-flash.bin is the board
+    as it came; run-mcu-flash.bin is the flash it writes (media.py's
+    /mcu-reset takes it back to mcu-flash.bin)."""
     if not os.path.exists("mcu-flash.bin"):
         log("no mcu-flash.bin: no mainboard")
         return None
+    if not os.path.exists(MCU_FLASH):
+        shutil.copyfile("mcu-flash.bin", MCU_FLASH)
+        log("mainboard flash: a fresh copy of mcu-flash.bin")
+    for f in ("mcu-qmp.sock",):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
     env = dict(os.environ, KILN_VCLOCK=os.path.join(D, "mcu.vclock"),
-               KILN_IDLE_WFI=os.environ.get("IDLE_WFI", "1"))
-    p = subprocess.Popen([MCU_QEMU, "-M", "kiln-flsun-t1", "-icount",
+               KILN_IDLE_WFI=os.environ.get("IDLE_WFI", "1"),
+               KILN_BOOTLOADER="1", KILN_MCU_FLASH=os.path.join(D, MCU_FLASH))
+    env.pop("KILN_SDCARD", None)
+    machine = "kiln-flsun-t1"
+    card = mcu_card_state()
+    if card:
+        # through a link with a plain name: -M can't take commas in a path
+        link = os.path.join(D, "mcucard-in.img")
+        if os.path.lexists(link):
+            os.unlink(link)
+        os.symlink(card["image"], link)
+        machine += ",sdcard=" + link
+    p = subprocess.Popen([MCU_QEMU, "-M", machine, "-icount",
                           os.environ.get("ICOUNT", "shift=0,align=off,sleep=on"),
-                          "-kernel", "mcu-flash.bin", "-display", "none", "-monitor", "none",
+                          "-display", "none", "-monitor", "none",
+                          "-qmp", "unix:mcu-qmp.sock,server=on,wait=off",
                           "-serial", "tcp:127.0.0.1:%d,server=on,wait=off,nodelay=on" % MCU_PORT,
                           "-d", "unimp,guest_errors", "-D", "mcu-qemu.log"], env=env)
-    log("mainboard started (pid %d, TCP %d)" % (p.pid, MCU_PORT))
+    log("mainboard started (pid %d, TCP %d%s)" % (p.pid, MCU_PORT,
+                                                   ", card " + card["image"] if card else ""))
     return p
+
+
+def stop_mcu(mcu):
+    if mcu and mcu.poll() is None:
+        mcu.terminate()
+        try:
+            mcu.wait(10)
+        except subprocess.TimeoutExpired:
+            mcu.kill()
+            mcu.wait()
+
+
+def mcu_card_state():
+    """The microSD card in the mainboard's slot (media.py writes mcucard.json)."""
+    try:
+        with open(os.path.join(D, "mcucard.json")) as f:
+            s = json.load(f)
+        return s if os.path.exists(s["image"]) else None
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def qemu_args(boot, dtb, initrd_path):
@@ -1073,6 +1123,7 @@ def run_once(boot, dtb, mcu):
     log("starting %s: %s" % (boot.what, boot.cmdline()))
     q = subprocess.Popen(args)
     qmp = Qmp(os.path.join(D, "qmp.sock"))
+    GUEST[:] = [qmp]
     reason = None
     while reason is None:
         if mcu and mcu.poll() is not None:
@@ -1084,14 +1135,25 @@ def run_once(boot, dtb, mcu):
         if ev.get("event") == "SHUTDOWN":
             reason = ev["data"].get("reason", "?")
     word = 0
-    if reason != "qemu-exit":
+    if reason not in ("qemu-exit", "host-qmp-quit", "host-signal"):
         dump = os.path.join(D, "standin-mode.bin")
         qmp.cmd("pmemsave", val=MODE_ADDR, size=4, filename=dump)
         with open(dump, "rb") as f:
             word = struct.unpack("<I", f.read(4))[0]
         qmp.send("quit")
+    GUEST[:] = []
     q.wait()
     return reason, word
+
+
+# the running guest's QMP connection: QEMU's QMP takes one client at a
+# time, so the signal handlers send their quit on it
+GUEST = []
+
+
+def write_pid():
+    with open(os.path.join(D, "standin.pid"), "w") as f:
+        f.write("%d\n" % os.getpid())
 
 
 def main():
@@ -1099,19 +1161,41 @@ def main():
         sys.exit("standin.py: no %s (run.sh makes it)" % DISK)
     dtb = make_dtb()
     mcu = start_mcu()
+    write_pid()
     stopping = []
+    power = []
+
+    def quit_guest():
+        # straight on the socket: the main loop may be inside the
+        # connection's buffered reader
+        for qmp in GUEST:
+            try:
+                qmp.s.sendall(b'{"execute": "quit"}\n')
+            except OSError:
+                pass
 
     def stop(sig, frm):
         stopping.append(sig)
-        try:
-            Qmp(os.path.join(D, "qmp.sock"), 2).send("quit")
-        except OSError:
-            pass
+        quit_guest()
+
+    def power_cycle(sig, frm):
+        # SIGUSR1 (media.py's /power-cycle): the printer's power switch.
+        # Both boards lose power: the guest stops, the mainboard restarts
+        # from its flash (its boot loader looks at its card again)
+        power.append(sig)
+        quit_guest()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGUSR1, power_cycle)
     word = 0
     try:
         while not stopping:
+            if power:
+                del power[:]
+                log("power cycle")
+                stop_mcu(mcu)
+                mcu = start_mcu()
+                word = 0
             disk = Disk(DISK)
             c = card_state()
             card = Disk(c["image"], "the card") if c else None
@@ -1123,12 +1207,16 @@ def main():
                     card.close()
             reason, word = run_once(boot, dtb, mcu)
             log("the printer stopped: %s (reboot mode 0x%x)" % (reason, word))
+            if power:
+                continue
             if reason not in ("guest-reset", "host-qmp-system-reset", "guest-panic"):
                 break
     finally:
-        if mcu:
-            mcu.terminate()
-            mcu.wait()
+        stop_mcu(mcu)
+        try:
+            os.unlink(os.path.join(D, "standin.pid"))
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

@@ -4,8 +4,11 @@
 # it, one QEMU run per boot), with the sim's emulated T1 mainboard.
 #
 # run.img is the board's eMMC: a sparse copy of emmc.img (never written),
-# which the boot loader stand-in reads and writes between runs. RESET=1
-# starts again from the factory image.
+# which the boot loader stand-in reads and writes between runs.
+# run-mcu-flash.bin is the mainboard's flash in the same way (a copy of
+# mcu-flash.bin, the MKS boot loader and the board's own Klipper, which
+# the boot loader rewrites from the board's microSD card at power on).
+# RESET=1 starts both again from the factory images, nothing plugged in.
 #
 # STOCK_DIR holds emmc.img, zImage and mcu-flash.bin (README.md: Build);
 # run.img, the sockets (monitor.sock for usb.sh, qmp.sock) and the logs go
@@ -25,11 +28,12 @@
 # a TCP socket (MCU_PORT) with nodelay=on on both ends: with Nagle, each
 # reply waits ~40 ms for an ACK (a 45 ms round trip; FLSun's klippy reads the
 # identify data in 40-byte requests and gives up after 5 s). The mainboard
-# keeps running over the host's restarts, as on the printer.
+# keeps running over the host's restarts, as on the printer; a power
+# cycle (SIGUSR1, media.py's /power-cycle) restarts both.
 set -e
 cd "${STOCK_DIR:?set STOCK_DIR}"
 if [ "${RESET:-0}" = 1 ] || [ ! -f run.img ]; then
-    rm -f run.img stick.json
+    rm -f run.img stick.json mcucard.json run-mcu-flash.bin
     cp --sparse=always emmc.img run.img
 fi
 exec python3 "$(dirname "$(readlink -f "$0")")/standin.py"

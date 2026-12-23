@@ -213,6 +213,58 @@ static const MemoryRegionOps dwt_ops = {
 };
 
 /****************************************************************
+ * SysTick busy waits: the MKS boot loader's delays poll SYST_CSR's
+ * COUNTFLAG. At icount shift=0 (one instruction a nanosecond, which
+ * Klipper needs) a spin runs ~50 times slower than the chip, so its
+ * 100 ms LCD reset pulse took seconds and the boot loader took most of a
+ * minute to reach Klipper. A CSR read that finds COUNTFLAG clear, right
+ * after another one, is a spin: the clock goes to the next timer event,
+ * as Klipper's idle loop does (qemu/patches/0002), held to wall time by
+ * the vclock. A region over the armv7m's SysTick registers (priority 2
+ * over its 1) passes every access on.
+ ****************************************************************/
+
+static MemoryRegion systick_mr;
+static bool systick_polled;     /* the last access: a CSR read, COUNTFLAG clear */
+
+static MemTxResult systick_read(void *opaque, hwaddr off, uint64_t *data,
+                                unsigned size, MemTxAttrs attrs)
+{
+    MemTxResult r = memory_region_dispatch_read(&armv7m.systickmem, off, data,
+                                                size_memop(size) | MO_LE, attrs);
+    bool spin = off == 0 && r == MEMTX_OK && (*data & 1) && !(*data & (1u << 16));
+    if (spin && systick_polled && icount_enabled() && current_cpu
+        && !(current_cpu->interrupt_request & CPU_INTERRUPT_HARD)) {
+        CPUState *cs = current_cpu;
+        if (arm_kiln_idle_pace) {
+            /* with the BQL held: no host bytes come in meanwhile, but the
+             * boot loader listens to none */
+            int64_t left = cs->neg.icount_decr.u16.low + cs->icount_extra;
+            arm_kiln_idle_pace(icount_get() + icount_to_ns(left));
+        }
+        cs->neg.icount_decr.u16.low = 0;
+        cs->icount_extra = 0;
+    }
+    systick_polled = spin;
+    return r;
+}
+
+static MemTxResult systick_write(void *opaque, hwaddr off, uint64_t data,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    systick_polled = false;
+    return memory_region_dispatch_write(&armv7m.systickmem, off, data,
+                                        size_memop(size) | MO_LE, attrs);
+}
+
+static const MemoryRegionOps systick_ops = {
+    .read_with_attrs = systick_read,
+    .write_with_attrs = systick_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/****************************************************************
  * GPIO: STM32F1 layout (CRL, CRH, IDR, ODR, BSRR, BRR, LCKR)
  ****************************************************************/
 
@@ -593,6 +645,9 @@ static void fpec_reset(void)
  * to put the file there. A card put in SPI mode (CMD0 with CS low) stays
  * there until it loses power, so after spi_flash the boot loader only
  * sees it again after a power cycle, as on the real board.
+ * The card goes in and out with the machine property "sdcard" (the image's
+ * path, "" for none; -M kiln-flsun-t1,sdcard=... or QMP qom-set /machine
+ * sdcard); KILN_SDCARD is the card at start when the property isn't set.
  ****************************************************************/
 
 #define SDIO_BASE       0x40018000
@@ -1313,16 +1368,53 @@ static void sdspi_gpio(int port, uint32_t old_odr)
     }
 }
 
+/* A card in or out of the slot: a new card is powered from nothing (SD
+ * mode); "" takes it out. The machine property "sdcard" (at start, or
+ * QMP qom-set /machine sdcard while running) */
+static char *sdcard_path;
+
+static bool sdcard_change(const char *path, Error **errp)
+{
+    if (sd.fd >= 0) {
+        close(sd.fd);
+    }
+    sd.fd = -1;
+    sd.blocks = 0;
+    sd.spi = false;
+    sd_reset();
+    ss.bits = ss.cmdn = ss.qn = ss.qpos = ss.wr = 0;
+    if (path && *path) {
+        int fd = open(path, O_RDWR);
+        if (fd < 0) {
+            error_setg_errno(errp, errno, "kiln-flsun: card %s", path);
+            return false;
+        }
+        sd.fd = fd;
+        sd.blocks = lseek(fd, 0, SEEK_END) / 512;
+    }
+    qemu_log_mask(LOG_UNIMP, "kiln-flsun: microSD card %s%s\n",
+                  path && *path ? "in: " : "out", path && *path ? path : "");
+    return true;
+}
+
+static char *machine_get_sdcard(Object *obj, Error **errp)
+{
+    return g_strdup(sdcard_path ? sdcard_path : "");
+}
+
+static void machine_set_sdcard(Object *obj, const char *value, Error **errp)
+{
+    if (sdcard_change(value, errp)) {
+        g_free(sdcard_path);
+        sdcard_path = g_strdup(value);
+    }
+}
+
 static void sdcard_init(MemoryRegion *sys)
 {
     const char *path = getenv("KILN_SDCARD");
-    if (path && *path) {
-        sd.fd = open(path, O_RDWR);
-        if (sd.fd < 0) {
-            error_report("kiln-flsun: KILN_SDCARD %s: %s", path, strerror(errno));
-            exit(1);
-        }
-        sd.blocks = lseek(sd.fd, 0, SEEK_END) / 512;
+    if (sd.fd < 0 && path && *path && !sdcard_change(path, &error_fatal)) {
+        exit(1);
     }
     memory_region_init_io(&dma2_mr, NULL, &dma2_ops, NULL, "flsun.dma2", 0x400);
     memory_region_add_subregion_overlap(sys, DMA2_BASE, &dma2_mr, 1);
@@ -2581,6 +2673,10 @@ static void kiln_flsun_init(MachineState *machine, const Board *b)
     sysbus_realize(SYS_BUS_DEVICE(&armv7m), &error_fatal);
     memory_region_init_io(&dwt_mr, NULL, &dwt_ops, NULL, "flsun.dwt", 0x1000);
     memory_region_add_subregion_overlap(&armv7m.container, DWT_BASE, &dwt_mr, 0);
+    if (getenv("KILN_IDLE_WFI") == NULL || strcmp(getenv("KILN_IDLE_WFI"), "0")) {
+        memory_region_init_io(&systick_mr, NULL, &systick_ops, NULL, "flsun.systick", 0x10);
+        memory_region_add_subregion_overlap(&armv7m.container, 0xe000e010, &systick_mr, 2);
+    }
 
     memcpy(heaters, board->heaters, sizeof(heaters));
     for (int i = 0; i < HEATERS; i++) {
@@ -2636,6 +2732,8 @@ static void kiln_t1_machine_init(MachineClass *mc)
 {
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m3"), NULL };
     mc->desc = board_t1.desc;
+    object_class_property_add_str(OBJECT_CLASS(mc), "sdcard", machine_get_sdcard,
+                                  machine_set_sdcard);
     mc->init = kiln_t1_init;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_ram_size = 0;
@@ -2646,6 +2744,8 @@ static void kiln_v400_machine_init(MachineClass *mc)
 {
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m3"), NULL };
     mc->desc = board_v400.desc;
+    object_class_property_add_str(OBJECT_CLASS(mc), "sdcard", machine_get_sdcard,
+                                  machine_set_sdcard);
     mc->init = kiln_v400_init;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_ram_size = 0;

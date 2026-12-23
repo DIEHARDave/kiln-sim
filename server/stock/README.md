@@ -103,6 +103,33 @@ With `mcu-flash.bin` in `STOCK_DIR`, `run.sh` starts the mainboard
 the host board; its log is `mcu-qemu.log`. Without it the host runs alone and
 FLSun's screen reports the printer as disconnected.
 
+### Flashing the mainboard
+
+The mainboard starts from its whole flash, as the real one: the MKS boot
+loader at 0x08000000 first (`KILN_BOOTLOADER`), then the Klipper at
+0x08007000. `run-mcu-flash.bin` is that flash (a copy of `mcu-flash.bin`,
+`KILN_MCU_FLASH`); what the boot loader writes to it stays over restarts.
+At power on the boot loader looks at the mainboard's microSD card (SDIO)
+and flashes `Robin_nano35.bin` off it, renaming it `ROBIN_NANO35.CUR`.
+
+- **Stock to mainline, as a user does it**: put an empty mainboard card in,
+  stop Klipper in the guest, run Klipper's `spi_flash` with the T1 board
+  definition (`FLSUN_klipper/tools/t1_spi_flash.py`): it writes the card
+  over SPI through the running firmware. Then **Power cycle**. A reset is
+  not enough: a card put in SPI mode stays there until it loses power, so
+  the boot loader can't read it, as on the real board.
+- **Without the guest**: a **Mainline Klipper** or **Stock mainboard
+  firmware** card, **Put in**, **Power cycle**.
+- **Back to as it came**: `run-mcu-flash.bin` is made again from
+  `mcu-flash.bin` at the power cycle. `RESET=1 run.sh` does the same.
+
+Checked: spi_flash from the guest (stock v0.10 to mainline v0.13), and
+mainline back to stock off a card, byte for byte as the dump.
+
+The boot loader's delays poll SysTick: `kiln_flsun.c` sends the clock to
+the next timer event when it sees a poll, as Klipper's idle loop does
+(otherwise, at icount shift=0, a 100 ms delay took about 6 s).
+
 ## USB stick
 
 ```
@@ -149,6 +176,17 @@ STOCK_DIR=/data/dev/flsun-stock-sim server/stock/media.py
   keeps it in over restarts); **lock switch** is the card's write protect.
   The row shows whether the boot ROM finds a loader on the card, and its
   partitions.
+
+- **Mainboard microSD** cards the same way, in `media/mcucards/` (FAT32 as
+  sticks): **Empty**, **Mainline Klipper** (`KS_MCU_KLIPPER`, a klipper.bin
+  linked at 0x08007000) or **Stock mainboard firmware** (the app cut from
+  `mcu-flash.bin`), each as `Robin_nano35.bin`, scrambled as the MKS boot
+  loader takes it (`scripts/update_mks_robin.py`). **Put in** / **Take out**
+  through the mainboard's QMP (`qom-set /machine sdcard`; `mcucard.json`).
+- **Mainboard flash** shows the Klipper version in the mainboard's flash
+  (from its data dictionary) and whether it is as the board came, with
+  **Power cycle** (`POST /power-cycle`: SIGUSR1 to `standin.py`) and **Back
+  to as it came** (`POST /mcu-reset`).
 
 A user service runs it on ai-apps (`kiln-sim-stock-media`). The image stays a
 plain disk image: mtools reads it back (`mdir -i stick.img@@1M ::`) once it is

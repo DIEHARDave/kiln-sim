@@ -4,13 +4,15 @@
 A small HTTP service next to standin.py (the page reaches it through the dev
 server's /stock-media/ proxy). It keeps two libraries of disk images in
 STOCK_DIR/media/: USB sticks (sticks/: MBR + one FAT32 partition, as usb.sh
-make makes them) and microSD cards (cards/: whatever was written to the card).
+make makes them), microSD cards (cards/: whatever was written to the card)
+and the mainboard's microSD cards (mcucards/: FAT32 as sticks; the MKS boot
+loader flashes Robin_nano35.bin off one when the board is powered on).
 It makes them by type, adds files to a stick (uploaded from the page, or
 taken from a build tree), puts one of each into the running host board or
 takes it out, and resets one to the clean state it was made in. Media that
 is in the board is never written here: the guest may have it mounted.
 
-KIND is "sticks" or "cards":
+KIND is "sticks", "cards" or "mcucards":
 
   GET    /media                          both libraries, what is in the board, the
                                          builds, each kind's types and sizes
@@ -20,11 +22,17 @@ KIND is "sticks" or "cards":
                                          since (by the printer, an installer, the page)
                                          is gone
   POST   /KIND/N/clean                   as it is now becomes its clean state
-  PUT    /sticks/N/files/F               the request body becomes file F on stick N
-  POST   /sticks/N/files/F?build=B       copy build B onto stick N as F
-  DELETE /sticks/N/files/F               remove file or folder F from stick N
+  PUT    /FAT/N/files/F                  the request body becomes file F on N
+  POST   /FAT/N/files/F?build=B          copy build B onto N as F
+  DELETE /FAT/N/files/F                  remove file or folder F from N
+                                         (FAT: sticks or mcucards)
   POST   /insert                         {"kind": K, "name": N, "ro": false}: put it in
   POST   /eject                          {"kind": K}: take it out
+  POST   /power-cycle                    the printer's power switch, off and on:
+                                         standin.py (SIGUSR1) stops the host board and
+                                         starts the mainboard again from its flash
+  POST   /mcu-reset                      the mainboard's flash back to mcu-flash.bin
+                                         (as the board came), then a power cycle
 
 Every call answers with what GET /media gives.
 
@@ -40,10 +48,19 @@ Builds: KS_STOCK_BUILDS (colon-separated paths; default the kiln-os-t1 tree's
 T1update.zip and flsunt1-sdcard.img.xz) when they exist, plus
 KILN-NO-BACKUP.txt (empty: the Kiln OS USB installer then makes no backup).
 
+Mainboard builds: klipper.bin (KS_MCU_KLIPPER: a mainline Klipper build
+for the board, linked at 0x08007000) and stock-mcu.bin (the app cut out of
+mcu-flash.bin at 0x08007000, the board's own firmware). Copied onto a
+mainboard card as Robin_nano*.bin, a build goes on scrambled as the MKS
+boot loader takes it (scripts/update_mks_robin.py); an uploaded file goes on
+as it is. GET /media's
+"mainboard" says what its flash holds now.
+
 The stick goes in through usb.sh (QEMU's monitor; stick.json keeps it in
 over restarts), the card through the monitor's change/eject on the board's
-SD slot (sdcard.json). Both through links with plain names
-(stick-plugged.img, sdcard-in.img): QEMU's option lines can't take spaces or
+SD slot (sdcard.json), the mainboard's card through the mainboard's QMP
+(qom-set /machine sdcard; mcucard.json). All through links with plain names
+(stick-plugged.img, sdcard-in.img, mcucard-in.img): QEMU's option lines can't take spaces or
 commas in a path.
 
 Names: letters, digits, '.', '_', '-' and spaces, at most 64; no path parts.
@@ -56,6 +73,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -64,6 +82,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 D = os.environ.get("STOCK_DIR") or sys.exit("set STOCK_DIR")
@@ -76,6 +95,9 @@ OUT = "/data/dev/kiln-os-t1/buildroot/output-flsunt1-image/out/"
 DEFAULT_BUILDS = OUT + "T1update.zip:" + OUT + "flsunt1-sdcard.img.xz"
 BUILDS = [p for p in os.environ.get("KS_STOCK_BUILDS", DEFAULT_BUILDS).split(":") if p]
 EMPTY_BUILDS = ("KILN-NO-BACKUP.txt",)
+MCU_KLIPPER = os.environ.get("KS_MCU_KLIPPER", os.path.expanduser("~/workspace/t1-fw/deltakit-klipper.bin"))
+MCU_APP = 0x7000  # the MKS boot loader's app starts at 0x08007000
+FAT = ("sticks", "mcucards")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
 PART = "@@1M"  # usb.sh make: the FAT32 partition starts at 1 MiB
 # the boot ROM's loader at sector 64: Rockchip's idblock (RC4-scrambled) or RKNS
@@ -108,13 +130,27 @@ TYPES = {
          "note": "flsunt1-sdcard.img.xz written to the card, as a computer writes it: the T1 "
                  "starts Kiln OS from it, and Kiln fits it to the card on its first start"},
     ],
+    "mcucards": [
+        {"id": "empty", "label": "Empty", "size_mb": 1024, "files": [],
+         "note": "An empty FAT32 card: the boot loader finds nothing to flash. Klipper's "
+                 "spi_flash (scripts/spi_flash) writes Robin_nano35.bin to it"},
+        {"id": "klipper", "label": "Mainline Klipper", "size_mb": 1024,
+         "files": [("Robin_nano35.bin", "klipper.bin")],
+         "note": "Robin_nano35.bin: mainline Klipper. Power cycle the printer and the boot "
+                 "loader flashes it (and renames it ROBIN_NANO35.CUR)"},
+        {"id": "stock", "label": "Stock mainboard firmware", "size_mb": 1024,
+         "files": [("Robin_nano35.bin", "stock-mcu.bin")],
+         "note": "Robin_nano35.bin: the board's own Klipper, cut from its flash. Power cycle "
+                 "and the boot loader puts the board back as it came"},
+    ],
 }
 SIZES_MB = {"sticks": (64, 256, 1024, 4096, 8192, 16384),
             # QEMU's SD cards are a power of 2 in size
-            "cards": (8192, 16384, 32768)}
-STATE = {"sticks": "stick.json", "cards": "sdcard.json"}
-LINK = {"sticks": "stick-plugged.img", "cards": "sdcard-in.img"}
-LABEL = {"sticks": "stick", "cards": "card"}
+            "cards": (8192, 16384, 32768),
+            "mcucards": (256, 1024, 8192)}
+STATE = {"sticks": "stick.json", "cards": "sdcard.json", "mcucards": "mcucard.json"}
+LINK = {"sticks": "stick-plugged.img", "cards": "sdcard-in.img", "mcucards": "mcucard-in.img"}
+LABEL = {"sticks": "stick", "cards": "card", "mcucards": "mainboard card"}
 
 
 class Fail(Exception):
@@ -188,6 +224,150 @@ def monitor(*cmds):
             lines = until_prompt().replace("(qemu) ", "").splitlines()
             out += [x for x in lines[1:] if x.strip()]  # the monitor echoes the command
     return "\n".join(out)
+
+
+def mcu_qmp(name, **args):
+    """One QMP command on the mainboard's QEMU."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(10)
+    try:
+        s.connect(os.path.join(D, "mcu-qmp.sock"))
+    except OSError:
+        raise Fail(409, "the mainboard isn't running")
+    with s:
+        f = s.makefile("rwb")
+        f.readline()
+        for cmd in ({"execute": "qmp_capabilities"}, {"execute": name, "arguments": args}):
+            f.write(json.dumps(cmd).encode() + b"\n")
+            f.flush()
+            while True:
+                m = json.loads(f.readline() or b"{}")
+                if not m:
+                    raise Fail(500, "the mainboard's QMP closed")
+                if "error" in m:
+                    raise Fail(500, m["error"].get("desc", "QMP error"))
+                if "return" in m:
+                    break
+    return m["return"]
+
+
+def firmware_version(blob):
+    """Klipper's version in a firmware image: the "version" of its data
+    dictionary, which it keeps zlib-compressed (what identify sends)."""
+    for m in re.finditer(rb"\x78[\x01\x5e\x9c\xda]", blob):
+        try:
+            d = zlib.decompressobj().decompress(blob[m.start():m.start() + 65536])
+            j = json.loads(d)
+        except (zlib.error, ValueError):
+            continue
+        if isinstance(j, dict) and "version" in j:
+            return j["version"]
+    return None
+
+
+def app_of(flash):
+    """The app in a flash image: from 0x08007000, the erased (0xff) tail cut."""
+    return flash[MCU_APP:].rstrip(b"\xff")
+
+
+def mainboard():
+    run_flash = os.path.join(D, "run-mcu-flash.bin")
+    first = os.path.join(D, "mcu-flash.bin")
+    if not os.path.exists(first):
+        return None
+    out = {"running": os.path.exists(os.path.join(D, "mcu-qmp.sock")),
+           "standin": os.path.exists(os.path.join(D, "standin.pid"))}
+    path = run_flash if os.path.exists(run_flash) else first
+    with open(path, "rb") as f:
+        flash = f.read()
+    with open(first, "rb") as f:
+        stock = f.read()
+    app = app_of(flash)
+    # the boot loader erases only the pages it writes: a smaller app leaves
+    # the old one's tail after it (its version is found first all the same)
+    out.update({"version": firmware_version(app),
+                "as_it_came": app == app_of(stock),
+                "mtime": int(os.path.getmtime(path))})
+    return out
+
+
+def stock_mcu():
+    """stock-mcu.bin: the app cut from mcu-flash.bin (made once, kept in media/)."""
+    src = os.path.join(D, "mcu-flash.bin")
+    dst = os.path.join(MEDIA, "stock-mcu.bin")
+    if not os.path.exists(src):
+        return None
+    if not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(src):
+        with open(src, "rb") as f:
+            app = app_of(f.read())
+        with open(dst + ".part", "wb") as f:
+            f.write(app)
+        os.replace(dst + ".part", dst)
+    return dst
+
+
+# the MKS boot loader takes Robin_nano*.bin scrambled: bytes 320 to 31040
+# XORed with this (Klipper's scripts/update_mks_robin.py; it unscrambles
+# them as it flashes)
+MKS_XOR = bytes([0xA3, 0xBD, 0xAD, 0x0D, 0x41, 0x11, 0xBB, 0x8D, 0xDC, 0x80,
+                 0x2D, 0xD0, 0xD2, 0xC4, 0x9B, 0x1E, 0x26, 0xEB, 0xE3, 0x33,
+                 0x4A, 0x15, 0xE4, 0x0A, 0xB3, 0xB1, 0x3C, 0x93, 0xBB, 0xAF,
+                 0xF7, 0x3E])
+
+
+def mks_scramble(src, dst):
+    with open(src, "rb") as f:
+        fw = bytearray(f.read())
+    for pos in range(320, min(31040, len(fw))):
+        fw[pos] ^= MKS_XOR[pos & 31]
+    with open(dst, "wb") as f:
+        f.write(fw)
+
+
+def mks_file(k, fn, src):
+    """A build going onto a mainboard card as Robin_nano*.bin goes on
+    scrambled, as the board takes it: a temporary file, or None."""
+    if k != "mcucards" or not src or not fn.lower().startswith("robin_nano") \
+            or not fn.lower().endswith(".bin") or src not in mcu_builds().values():
+        return None
+    t = tempfile.NamedTemporaryFile(dir=tmpdir(), delete=False)
+    t.close()
+    mks_scramble(src, t.name)
+    return t.name
+
+
+def mcu_builds():
+    """{name: path} of the mainboard firmware there is now."""
+    out = {}
+    if os.path.isfile(MCU_KLIPPER):
+        out["klipper.bin"] = MCU_KLIPPER
+    s = stock_mcu()
+    if s:
+        out["stock-mcu.bin"] = s
+    return out
+
+
+def power_cycle():
+    try:
+        with open(os.path.join(D, "standin.pid")) as f:
+            pid = int(f.read().strip())
+        os.kill(pid, signal.SIGUSR1)
+    except (OSError, ValueError):
+        raise Fail(409, "the stock host isn't running (no standin.pid)")
+
+
+def mcu_reset():
+    # standin.py makes run-mcu-flash.bin again from mcu-flash.bin when it
+    # starts the mainboard and the file is gone. The running mainboard keeps
+    # writing to the file it has open (now unlinked) until the power cycle
+    # stops it
+    if not os.path.exists(os.path.join(D, "standin.pid")):
+        raise Fail(409, "the stock host isn't running (no standin.pid)")
+    try:
+        os.unlink(os.path.join(D, "run-mcu-flash.bin"))
+    except OSError:
+        pass
+    power_cycle()
 
 
 def inserted(k):
@@ -284,7 +464,7 @@ def info(k, n):
     out = {"name": n, "size": st.st_size, "used": st.st_blocks * 512, "mtime": int(st.st_mtime),
            "type": meta.get("type"), "made": meta.get("made"), "build": meta.get("build"),
            "clean": os.path.exists(clean_path(k, n))}
-    if k == "sticks":
+    if k in FAT:
         out["files"], out["free"] = stick_files(img)
     else:
         out["parts"], out["loader"] = card_parts(img)
@@ -296,10 +476,15 @@ def builds():
             "mtime": int(os.path.getmtime(p))}
            for i, p in enumerate(BUILDS) if os.path.isfile(p)]
     out += [{"name": n, "id": n, "size": 0, "mtime": 0} for n in EMPTY_BUILDS]
+    out += [{"name": n, "id": n, "size": os.path.getsize(p), "mtime": int(os.path.getmtime(p))}
+            for n, p in mcu_builds().items()]
     return out
 
 
 def build_source(bid):
+    mcu = mcu_builds()
+    if bid in mcu:
+        return mcu[bid]
     for b in builds():
         if b["id"] == bid:
             return None if bid in EMPTY_BUILDS else BUILDS[int(bid)]
@@ -320,7 +505,7 @@ def types(k):
 
 def library():
     out = {"builds": builds(), "board": os.path.exists(os.path.join(D, "monitor.sock")),
-           "kinds": {}}
+           "mainboard": mainboard(), "kinds": {}}
     for k in TYPES:
         os.makedirs(lib(k), exist_ok=True)
         names = sorted(f[:-4] for f in os.listdir(lib(k)) if f.endswith(".img") and NAME.match(f[:-4]))
@@ -348,7 +533,7 @@ def make(k, n, size_mb, type_id):
     os.makedirs(lib(k), exist_ok=True)
     used = {}
     try:
-        if k == "sticks":
+        if k in FAT:
             run(USB_SH, "make", img, str(size_mb), env=dict(os.environ, STOCK_DIR=D))
             for fn, b in t["files"]:
                 if b is None:
@@ -356,7 +541,12 @@ def make(k, n, size_mb, type_id):
                         run("mcopy", "-o", "-i", img + PART, e.name, "::/" + fn)
                 else:
                     src = build_source(by_name[b]["id"])
-                    run("mcopy", "-o", "-i", img + PART, src, "::/" + fn)
+                    put = mks_file(k, fn, src)
+                    try:
+                        run("mcopy", "-o", "-i", img + PART, put or src, "::/" + fn)
+                    finally:
+                        if put:
+                            os.unlink(put)
                     used[fn] = {"build": src, "mtime": int(os.path.getmtime(src))}
         else:
             with open(img, "wb") as f:
@@ -420,12 +610,12 @@ def save_clean(k, n):
     sparse_copy(img_path(k, n), clean_path(k, n))
 
 
-def put_file(n, fn, src):
-    img = img_path("sticks", n)
+def put_file(n, fn, src, k="sticks"):
+    img = img_path(k, n)
     name_ok(fn)
     if not os.path.exists(img):
-        raise Fail(404, "no stick %s" % n)
-    not_in("sticks", n)
+        raise Fail(404, "no %s %s" % (LABEL[k], n))
+    not_in(k, n)
     run("mcopy", "-o", "-i", img + PART, src, "::/" + fn)
 
 
@@ -435,6 +625,17 @@ def insert(k, n, ro):
         raise Fail(404, "no %s %s" % (LABEL[k], n))
     if inserted(k):
         raise Fail(409, "a %s is in: take it out first" % LABEL[k])
+    if k == "mcucards":
+        link = os.path.join(D, LINK[k])
+        if os.path.lexists(link):
+            os.unlink(link)
+        os.symlink(img, link)
+        # in over the mainboard's restarts (standin.py puts it in at start)
+        with open(os.path.join(D, STATE[k]), "w") as f:
+            json.dump({"image": img, "ro": "off"}, f)
+        if os.path.exists(os.path.join(D, "mcu-qmp.sock")):
+            mcu_qmp("qom-set", path="/machine", property="sdcard", value=link)
+        return
     if not os.path.exists(os.path.join(D, "monitor.sock")):
         raise Fail(409, "the host board isn't running")
     if k == "sticks":
@@ -459,6 +660,14 @@ def eject(k):
         run(USB_SH, "eject", env=dict(os.environ, STOCK_DIR=D))
         return
     os.unlink(os.path.join(D, STATE[k]))
+    if k == "mcucards":
+        try:
+            if os.path.exists(os.path.join(D, "mcu-qmp.sock")):
+                mcu_qmp("qom-set", path="/machine", property="sdcard", value="")
+        finally:
+            if os.path.lexists(os.path.join(D, LINK[k])):
+                os.unlink(os.path.join(D, LINK[k]))
+        return
     try:
         monitor("eject -f sdcard")
     finally:
@@ -515,6 +724,10 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     eject(k)
             return
+        if method == "POST" and parts in (["power-cycle"], ["mcu-reset"]):
+            with LOCK:
+                (power_cycle if parts == ["power-cycle"] else mcu_reset)()
+            return
         if not parts or parts[0] not in TYPES:
             raise Fail(404, "no such call")
         k = parts[0]
@@ -532,19 +745,24 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 (reset if parts[2] == "reset" else save_clean)(k, parts[1])
             return
-        if k == "sticks" and len(parts) == 4 and parts[2] == "files":
+        if k in FAT and len(parts) == 4 and parts[2] == "files":
             n, fn = parts[1], parts[3]
             if method == "PUT":
-                self.upload(n, fn)
+                self.upload(n, fn, k)
                 return
             if method == "POST":
                 with LOCK:
                     src = build_source((query.get("build") or [""])[0])
                     if src is None:
                         with tempfile.NamedTemporaryFile(dir=tmpdir()) as t:
-                            put_file(n, fn, t.name)
+                            put_file(n, fn, t.name, k)
                     else:
-                        put_file(n, fn, src)
+                        put = mks_file(k, fn, src)
+                        try:
+                            put_file(n, fn, put or src, k)
+                        finally:
+                            if put:
+                                os.unlink(put)
                 return
             if method == "DELETE":
                 with LOCK:
@@ -558,11 +776,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
         raise Fail(404, "no such call")
 
-    def upload(self, n, fn):
+    def upload(self, n, fn, k="sticks"):
         name_ok(fn)
-        img = img_path("sticks", n)
+        img = img_path(k, n)
         if not os.path.exists(img):
-            raise Fail(404, "no stick %s" % n)
+            raise Fail(404, "no %s %s" % (LABEL[k], n))
         length = int(self.headers.get("Content-Length") or -1)
         if length < 0:
             raise Fail(411, "Content-Length needed")
@@ -578,7 +796,7 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(c)
             t.flush()
             with LOCK:
-                put_file(n, fn, t.name)
+                put_file(n, fn, t.name, k)
 
     def do_GET(self):
         self.handle_any("GET")
