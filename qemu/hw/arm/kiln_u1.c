@@ -1036,9 +1036,13 @@ static void tmc_uart_gpio(int port, uint32_t old_odr)
  * A step edge (rising; both with DEDGE) with the drivers enabled (PB2
  * low) and the driver's TOFF set moves its motor one microstep of the
  * driver's MRES (200 full steps a turn). The head can't pass the frame's
- * walls, nor the bed its bottom (Z 275): a step that would push through
- * one slips (the belt skips, the motor stays put) and that motor's driver
- * senses the stall, as sensorless homing uses it. Motor A alone moves the
+ * walls, nor the bed its bottom (Z 275). A step past one stretches the
+ * belt (it still counts, up to COMPLIANCE) and that motor's driver senses
+ * the stall, as sensorless homing uses it; a step past that slips (the
+ * belt skips, the motor stays put). Without the stretch every touch of a
+ * wall lost the steps klippy takes to stop, each next touch triggered
+ * that much later, and Snapmaker's homing (three touches within 0.01 mm)
+ * never passed. Motor A alone moves the
  * head along x = y, B alone along x = -y (Snapmaker's
  * homing_precise_corexy runs each motor alone into the corner), both
  * together along an axis. A's (stepper_x's) and B's (stepper_y's) DIAG0
@@ -1052,6 +1056,7 @@ static void tmc_uart_gpio(int port, uint32_t old_odr)
 #define Z_BOTTOM     275.0
 #define Z_TOP        -1.0       /* the bed pressed into the nozzle */
 #define WALL_EPS     1e-6
+#define COMPLIANCE   0.5        /* mm the belt (or the bed's frame) gives */
 
 typedef struct {
     char name;
@@ -1109,17 +1114,18 @@ static void motion_inputs(void)
 }
 
 /* Whether the head (or the bed) may be at a motor position: inside the
- * walls */
-static bool motion_allowed(int m, double pos)
+ * walls, or `give` (mm) past them */
+static bool motion_allowed(int m, double pos, double give)
 {
+    double e = WALL_EPS + give;
     if (m == MOT_Z) {
-        return pos <= Z_BOTTOM + WALL_EPS && pos >= Z_TOP - WALL_EPS;
+        return pos <= Z_BOTTOM + e && pos >= Z_TOP - e;
     }
     double a = m == MOT_A ? pos : motors[MOT_A].pos;
     double b = m == MOT_B ? pos : motors[MOT_B].pos;
     double x = (a + b) / 2, y = (a - b) / 2;
-    return x >= X_MIN_WALL - WALL_EPS && x <= X_MAX_WALL + WALL_EPS
-        && y >= Y_MIN_WALL - WALL_EPS && y <= Y_MAX_WALL + WALL_EPS;
+    return x >= X_MIN_WALL - e && x <= X_MAX_WALL + e
+        && y >= Y_MIN_WALL - e && y <= Y_MAX_WALL + e;
 }
 
 static void motion_steps(int port, uint32_t old_odr)
@@ -1146,14 +1152,14 @@ static void motion_steps(int port, uint32_t old_odr)
         double mm = a->rotation_distance / (200.0 * usteps);
         int dir = pin_level(a->dir_port, a->dir_pin);
         double to = a->pos + (dir == a->fwd_level ? mm : -mm);
-        bool stall = !motion_allowed(m, to);
+        bool stall = !motion_allowed(m, to, 0.);
         if (stall != stalled[m]) {
             qemu_log("kiln-u1: motor %c %s at x %.4f y %.4f z %.4f\n", a->name,
                      stall ? "stalls" : "runs", head_x(), head_y(), motors[MOT_Z].pos);
             stalled[m] = stall;
             moved = true;
         }
-        if (stall) {
+        if (!motion_allowed(m, to, COMPLIANCE)) {
             continue;           /* the belt skips: the motor stays put */
         }
         a->pos = to;
