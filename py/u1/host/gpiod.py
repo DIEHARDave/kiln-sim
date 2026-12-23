@@ -1,5 +1,7 @@
 # Kiln simulator: a stand-in for the libgpiod 1.x Python bindings on the
-# U1's host. Lines remember their value; nothing is wired to them yet.
+# U1's host. Lines remember their value, one line per chip and offset
+# however many times it is opened; level() reads one (spidev.py: the
+# RFID readers' coils on gpiochip1).
 
 LINE_REQ_DIR_AS_IS = 1
 LINE_REQ_DIR_IN = 2
@@ -7,6 +9,14 @@ LINE_REQ_DIR_OUT = 3
 LINE_REQ_EV_FALLING_EDGE = 4
 LINE_REQ_EV_RISING_EDGE = 5
 LINE_REQ_EV_BOTH_EDGES = 6
+
+_lines = {}
+
+
+def level(chip, offset):
+    """A line's level now (0 for one never set)"""
+    line = _lines.get((chip, offset))
+    return line.value if line is not None else 0
 
 
 class Line:
@@ -32,10 +42,13 @@ class Line:
 
 class Chip:
     def __init__(self, name, *args):
-        self.name, self.lines = name, {}
+        self.name = name
 
     def get_line(self, offset):
-        return self.lines.setdefault(offset, Line(self, offset))
+        key = (self.name, offset)
+        if key not in _lines:
+            _lines[key] = Line(self, offset)
+        return _lines[key]
 
     def close(self):
         pass

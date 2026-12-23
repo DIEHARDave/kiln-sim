@@ -124,8 +124,11 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
    head RFID readers (stand-ins in `py/u1/host/`).
    - u1-klipper's klippy, with its chelper built as the sim does for
      Kiln;
-   - stubs for `stepper_calibrate` (.so), `mqtt` (no broker) and
-     `fm175xx_reader` (host SPI; a tag model later, as the PN532);
+   - stubs for `stepper_calibrate` (.so) and `mqtt` (no broker);
+   - `fm175xx_reader` runs as on the printer, its polling thread a
+     reactor greenlet (kiln_shims): `py/u1/host/spidev.py` models the two
+     FM175xx chips on SPI bus 2 and the tags in their coils (gpiochip1
+     lines 27/24 pick the upper or lower coils);
    - Python 3.11 code on Pyodide 3.14: check what breaks;
    - lockstep with five boards, as the C5 runs three.
 4. **The machine's world:** DONE 2026-12-23, natively (QEMU +
@@ -147,7 +150,16 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      needs a stock-host QEMU like the T1's (server/stock/).
 6. **3D view** from the user's U1 photos (as the T1 and V400 were).
 7. **Peripherals:**
-   - RFID tags in the heads (fm175xx model, lanetag-klipper on PAXX);
+   - the feeders and RFID: DONE 2026-12-23. The Peripherals card has a row
+     per lane (T0-T3): the spool loaded to the head, at the port (the
+     feeder takes it) or none, Run out, and the tag on the spool. Tags:
+     OpenSpool NTAG215 (PAXX's 13-patch-rfid reads them; stock 2.1.0
+     can't), a MIFARE Classic with factory keys (both fail auth with
+     Snapmaker's derived keys, as on the printer), or a dump file of a real
+     tag (1024 bytes MIFARE Classic 1K, 540 NTAG215). Snapmaker's own tags
+     are RSA-signed: only a dump of a genuine one passes on stock. The
+     model's spools follow the lanes and take their tag's color;
+   - lanetag-klipper on PAXX;
    - the camera.
 
 ## Help from PAXX

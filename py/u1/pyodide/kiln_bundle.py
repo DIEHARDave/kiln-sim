@@ -74,9 +74,10 @@ _afr.AsyncFileReader.read = _read_ahead_first
 
 
 # Threads: Pyodide has none. A worker that does one job (the flow
-# calibrator's I/O) runs inline when it is started; a background loop
-# (the RFID reader's __bg_thread, which polls its SPI chip forever) is
-# not run at all: with no reader chip it would only spin.
+# calibrator's I/O) runs inline when it is started. The RFID reader's
+# __bg_thread loops forever: kiln_shims runs it as a reactor greenlet
+# (fm175xx_reader is in its PATCHED, the chips are py/u1/host/spidev.py),
+# so it never gets here; a loop that does is not run (it would only spin).
 import logging as _logging
 import threading as _threading
 

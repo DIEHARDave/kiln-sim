@@ -16,6 +16,7 @@ import { addBleScale } from './blescale.js';
 import { addLanetagHub } from './lanetag_hub.js';
 import { addAd5xIfs } from './ad5xifs.js';
 import { U1World } from './u1world.js';
+import type { U1Tag } from '../peripherals';
 import { addVds } from './vds.js';
 
 type TagImage = { uid: number[]; memory: Uint8Array };
@@ -34,7 +35,9 @@ export type HubLane = { lane: number; unit: number; present: boolean; loaded: bo
 // FLSun's 4.9, which has no Bluetooth)
 export type BleSetup = { adapter: boolean; kernel: string; present: boolean; weight: number };
 export type VdsSetup = { path: string; plugged: boolean; roomRh: number; rate: number; faults: string[] };
-export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean };
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean;
+  // the U1's lanes ('out', 'in', 'loaded') and the tag on each spool (u1world.js, py/u1/host/spidev.py)
+  u1?: { lanes: string[]; tags: (U1Tag | null)[] } };
 
 export type ToWorker =
   | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bundle?: string; packages?: string[]; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals; prof?: boolean }
@@ -66,7 +69,10 @@ export type ToWorker =
   | { kind: 'vds-room'; rh: number }
   | { kind: 'vds-rate'; rate: number }
   // the U1's top cover put on or taken off
-  | { kind: 'hat'; on: boolean };
+  | { kind: 'hat'; on: boolean }
+  // a U1 lane's spool put in ('in'), taken out ('out') or run out ('end'); the tag on a lane's spool
+  | { kind: 'u1-lane'; lane: number; state: string }
+  | { kind: 'u1-tag'; lane: number; tag: U1Tag | null };
 
 export type FromWorker =
   | { kind: 'stage'; text: string }
@@ -74,7 +80,9 @@ export type FromWorker =
   | { kind: 'response'; text: string }
   | { kind: 'status'; status: Record<string, Record<string, unknown>> }
   | { kind: 'exit'; result: string }
-  | { kind: 'world'; events: number[][]; tool: number; log: string[]; fans?: number[] }
+  | { kind: 'world'; events: number[][]; tool: number; log: string[]; fans?: number[]; lanes?: boolean[] }
+  // klippy wrote to a U1 spool's tag (its RFID reader): what the tag holds now
+  | { kind: 'u1-tag-write'; lane: number; tag: U1Tag }
   | { kind: 'disk'; files: DiskFiles }
   // klippy's load: its work here and as charged to the host (-1: none), per printer second
   | { kind: 'load'; here: number; host: number }
@@ -111,6 +119,24 @@ let ad5xCut: (() => void) | null = null; // the AD5X's cutter on its IFS's stran
 let vds: ReturnType<typeof addVds> | null = null; // the Flashforge VDS dryer (Peripherals)
 let u1World: U1World | null = null; // the Snapmaker U1's world (its top cover)
 let hatLater: boolean | null = null; // the top cover, set before the world is up
+let u1LanesLater: (string | null)[] = [null, null, null, null]; // lanes changed before the world is up
+// The tags on the U1's spools, one per lane = RFID channel = extruder: what
+// the reader chips' model (py/u1/host/spidev.py) finds in a coil's field. A
+// tag laid again gets a new id: the chip model takes it for a new card
+const u1Tags: (U1Tag | null)[] = [null, null, null, null];
+let u1TagSeq = 0;
+function setU1Tag(lane: number, tag: U1Tag | null): void {
+  u1Tags[lane] = tag ? { ...tag, id: `${tag.id}#${++u1TagSeq}`, memory: Uint8Array.from(tag.memory) } : null;
+}
+(globalThis as unknown as { kilnU1Rfid: unknown }).kilnU1Rfid = {
+  tag: (ch: number) => u1Tags[ch] ?? undefined, // undefined: None in Python
+  write: (ch: number, block: number, bytes: ArrayLike<number>) => {
+    const t = u1Tags[ch];
+    if (!t) return;
+    t.memory.set(Array.from(bytes), (t.kind === 'm1' ? 16 : 4) * block);
+    post({ kind: 'u1-tag-write', lane: ch, tag: { ...t, id: t.id.split('#')[0], memory: t.memory.slice() } });
+  },
+};
 let lastE: number | null = null; // the extruder's live position (mm), for the hub's strands
 let cameraOn: boolean | null = null; // a USB camera (null: not a Peripherals printer)
 // Kiln's runtime features, as its probe-features writes them at start and
@@ -135,6 +161,7 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const boards = m.boards.map((b) => ({ board: new KilnBoard(b.memory, b.base), path: b.path }));
   board = boards[0].board;
   speed = m.speed;
+  (m.peripherals?.u1?.tags ?? []).forEach((t, i) => { if (!u1Tags[i]) setU1Tag(i, t); });
   (globalThis as { kilnProf?: boolean }).kilnProf = !!m.prof; // ?prof: klippyhost.js logs where the time goes
   post({ kind: 'stage', text: 'Loading Python and klippy…' });
   const pyodideUrl = new URL('/pyodide/', m.origin).href;
@@ -239,7 +266,14 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   if (u1) {
     u1World = u1;
     u1.setHat(hatLater ?? !!m.peripherals?.hat);
-    setInterval(() => post({ kind: 'world', events: [], tool: u1.heldTool(), log: u1.log.splice(0), fans: u1.fans.slice() }), 100);
+    // the spools as the Peripherals card left them: in the lanes from power on
+    const lanes = m.peripherals?.u1?.lanes ?? [];
+    for (let i = 0; i < 4; i++) {
+      const st = u1LanesLater[i] ?? lanes[i] ?? 'out';
+      if (st !== 'loaded') u1.setLane(i, st); // the board's lanes start loaded (kiln_u1.c)
+    }
+    setInterval(() => post({ kind: 'world', events: [], tool: u1.heldTool(), log: u1.log.splice(0), fans: u1.fans.slice(),
+                             lanes: u1.lanes.slice() }), 100);
   }
   if (world) {
     setInterval(() => post({ kind: 'world', events: world.takeEboardEvents(), tool: world.heldTool(),
@@ -400,6 +434,11 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     vds?.setFault(m.chamber, m.fault);
   } else if (m.kind === 'vds-room') {
     vds?.setRoomHumidity(m.rh);
+  } else if (m.kind === 'u1-lane') {
+    if (u1World) u1World.setLane(m.lane, m.state);
+    else u1LanesLater[m.lane] = m.state;
+  } else if (m.kind === 'u1-tag') {
+    setU1Tag(m.lane, m.tag);
   } else if (m.kind === 'hat') {
     hatLater = m.on;
     u1World?.setHat(m.on);

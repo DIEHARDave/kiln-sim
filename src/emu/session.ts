@@ -6,6 +6,7 @@
 
 import { KilnBoard, LOCKSTEP } from './kilnboard.js';
 import type { FromWorker, HubLane, Peripherals, ToWorker, VdsView } from './klippy.worker';
+import type { U1Tag } from '../peripherals';
 import type { Status } from '../sim/moonraker';
 import type { DiskFiles } from './disk';
 
@@ -34,7 +35,8 @@ export interface SessionOptions {
   onStatus?: (st: Status) => void;
   onExit?: (r: string) => void;
   // the world (world.js): the toolhead board's events, the tool held, its log
-  onWorld?: (w: { events: number[][]; tool: number; log: string[]; fans?: number[] }) => void;
+  onWorld?: (w: { events: number[][]; tool: number; log: string[]; fans?: number[]; lanes?: boolean[] }) => void;
+  onU1TagWrite?: (lane: number, tag: U1Tag) => void; // klippy wrote a U1 spool's tag
 }
 
 export interface Session {
@@ -73,6 +75,10 @@ export interface Session {
   /** The VDS's clock against the printer's (1: real time) */
   setVdsRate(rate: number): void;
   setHat(on: boolean): void;
+  /** A U1 lane's spool: put in ('in'), taken out ('out'), run out ('end') */
+  setU1Lane(lane: number, state: string): void;
+  /** The tag on a U1 lane's spool (null: none) */
+  setU1Tag(lane: number, tag: U1Tag | null): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
 }
@@ -112,6 +118,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'reader-write') o.onTagWrite?.(m.tag);
     else if (m.kind === 'hub-lanes') o.onHubLanes?.(m.lanes, m.head);
     else if (m.kind === 'vds') o.onVds?.(m.view);
+    else if (m.kind === 'u1-tag-write') o.onU1TagWrite?.(m.lane, m.tag);
   };
   let onDisk: ((f: DiskFiles) => void) | null = null;
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
@@ -141,6 +148,8 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     setVdsRoom: (rh) => send({ kind: 'vds-room', rh }),
     setVdsRate: (rate) => send({ kind: 'vds-rate', rate }),
     setHat: (on) => send({ kind: 'hat', on }),
+    setU1Lane: (lane, state) => send({ kind: 'u1-lane', lane, state }),
+    setU1Tag: (lane, tag) => send({ kind: 'u1-tag', lane, tag }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

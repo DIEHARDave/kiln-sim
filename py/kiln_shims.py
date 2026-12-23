@@ -334,10 +334,12 @@ def patch(module):
 
 
 # klippy's extras that get the shims as they load: AFC (AFC*.py), the IFS
-# module (ifs.py), the hub's own (hub_lanes.py, lanetag_hub.py) and Kiln
-# OS's speaker (ad5x_sound.py: its player thread, below)
+# module (ifs.py), the hub's own (hub_lanes.py, lanetag_hub.py), Kiln
+# OS's speaker (ad5x_sound.py: its player thread, below) and the U1's RFID
+# reader (fm175xx_reader.py: its __bg_thread polls the chips, py/u1/host/
+# spidev.py, as a reactor greenlet)
 PATCHED = ('extras.AFC', 'extras.ifs', 'extras.hub_lanes', 'extras.lanetag_hub',
-           'extras.ad5x_sound')
+           'extras.ad5x_sound', 'extras.fm175xx_reader')
 
 
 class NoSpeaker(object):

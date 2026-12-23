@@ -197,6 +197,8 @@ export class U1Model {
   toolColors = SIDES.flatMap((s) => s.colors);
 
   private screenFaces: THREE.Mesh[] = [];
+  private spoolGroups: THREE.Group[] = []; // T0-T3
+  private spoolFils: THREE.MeshStandardMaterial[] = [];
   private docked: THREE.Group[] = [];
   private dockLoops: THREE.Group[] = [];
   private tools: THREE.Group[] = [];      // on the head: one per tool, the held one shown
@@ -545,7 +547,9 @@ export class U1Model {
       f.position.x = x;
       g.add(f);
     }
-    const fil = new THREE.Mesh(new THREE.CylinderGeometry(SPOOL_R - 14, SPOOL_R - 14, SPOOL_W - 8, 40).rotateZ(Math.PI / 2), mat(color, { roughness: 0.55 }));
+    const filMat = mat(color, { roughness: 0.55 });
+    this.spoolFils.push(filMat as THREE.MeshStandardMaterial);
+    const fil = new THREE.Mesh(new THREE.CylinderGeometry(SPOOL_R - 14, SPOOL_R - 14, SPOOL_W - 8, 40).rotateZ(Math.PI / 2), filMat);
     fil.position.x = SPOOL_W / 2;
     g.add(fil);
     // the hub through it: white, a cap on the outside with the spool's number
@@ -569,6 +573,7 @@ export class U1Model {
         ring.position.set(side.x + out * 1, p.H, -p.Y);
         r.add(ring);
         const s = this.spool(side.colors[k]);
+        this.spoolGroups.push(s);
         s.scale.x = out;
         s.position.set(side.x + out * SPOOL_OUT, p.H, -p.Y);
         r.add(s);
@@ -625,6 +630,20 @@ export class U1Model {
   }
 
   /** The top cover (the Peripherals card): on top of the rim or not there */
+  /** The spools in the lanes (Peripherals): each one's color, null none;
+   *  a tool's deposits take its spool's color */
+  setSpools(colors: (number | null)[]): void {
+    colors.forEach((c, n) => {
+      const g = this.spoolGroups[n];
+      if (!g) return;
+      g.visible = c !== null;
+      if (c !== null) {
+        this.spoolFils[n]?.color.setHex(c);
+        this.toolColors[n] = c;
+      }
+    });
+  }
+
   setHat(on: boolean): void {
     if (on === this.hatOn && (this.hat || !on)) return;
     this.hatOn = on;

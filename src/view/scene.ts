@@ -183,6 +183,13 @@ export class PrinterScene {
     (this.model as { setFans?: (r: number[]) => void } | null)?.setFans?.(rpm);
   }
 
+  private spools: (number | null)[] | null = null;
+  /** The U1's spools (Peripherals): each lane's filament color, null none */
+  setSpools(colors: (number | null)[]): void {
+    this.spools = colors.slice();
+    (this.model as { setSpools?: (c: (number | null)[]) => void } | null)?.setSpools?.(colors);
+  }
+
   /** The IFS's channels (Peripherals), for a model that shows its spools */
   setLanes(lanes: { lane: number; unit?: number; loaded: boolean }[]): void {
     (this.model as { setLanes?: (l: typeof lanes) => void } | null)?.setLanes?.(lanes);
@@ -193,6 +200,7 @@ export class PrinterScene {
     (m as { setPowered?: (on: boolean) => void }).setPowered?.(this.powered);
     (m as { setHat?: (on: boolean) => void }).setHat?.(this.hat);
     (m as { setFans?: (r: number[]) => void }).setFans?.(this.fans);
+    if (this.spools) (m as { setSpools?: (c: (number | null)[]) => void }).setSpools?.(this.spools);
     this.nozzleY = m.nozzleY;
     this.bed = m.bed;
     this.beam = m.beam;
