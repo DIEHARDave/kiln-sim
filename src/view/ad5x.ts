@@ -11,7 +11,7 @@
 // head on two rods along X, the motors at the back), the silver toolhead
 // with its round fan and warning label, and the bed (an olive-gold PEI
 // sheet on a light aluminum plate, its wide handle at the front) on three
-// lifters (the owner's photo): a lead screw and a smooth rod in each front
+// lifters (the owner's photos): a lead screw and a smooth rod in each front
 // corner, and at the back, in a channel in the middle of the back wall, a
 // lead screw between two rods; perforated grilles on the back wall's
 // inside, right of the channel.
@@ -39,7 +39,7 @@ const NOZZLE_Y = 312;     // the nozzle's height (Z 220 puts the bed just over t
 const RAIL = 62;          // the gantry's rods, over the nozzle
 const RAIL_X = [X0 + POST + 10, X1 - POST - 10]; // the Y rods
 // the bed's lifters: a screw in each front corner (X), one at the back's middle
-const Z_FRONT = [-34, 254], Z_FRONT_Y = 2, Z_BACK_Y = 266;
+const Z_FRONT = [-26, 246], Z_ROD_DX = 15, Z_FRONT_Y = 2, Z_BACK_Y = 266; // each front rod Z_ROD_DX outside its screw
 // the IFS on the right side: spools 190 across, 66 wide, two rows
 const SPOOL_R = 95, SPOOL_W = 66;
 const SPOOL_IN = 18;      // the spool's inner flange, out from the side panel
@@ -328,42 +328,54 @@ export class Ad5xModel {
 
   private buildBed(M: Record<string, THREE.MeshStandardMaterial>): void {
     const b = this.bed;
-    // the plate and the sheet (local y 0 is the sheet's top)
-    this.box(b, M.plate, -14, 234, -14, 236, -11, -2, 3);
+    // the plate: thick aluminum, the sheet on it (local y 0 is the sheet's top)
+    this.box(b, M.plate, -14, 234, -14, 236, -22, -2, 4);
     this.bedHeat = mat(C.pei, { roughness: 0.88, metalness: 0.15, emissive: new THREE.Color(0xff3300), emissiveIntensity: 0 });
     this.box(b, this.bedHeat, -8, 228, -10, 230, -2, 0, 1);
-    // the handle: a wide light bar along the plate's front edge
-    this.box(b, mat(0xc9ccd0, { metalness: 0.6, roughness: 0.35 }), 50, 170, -24, -10, -13, -3, 4);
-    // the lifters' brackets: one out to each front corner's screw, one back
-    // to the middle one; a green arrow on each front one
+    // the handle: a wide light bar on the plate's front edge
+    this.box(b, mat(0xc9ccd0, { metalness: 0.6, roughness: 0.35 }), 50, 170, -24, -12, -17, -5, 4);
+    // under the plate (the owner's photo from below): the black carrier,
+    // held to the plate by a leveling bolt in each corner
+    this.box(b, M.black, -4, 224, -6, 226, -34, -24, 3);
+    for (const [x, y] of [[8, 6], [212, 6], [8, 214], [212, 214]]) {
+      this.cylV(b, M.rod, 2.5, x, y, -40, -20, 10);
+      this.box(b, M.rod, x - 4.5, x + 4.5, y - 4.5, y + 4.5, -41, -36, 1);
+    }
+    // the heater's light gray cover under the carrier, a black plug box on it
+    this.box(b, mat(0xb4b7bc, { roughness: 0.6, metalness: 0.2 }), 34, 186, 28, 196, -42, -34, 10);
+    this.box(b, M.black, 92, 132, 94, 130, -58, -42, 3);
+    // the lifters' brackets: beside the plate out round each front corner's
+    // screw and rod (a green arrow on top), and back to the middle one
     const arrow = mat(0x6fcf5a, { emissive: new THREE.Color(0x2f7a22), emissiveIntensity: 0.4 });
     for (const [x, sx] of Z_FRONT.map((x) => [x, Math.sign(x - 110)])) {
-      const inner = sx < 0 ? -14 : 234;
-      this.box(b, M.black, Math.min(x, inner), Math.max(x, inner), -24, 12, -26, -6, 3);
-      this.box(b, M.black, x - 13, x + 13, Z_FRONT_Y - 13, Z_FRONT_Y + 13, -34, -6, 4); // the nut's block
+      const rod = x + Z_ROD_DX * sx, inner = sx < 0 ? -14 : 234;
+      this.box(b, M.black, Math.min(rod + 10 * sx, inner), Math.max(rod + 10 * sx, inner), -16, 18, -30, -6, 3);
+      this.box(b, M.black, Math.min(x, rod) - 10, Math.max(x, rod) + 10, Z_FRONT_Y - 12, Z_FRONT_Y + 12, -44, -6, 4);
       const tri = new THREE.Mesh(new THREE.CircleGeometry(4, 3).rotateX(-Math.PI / 2).rotateY(sx < 0 ? 0 : Math.PI), arrow);
-      tri.position.set(x - 11 * sx, -5.8, -(-6));
+      tri.position.set((x + inner) / 2, -5.8, -1);
       b.add(tri);
     }
-    this.box(b, M.black, 72, 148, 230, Z_BACK_Y + 14, -28, -6, 3);
+    this.box(b, M.black, 72, 148, 224, Z_BACK_Y + 14, -34, -14, 3);
   }
 
   private buildGantry(M: Record<string, THREE.MeshStandardMaterial>): void {
     const r = this.root;
     const rail = NOZZLE_Y + RAIL;
-    // Z: in each front corner a lead screw, its smooth rod in front of it,
-    // up to a block under the Y rod; the motor's housing on the floor
+    // Z: in each front corner a lead screw with its smooth rod beside it
+    // (outside), up to a block under the Y rod; the motors are under the
+    // floor, a collar where each comes through
     for (const x of Z_FRONT) {
+      const rod = x + Z_ROD_DX * Math.sign(x - 110);
       this.cylV(r, M.screw, 4, x, Z_FRONT_Y, BASE_H, rail - 18, 12);
-      this.cylV(r, M.rod, 4, x, Z_FRONT_Y - 28, BASE_H, rail - 18);
-      this.box(r, M.black, x - 10, x + 10, Z_FRONT_Y - 38, Z_FRONT_Y + 10, rail - 30, rail - 16, 3);
-      this.box(r, M.black, x - 15, x + 15, Z_FRONT_Y - 38, Z_FRONT_Y + 16, BASE_H, BASE_H + 34, 4);
+      this.cylV(r, M.rod, 4, rod, Z_FRONT_Y, BASE_H, rail - 18);
+      this.box(r, M.black, Math.min(x, rod) - 10, Math.max(x, rod) + 10, Z_FRONT_Y - 12, Z_FRONT_Y + 12, rail - 30, rail - 16, 3);
+      for (const cx of [x, rod]) this.cylV(r, M.rod, 7, cx, Z_FRONT_Y, BASE_H, BASE_H + 4);
     }
     // at the back: a lead screw between two rods, in a channel in the wall
     this.cylV(r, M.screw, 4, 110, Z_BACK_Y, BASE_H, H - BAND - 10, 12);
     for (const x of [80, 140]) this.cylV(r, M.rod, 4, x, Z_BACK_Y, BASE_H, H - BAND - 10);
+    for (const x of [80, 110, 140]) this.cylV(r, M.rod, 7, x, Z_BACK_Y, BASE_H, BASE_H + 4);
     this.box(r, M.black, 66, 154, Z_BACK_Y - 12, Z_BACK_Y + 14, H - BAND - 20, H - BAND, 2);
-    this.box(r, M.black, 94, 126, Z_BACK_Y - 14, Z_BACK_Y + 16, BASE_H, BASE_H + 34, 4);
     this.box(r, mat(0x15161a, { roughness: 0.7 }), 58, 162, Z_BACK_Y + 16, Y1 - 5, BASE_H, H - BAND);
     // the back wall's grilles, right of the channel
     const perf = perfTexture();
