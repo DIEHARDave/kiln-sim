@@ -1,0 +1,141 @@
+# Snapmaker U1 in the simulator: plan
+
+Status: plan, 2026-12-23. Nothing built in the sim yet. The firmware for
+both boards builds from source (step 1 below).
+
+## What the U1 is
+
+The facts below come from the user's U1 (10.0.1.173, PAXX v2.1.2-paxx12)
+and from Snapmaker's published source.
+
+| Part | Real U1 | Source |
+|---|---|---|
+| Host | Rockchip RK3562, aarch64, Linux 6.1, Buildroot | `/proc/device-tree/model` |
+| Klipper host | Snapmaker fork "lava" 2.1.0.157 (Python 3.11) | [Snapmaker/u1-klipper](https://github.com/Snapmaker/u1-klipper) |
+| Moonraker | Snapmaker fork | [Snapmaker/u1-moonraker](https://github.com/Snapmaker/u1-moonraker) |
+| Main MCU | AT32F403A, Cortex-M4F at 240 MHz, 256 KB flash, 96 KB RAM, no boot loader (app at 0x08000000) | `lava/at32f403a_config` |
+| Main MCU link | USART5 PB8/PB9 at 921600 baud, `/dev/ttyS6` | `[mcu]` |
+| Toolhead MCUs (4) | AT32F415, Cortex-M4 at 144 MHz, 32 KB RAM, USB CDC (OTG FS, PA11/PA12) | `lava/at32f415_config` |
+| Shipped MCU images | `/home/lava/firmware_MCU/{at32f403a,at32f415,gd32h757}.bin` (gd32h757 = `ext_mcu`, the factory calibration fixture in `factory1.cfg`, not fitted) | printer |
+
+Klipper reports the main MCU as `stm32f103xe` and the toolheads as
+`stm32f105xc`. Snapmaker builds both chips as variants of Klipper's stm32
+port (`CONFIG_MACH_AT32F403A`, `CONFIG_MACH_AT32F415`).
+
+### Main board (from `lava/printer.cfg`)
+
+- CoreXY X/Y: TMC2240 on hardware SPI (spi2 CS PB12, spi4 CS PE12).
+  Homing is sensorless (DIAG PC10 / PC14), and source v2.2.0 adds phase
+  stepping.
+- Z: TMC2209 on a bit-banged UART (PB4), sensorless (diag PC15).
+- Bed heater: PE9, thermistor PC2. Chamber thermistor: PC0. Current
+  sense: PC1 (ADC).
+- Fans with tachometers (PC8/PC7, PA8, PA9/PA6), purifier power
+  (PE15/PA7), LED PA10, power-loss input PB7.
+- Toolhead dock sensors (`park_detector` pins: PB0 and others).
+
+### Toolhead board (each of e0-e3)
+
+- Extruder: TMC2209 (UART PA15), step PA8 / dir PA9.
+- Heater PB5, thermistor PA2, heater switch PB7.
+- Fans with tachometers (PB3/PB4, PB0/PA10).
+- Filament motion sensor PA1.
+- Inductance coil probe on PA0, through Snapmaker's own
+  `src/stm32/inductance_coil.c`, which uses a timer capture.
+- Accelerometer on spi1 (CS PA4): LIS2DW or SC7A20. LDC1612 is also built
+  in.
+- Park pins: active PB1, grab-valid PA3.
+
+### Host-side parts with no MCU
+
+- RFID: `fm175xx_reader`, two FM175xx chips on the host's spidev2.0/2.1.
+- `mqtt`, `timelapse`.
+- `machine_state_manager`, `print_task_config`, `filament_detect`,
+  `flow_calibrator`.
+- `stepper_calibrate` is a compiled `.so` (aarch64, CPython 3.11): there
+  is no source, so the sim needs a stub.
+
+## Stock or PAXX: a toggle
+
+The page gets a Firmware row: **Stock** (Snapmaker) or **PAXX extended**.
+The MCU firmware is the same on both. The host side differs:
+
+| | Stock | PAXX extended |
+|---|---|---|
+| klippy | u1-klipper at the release tag | the same, plus PAXX `11-patch-klipper` patches 01-08 |
+| Moonraker | u1-moonraker | the same, plus `12-patch-moonraker` and SpoolLink |
+| Config | `lava/printer.cfg` + Snapmaker's | the same, plus `firmware-config` (extended2.cfg, tweaks: AFC-Lite, spoollink, RFID choice, faulty-toolhead bypass) |
+| RFID | fm175xx (stock reader) | OpenRFID, or lanetag-klipper (`rfid: lanetag-klipper`) |
+| Screen | Snapmaker's `gui` (closed, aarch64) | HelixScreen (PAXX app) |
+
+For versions, u1-klipper tags releases (1.3.0 ... 2.1.0, 2.2.0). The
+user's printer is 2.1.0.157. PAXX pins its base in its build scripts
+(to check).
+
+## Steps
+
+1. **Firmware from source.** DONE 2026-12-23 in ai-apps
+   `~/workspace/u1-fw/`:
+   - `at32f403a-src.bin` (65,672 B) and `at32f415-src.bin` (45,912 B),
+     both u1-klipper ec74215d (2.2.0) with Snapmaker's configs.
+   - The shipped images are smaller (47,804 / 46,376 B), probably a
+     different toolchain or optimization level.
+   - 2.1.0 (7ac453b5, the printer's version) built too: `2.1.0-at32f403a.bin`
+     (47,580 B, near the shipped 47,804) and `2.1.0-at32f415-serial.bin`.
+     2.1.0 has the plain interrupt serial driver; 2.2.0 adds a DMA one.
+   - The sim's toolhead build: Snapmaker's `at32f415_config` without USB,
+     with `CONFIG_SERIAL=y`, USART3 (PB10/PB11) at 921600.
+2. **QEMU machines** in the sim's QEMU (`qemu/hw/arm/kiln_u1.c`), after
+   `kiln_flsun.c` (also an F1-style chip). STARTED 2026-12-23 on ai-apps2
+   (branch feat/u1): both machines boot the 2.1.0 firmware and answer
+   Klipper's identify over the serial chardev. Modeled so far: flash
+   (1 MiB main / 128 KiB head, erased; Snapmaker's power-loss record sits
+   in the last two sectors), SRAM, system memory, CRM ready bits, DWT,
+   GPIO, the host link USART, the watchdog, and a bxCAN stub (the main
+   board brings up CAN2 on PB5/PB6; nothing on the bus). Still to do:
+   - `kiln-u1-main` (AT32F403A):
+     - CRM, the AT32 clock unit, which the firmware polls at start;
+     - GPIO (F1 style);
+     - USART5 as the host link;
+     - timers, ADC, SPI2/SPI4 with TMC2240 models (DIAG stall for
+       sensorless homing);
+     - TMC2209 single-wire UART (already modeled for the V400);
+     - bed and chamber thermal models, fan tachometers.
+   - `kiln-u1-head` x4 (AT32F415): GPIO, timers, ADC, TMC2209 UART,
+     heater thermal model, fan tachometers, inductance-coil timer input,
+     SPI accelerometer.
+   - **Toolhead link (decided 2026-12-22):** serial first (a USART
+     build of the toolhead firmware), USB later: the AT32 OTG FS device
+     controller with USB CDC, true to the real board and the path a
+     firmware update uses.
+3. **klippy in Pyodide:**
+   - u1-klipper's klippy, with its chelper built as the sim does for
+     Kiln;
+   - stubs for `stepper_calibrate` (.so), `mqtt` (no broker) and
+     `fm175xx_reader` (host SPI; a tag model later, as the PN532);
+   - Python 3.11 code on Pyodide 3.14: check what breaks;
+   - lockstep with five boards, as the C5 runs three.
+4. **The machine's world:**
+   - CoreXY motion;
+   - four docks with park detectors, so toolhead pick and park work;
+   - sensorless homing (the drivers' stall flag at the frame ends);
+   - the inductance coil Z probe;
+   - filament motion sensors and the feeders (`filament_feed`).
+5. **Moonraker and the screen:**
+   - u1-moonraker in server/ (its own compose services);
+   - PAXX: the HelixScreen homeserver with the snapmaker-u1 target;
+   - Stock: Snapmaker's `gui` only runs on an aarch64 host, so later it
+     needs a stock-host QEMU like the T1's (server/stock/).
+6. **3D view** from the user's U1 photos (as the T1 and V400 were).
+7. **Peripherals:**
+   - RFID tags in the heads (fm175xx model, lanetag-klipper on PAXX);
+   - the camera.
+
+## Help from PAXX
+
+PAXX's `41-feature-toolhead-mcu-simulator` builds `dummy_at32f403a`, a
+Linux-process Klipper MCU from u1-klipper with the toolhead's pin and bus
+names. GPIO, ADC and I2C answers come from `pins.conf`, and it runs on a
+pty. It is a quick way to get klippy up with four toolheads before the
+QEMU head model exists, and a reference for which commands each toolhead
+section needs (`inductance_coil`, `power_loss_check`).
