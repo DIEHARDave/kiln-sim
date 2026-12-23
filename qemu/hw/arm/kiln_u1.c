@@ -1167,6 +1167,10 @@ static void motion_steps(int port, uint32_t old_odr)
     }
     if (moved) {
         motion_inputs();
+        /* the page's 3D view: the head and the bed (mm) in the bridge */
+        kiln_publish_angle(0, head_x());
+        kiln_publish_angle(1, head_y());
+        kiln_publish_angle(2, motors[MOT_Z].pos);
     }
 }
 
@@ -1467,6 +1471,7 @@ static void head_steps(int port, uint32_t old_odr)
     int dir = pin_level(EXT_DIR_PORT, EXT_DIR_PIN);
     double mm = (dir ? 1 : -1) * EXT_MM_TURN / (200.0 * usteps);
     filament_mm += mm;
+    kiln_publish_angle(0, filament_mm);  /* mm, for the page's 3D view */
     filament_unsent += mm;
     if (fabs(filament_unsent) >= 0.05) {
         long um = lround(filament_unsent * 1000);
