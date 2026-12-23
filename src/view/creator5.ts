@@ -390,7 +390,7 @@ export class Creator5Model {
     this.Yf = frontStep - 71;
     // the back wall's (window's) inside, the same way (it was a guessed
     // 76 mm past the sheet's back edge, 25 mm too deep)
-    const backStep = DOCKS[DOCKS.length - 1][1] + D.toolWidth / 2 + D.lever + D.stepGap;
+    const backStep = DOCKS[DOCKS.length - 1][1] + D.toolWidth / 2 + D.lever + D.backStepGap;
     this.Yb = backStep + 71;
     this.nozzleY = this.BASE + 40 + zMax;
     this.railY = this.nozzleY + 112;
@@ -440,6 +440,7 @@ export class Creator5Model {
     this.buildZ();
     this.buildGantry();
     this.buildDocks();
+    this.buildPurgeWiper();
     this.buildHeads();
     this.buildSpools();
     this.root.add(this.bed, this.beam, this.head);
@@ -786,10 +787,24 @@ export class Creator5Model {
     // edge (carrierX) and the stops on it (photos)
     b.box(plateM, sx0 - 14, D.carrierX, sy0 - 14, sy1 + 10, -12, -1.5);
     b.box(M.black, sx0 + 30, sx1 - 30, sy0 + 30, sy1 - 30, -22, -12); // heater cover
+    // the gray shelf on the docks' side (DIM.bedShelf), the cutout in its
+    // outer half with the black strip: the shipping bracket's M3 hole, two
+    // small ones and a screw at each end (photos with a ruler, 12-21)
+    const S = D.bedShelf, sb = S.top - S.thick, sm = S.hole[0] - 6;
+    const c0 = S.hole[1] - S.screws / 2 - 6, c1 = S.hole[1] + S.screws / 2 + 6;
+    b.box(M.wall, S.x[0], sm, S.y[0], S.y[1], sb, S.top);
+    b.box(M.wall, sm, S.x[1], S.y[0], c0, sb, S.top);
+    b.box(M.wall, sm, S.x[1], c1, S.y[1], sb, S.top);
+    b.box(M.black, sm, S.x[1], c0, c1, sb, S.top - 8);
+    b.cyl(M.hole, 1.7, S.hole[0], S.hole[1], S.top - 8, S.top - 7.8, 12);
+    for (const s of [-1, 1]) {
+      b.cyl(M.hole, 1, S.hole[0], S.hole[1] + (s * S.screws) / 4, S.top - 8, S.top - 7.8, 10);
+      b.cyl(M.silver, 2.7, S.hole[0], S.hole[1] + (s * S.screws) / 2, S.top - 8, S.top - 6, 12);
+    }
     // the locating blocks around the sheet (top-down photo), an arrow on
     // each pointing away from the sheet
     for (const k of D.blocks) {
-      b.box(M.wall, k.x[0], k.x[1], k.y[0], k.y[1], -1.5, k.h);
+      b.box(M.wall, k.x[0], k.x[1], k.y[0], k.y[1], -8, k.h);
       const toSheet = k.x[0] > sx1 ? -1 : 1;
       const ax = (k.x[0] + k.x[1]) / 2, ay = (k.y[0] + k.y[1]) / 2;
       b.place(new THREE.CircleGeometry(2.5, 3).rotateX(-Math.PI / 2).rotateY(toSheet > 0 ? Math.PI : 0), M.warn, ax, k.h + 0.05, -ay);
@@ -809,7 +824,7 @@ export class Creator5Model {
       // on the left the columns stop under the shelf: the carriage's
       // bearing top 22 mm under the bed's top keeps under their top blocks
       const d = left ? 16 : 28;
-      if (!left) b.box(M.black, D.carrierX - 3, D.carrierX + 7, pk[0] + 2, pk[1] - 2, -32 - d, -14);
+      if (!left) b.box(M.black, D.carrierX - 3, D.carrierX + 7, pk[0] + 2, pk[1] - 2, -32 - d, D.bedShelf.top - D.bedShelf.thick);
       b.box(M.black, left ? ax0 : D.carrierX - 3, ax1, pk[0] + 2, pk[1] - 2, -32 - d, -14 - d);
       b.cyl(M.silver, 7, X, Y + rd, -38 - d, -8 - d, 16);
       for (const h of [-36, -10]) b.cyl(M.screw, 7.6, X, Y + rd, h - d - 0.6, h - d + 0.6, 16); // its grooves
@@ -873,16 +888,19 @@ export class Creator5Model {
     this.chain = new THREE.InstancedMesh(new THREE.BoxGeometry(14, 8, 18), M.black, 40);
     this.chainAt.x = this.BAY + 4; // in the column's pocket
     this.chainAt.y = this.zCols[2][1] - 55;
-    this.chainAt.h0 = BASE + 20;
+    // its fixed end, just under the column's top block (buildZ)
+    this.chainAt.h0 = this.nozzleY - D.drop - 15 - 16 - 8;
     this.root.add(this.chain);
   }
 
-  // The chain: fixed low on the wall, up and over a loop, down to the bed
+  // The chain: fixed at the top of the column's pocket, hanging down to a
+  // loop and back up to the bed (the owner, 12-22; it was drawn the other
+  // way up)
   private updateChain(bedTop: number): void {
     const { x, y, h0, r, len, pitch } = this.chainAt;
     const h1 = bedTop - 30; // its moving end, on the bed's arm
-    const loopTop = (h0 + h1 + len - Math.PI * r) / 2;
-    const up = loopTop - r - h0;
+    const loop = (h0 + h1 + Math.PI * r - len) / 2; // the loop's center
+    const down = h0 - loop;
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const axis = new THREE.Vector3(0, 0, 1);
@@ -895,11 +913,11 @@ export class Creator5Model {
         continue;
       }
       let px: number, ph: number, a: number;
-      if (s < up) [px, ph, a] = [x, h0 + s, 0];
-      else if (s < up + Math.PI * r) {
-        const t = (s - up) / r;
-        [px, ph, a] = [x - r + r * Math.cos(t), loopTop - r + r * Math.sin(t), t];
-      } else [px, ph, a] = [x - 2 * r, loopTop - r - (s - up - Math.PI * r), Math.PI];
+      if (s < down) [px, ph, a] = [x, h0 - s, 0];
+      else if (s < down + Math.PI * r) {
+        const t = (s - down) / r;
+        [px, ph, a] = [x - r + r * Math.cos(t), loop - r * Math.sin(t), -t];
+      } else [px, ph, a] = [x - 2 * r, loop + (s - down - Math.PI * r), Math.PI];
       q.setFromAxisAngle(axis, a);
       m.compose(new THREE.Vector3(px, ph, -y), q, one);
       this.chain.setMatrixAt(i, m);
@@ -1011,18 +1029,19 @@ export class Creator5Model {
     const y0 = DOCKS[0][1];
     const y3 = DOCKS[DOCKS.length - 1][1];
     const frontEdge = y0 - D.toolWidth / 2 - D.stepGap;
-    const backEdge = y3 + D.toolWidth / 2 + D.lever + D.stepGap;
+    const backEdge = y3 + D.toolWidth / 2 + D.lever + D.backStepGap;
     b.box(M.wall, WALL, X1, Yf, Yb, h0, h1);
     // each end step, two pieces (photos with a ruler, 12-19): a textured
     // lower piece, the bay's face carried on up from the nozzle shelf to a
-    // seam about 58 mm over it, from the end wall to the step's rounded
+    // seam about 55 mm over it (tape on the step's tip, 12-21; 58 read
+    // from the 12-19 photos), from the end wall to the step's rounded
     // edge; on it a smooth upper block up to the top plate, only about 35 mm
     // wide beside the dock (toward the end wall the corner stays open for
     // the gantry rod's end and its pulley). Both follow the plate's outline
     // (tip rounded, fillet at the wall). The sim's collision boxes have no
     // height, so this is drawing only
     const sf = this.BASE + 2 + 300 - 3; // the nozzle shelf's underside (below)
-    const seam = sf + 3 + 58;
+    const seam = sf + 3 + 55;
     const upperW = 35;
     // the dark top plate over the wall and the steps: an L at each end of
     // the row, its corners rounded (photos of the tool change corners)
@@ -1486,6 +1505,63 @@ export class Creator5Model {
     const c = cableCurve({ pos: [x + CBOOT[0], y + CBOOT[1], z0], dir: [0, 0, 1] }, { pos: [px, py, pz], dir }, CABLE_LEN, 48, this.TOP - 2 - 4);
     const pts = c.points.map(([X, Y, Z]) => new THREE.Vector3(X, Z, -Y));
     this.setGeom(this.headCable, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 64, 4, 8, false));
+  }
+
+  // An owner's add-on, not stock: a purge bin with a nozzle wiper pad beside
+  // the purge spot, hung on a hanger on the electronics bay's face under the
+  // docks. A generic stand-in, plain boxes, not any published model:
+  // - the hanger: a 3 mm plate 100 mm along Y, flush with the back glass,
+  //   on two hooks 58 mm apart in height, an 18 mm ledge resting on the
+  //   nozzle shelf at its dock end and a 10 mm hook over the back end
+  //   step's lower piece (its top 55 mm over the shelf, so the hook rests
+  //   3 mm over it) at the top of a
+  //   17.5 mm leg at its back end (overall sizes and hook positions only,
+  //   from an owner's hanger and photo, 12-21). Flush with the glass, its
+  //   ledge ends about 11 mm clear of T3's ooze clip, as on the owner's
+  //   printer
+  // - the bin: an open box on the plate, its top just under the docked
+  //   nozzles' tips, under the purge spot (X 274, Y 255); its depth
+  //   and height estimated from the photo
+  // - the pad: where OpenCreator's purge wipe expects one (strokes along Y
+  //   from Y 246 to 258, stepping from X 265.5 to 267, right of X 262.5,
+  //   outside the bed), its top just under a held nozzle's tip, in a holder
+  //   on the bin's inboard (-X) side
+  // Drawing only: no collisions
+  private buildPurgeWiper(): void {
+    const { Yb } = this;
+    const b = new Batch();
+    const tip = this.nozzleY - D.drop; // a held tool's nozzle tip
+    const print = mat(0xe3c21c, { roughness: 0.6, metalness: 0 }); // printed parts (the owner's are yellow PLA)
+    const shelf = this.BASE + 2 + 300; // the nozzle shelf's top (buildDocks)
+    const face = this.BAY; // the bay's face under the docks
+    // the hanger, in its own terms: u along the plate from its back end, h
+    // up from the ledge's underside (on the shelf), d out of the face
+    const hang = (u0: number, u1: number, h0: number, h1: number, d0: number, d1: number): void =>
+      b.box(print, face - d1, face - d0, Yb - u1, Yb - u0, shelf + h0, shelf + h1);
+    hang(0, 100, -45, -10, 0, 3); // the plate's body
+    hang(82.5, 100, -10, 2, 0, 3); // its dock end, up to the ledge
+    hang(0, 17.5, -10, 60, 0, 3); // the leg
+    hang(0, 17.5, 58, 60, -10, 0); // the leg's hook over the step's lower piece
+    hang(74.3, 100, 0, 2, -18, 0); // the ledge on the nozzle shelf
+    const silicone = mat(0x111214, { roughness: 0.9, metalness: 0 });
+    // the pad: a silicone block over the strokes' strip with a margin, its
+    // top 0.8 mm under the tip
+    b.box(silicone, 264, 268.5, 244, 260, tip - 12, tip - 0.8);
+    // the pad's holder, open at the top, on the bin's inboard (-X) side
+    b.box(print, 262.6, 264, 242.5, 261.5, tip - 16, tip - 4);
+    b.box(print, 268.5, 269.5, 242.5, 261.5, tip - 16, tip - 4);
+    b.box(print, 264, 268.5, 242.5, 244, tip - 16, tip - 4);
+    b.box(print, 264, 268.5, 260, 261.5, tip - 16, tip - 4);
+    b.box(print, 264, 268.5, 244, 260, tip - 16, tip - 12);
+    // the bin: an open box in front of the plate
+    const bx0 = 269.5, bx1 = face - 3, by0 = Yb - 99, by1 = Yb - 1;
+    const top = tip - 6, bot = top - 130, w = 2;
+    b.box(print, bx0, bx1, by0, by1, bot, bot + w); // the floor
+    b.box(print, bx0, bx0 + w, by0, by1, bot, top);
+    b.box(print, bx1 - w, bx1, by0, by1, bot, top);
+    b.box(print, bx0, bx1, by0, by0 + w, bot, top);
+    b.box(print, bx0, bx1, by1 - w, by1, bot, top);
+    b.into(this.root);
   }
 
   private buildHeads(): void {

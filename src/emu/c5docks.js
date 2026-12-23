@@ -44,14 +44,15 @@ export const DIM = Object.freeze({
   // 296.908).
   toolDepth: 40.9,
   // A tool's and the carriage's width (Y), and the tool's latch lever on
-  // its +Y side only (photos). Fitted to two facts: Kiln's check of
-  // 2026-12-19, the head with a tool at Y 250 (X 263-276) a few mm from the
-  // docked T3, and stock purging at Y 246 (X 273-275) with T3 docked:
-  // width/2 + width/2 + lever = 40 leaves 0.85 mm at Y 246, 4.85 at Y 250.
+  // its +Y side only (photos), which rests out. Fitted to the owner's check
+  // on the printer (12-22): T1 held at X 274, Y 250 is 1 mm or less from
+  // the docked T3's lever: width/2 + width/2 + lever = 44 leaves 0.85 mm
+  // there. (Stock's app purges at down to Y 246, which can't be with this
+  // gap; the check on the printer counts.)
   // Equal widths: the plate and a tool's face mate edge to edge (photos).
   toolWidth: 36,
   carriageWidth: 36,
-  lever: 4,
+  lever: 8,
   // The carriage behind its plate (motor, blower, belts' clamps): a
   // rectangular block (the owner, 12-19: not tapered) hanging under the
   // beam's rail, the beam crossing it near its front. Measured with a ruler
@@ -83,10 +84,15 @@ export const DIM = Object.freeze({
   pinLength: 25,
   // The wall steps forward past T3 (+Y) and T0 (-Y) (photos: a few mm from
   // the docked T3's lever side). How far toward -X it comes is bounded by
-  // stock's purge spot: a tool held at X 276, Y 246-255 must clear it, so
+  // stock's purge spot: a tool held at X 276, Y 255 must clear it, so
   // its face is no nearer than 276 + the held tool's front. The front step
   // mirrors the back one (the wall is symmetric, photos).
   stepGap: 3,
+  // The back step stands further from T3: on the owner's tape (12-21) its
+  // top plate's tip is about 47 mm from T3's center (T3's PTFE clip 39 mm
+  // and cable boot 51 mm from it, its coupling plate's edge 33 mm), so
+  // 47 - toolWidth / 2 - lever. The front step's gap is not measured yet.
+  backStepGap: 21,
   stepX: 276 + 23,
   // Heights: a held or docked tool's nozzle hangs this far below the pin
   // (Kiln OS: 2.84-3.05 mm on the tested unit, default_drop 5 when unknown)
@@ -104,12 +110,27 @@ export const DIM = Object.freeze({
   sheetEdge: 4,
   handle: { out: 10, x: [50, 200] },
   guide: { out: 10, x: [68, 182] },
-  // The carrier plate under the sheet reaches carrierX (estimated); the
+  // The gray shelf beside the sheet on the docks' side (it rides with the
+  // bed): its top 14 mm under the sheet's, 11 mm thick, its back end 90 mm
+  // behind the shipping bracket's M3 hole, which is 17.1 mm from the sheet's
+  // +X edge and 150 mm in front of its back edge; a cutout beside the hole
+  // for the black strip, its two screws 45 mm apart (the owner's ruler and
+  // calipers, 12-21/22). Its X range from photos with a ruler, its front
+  // end estimated. Drawing only: far under anything the head carries
+  bedShelf: { x: [260, 280], y: [40, 194], top: -14, thick: 11, hole: [271.1, 104], screws: 45 },
+  // Free around the sheet, measured the same days: the chamber wall at
+  // least 32 mm past its +X edge; parts hung on the bed may reach 40 mm
+  // under its top. The window's glass is 60 mm behind its back edge, where
+  // this model has 69 (backStepGap and the 71 mm from the glass to the end
+  // step, both from the docks' side): the sheet's back edge or one of those
+  // is off by 9 mm, open
+  // The carrier plate under the sheet reaches carrierX, a lip about 1.5 mm
+  // past the sheet (the owner's photos, 12-21; it was estimated at 265); the
   // docked tools hang past it. Locating blocks stand around the sheet
   // (photos): one at its +X edge near the front corner, beside the low
   // vent (a top-down view of the dock side), two at its -X edge near the
   // corners; heights estimated high
-  carrierX: 265,
+  carrierX: 255.5,
   blocks: [
     { x: [254, 266], y: [11, 33], h: 6 },
     { x: [-16, -4], y: [10, 30], h: 6 },
@@ -133,7 +154,7 @@ export const SWEEP_MM = 0.5;
  * y_max): every X/Y the model calls a collision must lie in one (tests).
  */
 export const KILN_KEEP_OUT = Object.freeze([
-  Object.freeze([256, -10, 400, 250]),
+  Object.freeze([256, -10, 400, 255]),
   Object.freeze([276, 240, 400, 270]),
 ]);
 
@@ -165,8 +186,8 @@ export function fixedBodies(state = {}) {
   // The wall itself, behind the docked tools' backs, from step to step
   // (photos: one plate the docks are mounted on)
   const wallX = Math.min(...docks.map(([dx]) => dx)) + TOOL_FRONT;
-  out.push(box('the dock wall', wallX, 400, y0 - D.toolWidth / 2, y3 + D.toolWidth / 2 + D.lever + D.stepGap, { wall: true }));
-  out.push(box("the dock wall's back step", D.stepX, 400, y3 + D.toolWidth / 2 + D.lever + D.stepGap, 400));
+  out.push(box('the dock wall', wallX, 400, y0 - D.toolWidth / 2, y3 + D.toolWidth / 2 + D.lever + D.backStepGap, { wall: true }));
+  out.push(box("the dock wall's back step", D.stepX, 400, y3 + D.toolWidth / 2 + D.lever + D.backStepGap, 400));
   out.push(box("the dock wall's front step", D.stepX, 400, -400, y0 - D.toolWidth / 2 - D.stepGap));
   return out;
 }

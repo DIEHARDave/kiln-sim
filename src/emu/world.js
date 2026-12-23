@@ -35,12 +35,12 @@ const GRIP_MM_PER_STEP = 0.00215841 / (20 * 16);
 const GRIP_ENDSTOP = { port: 2, pin: 15, pressed: 0 };
 const GRIP_CLOSED_MM = 0.04; // gripped past this (stock grips with +0.07)
 // The extruder motor on the toolhead board (step PB14, dir PB15; Kiln OS's
-// creator5.cfg: 200 x 16 x 6.5:1 per 34.94 mm): it pushes the held tool's
+// creator5.cfg: 200 x 16 x 6.5:1 per 18.2 mm): it pushes the held tool's
 // filament, whose motion sensor's encoder (heater board PA15, PB13, PB11,
 // PB12, [filament_motion_sensor motion_t0-3]) gives an edge per ENCODER_MM
 // (the real one's resolution is not known)
 const E_STEP = { port: 1, pin: 14 }, E_DIR = { port: 1, pin: 15 };
-export const E_MM_PER_STEP = 34.94 / (200 * 16 * 6.5);
+export const E_MM_PER_STEP = 18.2 / (200 * 16 * 6.5);
 const ENCODER = [[0, 15], [1, 13], [1, 11], [1, 12]].map(([port, p]) => ({ port, pin: p }));
 const ENCODER_MM = 1;
 // The docks as bodies the carriage can hit: c5docks.js

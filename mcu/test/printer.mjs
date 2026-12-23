@@ -319,6 +319,22 @@ r = await gcode('M114');
 check(sw.grip0 && !sw.dock0 && r.some((s) => s.includes('Z:7.000')),
   `T0 picked up (gripped, out of its dock; Z 7.000 with its 3 mm drop): ${r[0]}`);
 
+// The purge spot, 5 mm clear of the docked T3's lever, then out along -X;
+// nearer T3 (Y 250) is Kiln's dock area, refused
+r = await gcode('TRASH_OFFSET MOVE=1');
+await gcode('M400');
+h = head();
+check(ok(r) && !shutdown && near(h[0], 274, 0.1) && near(h[1], 255, 0.1), `the purge spot with T0: X ${h[0].toFixed(2)}, Y ${h[1].toFixed(2)}`);
+r = await gcode('G1 Y250 F600');
+check(/out of range/i.test(last(r)), `from there toward T3 refused: ${last(r).slice(0, 90)}`);
+r = await gcode('_KILN_LEAVE_PURGE');
+await gcode('M400');
+h = head();
+check(ok(r) && !shutdown && near(h[0], 250, 0.1) && near(h[1], 255, 0.1), 'out of the purge spot along -X to the lane');
+// The extruder's TMC2209 answers over its UART (mcu/board/tmcuart.c)
+r = await gcode('DUMP_TMC STEPPER=extruder REGISTER=CHOPCONF');
+check(ok(r) && /mres=4\(16usteps\)/.test(r.join(' ')), `the extruder's driver at 16 microsteps: ${r.join(' ').slice(0, 120)}`);
+
 r = await gcode('G28 Z');
 check(last(r).startsWith('!!') && last(r).includes('T0 is on the carriage'), `G28 Z refused with T0 on: ${last(r).slice(0, 90)}`);
 r = await gcode('G28');
