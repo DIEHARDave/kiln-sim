@@ -66,7 +66,12 @@ serialqueue_step(struct serialqueue *sq)
 int __visible
 serialqueue_pull_nowait(struct serialqueue *sq, struct pull_queue_message *pqm)
 {
+#ifdef KILN_SQ_RECEIVE_QUEUE
+    // an older Klipper's serialqueue (Snapmaker's U1 2.1.0)
+    if (list_empty(&sq->receive_queue) && !pollreactor_is_exit(sq->pr))
+#else
     if (list_empty(&sq->receiver.queue) && !pollreactor_is_exit(sq->pr))
+#endif
         return 0;
     serialqueue_pull(sq, pqm);
     return 1;

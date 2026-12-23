@@ -15,6 +15,7 @@ import { addPn532 } from './pn532.js';
 import { addBleScale } from './blescale.js';
 import { addLanetagHub } from './lanetag_hub.js';
 import { addAd5xIfs } from './ad5xifs.js';
+import { U1World } from './u1world.js';
 import { addVds } from './vds.js';
 
 type TagImage = { uid: number[]; memory: Uint8Array };
@@ -36,7 +37,7 @@ export type VdsSetup = { path: string; plugged: boolean; roomRh: number; rate: n
 export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup };
 
 export type ToWorker =
-  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
+  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bundle?: string; packages?: string[]; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'speed'; speed: number }
@@ -135,10 +136,10 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const { loadPyodide } = await import(/* @vite-ignore */ pyodideUrl + 'pyodide.mjs');
   const log = (text: string) => post({ kind: 'log', text });
   const py = await loadPyodide({ indexURL: pyodideUrl, stdout: log, stderr: log });
-  await py.loadPackage(['cffi', 'jinja2']);
+  await py.loadPackage(['cffi', 'jinja2', ...(m.packages ?? [])]);
   pyFS = py.FS;
   py.FS.mkdirTree('/gcodes');
-  py.unpackArchive(await (await fetch(new URL('/klippy/klippy.zip', m.origin))).arrayBuffer(), 'zip', { extractDir: '/' });
+  py.unpackArchive(await (await fetch(new URL(`/klippy/${m.bundle ?? 'klippy.zip'}`, m.origin))).arrayBuffer(), 'zip', { extractDir: '/' });
   // back on after a power cut: the disk as the plug left it
   if (m.disk) writeDisk(py.FS, m.disk);
   for (const f of pendingFiles.splice(0)) writeFile(f.name, f.text);
@@ -227,6 +228,10 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   if (ad5x) addAd5xWeight(py.FS, '/dev/ad5x-weight', 43, () => ad5x.load());
   // the cutter's blade through the IFS's strand
   if (ad5x) ad5x.onCut = () => ad5xCut?.();
+  // the Snapmaker U1: its docks, coils and feeders between the boards (u1world.js)
+  const u1Heads = [0, 1, 2, 3].map((i) => boards.find((x) => x.path === `/dev/kiln-u1-e${i}`)?.board);
+  const u1 = u1Heads.every(Boolean) ? new U1World({ main: b, heads: u1Heads as KilnBoard[] }) : undefined;
+  if (u1) setInterval(() => post({ kind: 'world', events: [], tool: u1.heldTool(), log: u1.log.splice(0) }), 100);
   if (world) {
     setInterval(() => post({ kind: 'world', events: world.takeEboardEvents(), tool: world.heldTool(),
                              log: world.log.splice(0) }), 50);
@@ -238,7 +243,7 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     for (const f of pendingFiles) upload(f.name, f.text);
   }
   host = await setupKlippyHost({
-    py, boards, files: {}, pace, world: world ?? ad5x,
+    py, boards, files: {}, pace, world: world ?? ad5x ?? u1,
     ...(bridge ? { onApi: bridge.send, onKlippyStart: bridge.reset, fetchGcode } : {}),
     onResponse: (text: string) => post({ kind: 'response', text }),
     onStatus: (status: Record<string, Record<string, unknown>>) => {

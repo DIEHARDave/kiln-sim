@@ -78,19 +78,28 @@ class Serial:
 sys.modules['serial'] = types.SimpleNamespace(
     Serial=Serial, SerialException=SerialException)
 
+# a bundle's own setup before klippy loads (the U1's: py/u1/pyodide/kiln_bundle.py)
+try:
+    import kiln_bundle
+except ImportError:
+    pass
 import util, reactor, serialhdl, klippy
 util.clear_hupcl = lambda fd: None
 
 # klippy's executor (virtual_sdcard's file reads) without its thread: its
 # submit() runs the call inline when it isn't waiting for work
-import extras.aio_executor as aio_executor
-class InlineExecutor(aio_executor.Executor):
-    def __init__(self, reactor, thread_name=""):
-        self.reactor = reactor
-        self._wait_for_work = False
-    def join(self):
-        pass
-aio_executor.Executor = InlineExecutor
+try:
+    import extras.aio_executor as aio_executor
+except ImportError:
+    aio_executor = None     # an older klippy (Snapmaker's U1 2.1.0) has none
+if aio_executor is not None:
+    class InlineExecutor(aio_executor.Executor):
+        def __init__(self, reactor, thread_name=""):
+            self.reactor = reactor
+            self._wait_for_work = False
+        def join(self):
+            pass
+    aio_executor.Executor = InlineExecutor
 
 # No programs run in the browser (git for INSTALL_PLUGIN, flashing tools):
 # Kiln reports the OSError it gets, here one that says why
@@ -193,9 +202,28 @@ class _Charge:
 # The reactor: sleeping is letting the board run
 ######################################################################
 
+class _LockstepPoll:
+    # An older reactor (Snapmaker's U1 2.1.0) has no _check_fd_activity:
+    # its dispatch loop calls poll() itself. This poll object routes that
+    # call through the reactor's lockstep wait.
+    def __init__(self, reactor_, poll):
+        self._reactor = reactor_
+        self._poll = poll
+        self.register = poll.register
+        self.unregister = poll.unregister
+        self.modify = poll.modify
+    def poll(self, timeout_ms=None):
+        timeout = 0. if timeout_ms is None or timeout_ms < 0 else timeout_ms / 1000.
+        return self._reactor._check_fd_activity(timeout)
+
+_OLD_REACTOR = not hasattr(reactor.PollReactor, '_check_fd_activity')
+
 class LockstepReactor(reactor.PollReactor):
     def __init__(self):
         reactor.PollReactor.__init__(self)
+        if _OLD_REACTOR:
+            self._raw_poll = self._poll
+            self._poll = _LockstepPoll(self, self._raw_poll)
         self.serial_readers = []
         self._charge = _Charge()
         self._set_time(run_sync(js.kilnHost.parkTime()))
@@ -250,10 +278,14 @@ class LockstepReactor(reactor.PollReactor):
         if waketime == self.monotonic():
             waketime += 0.000001
         return reactor.PollReactor.pause(self, waketime)
+    def _poll_now(self):
+        if _OLD_REACTOR:
+            return self._raw_poll.poll(0)
+        return reactor.PollReactor._check_fd_activity(self, 0.)
     def _check_fd_activity(self, timeout):
         self._pay()
         sq_next = self._pump()
-        res = reactor.PollReactor._check_fd_activity(self, 0.)
+        res = self._poll_now()
         if timeout <= 0.:
             self._spin_check(res)
         if res or timeout <= 0.:
@@ -263,7 +295,7 @@ class LockstepReactor(reactor.PollReactor):
         if waketime > now:
             self._advance(waketime)
             self._pump()
-        return reactor.PollReactor._check_fd_activity(self, 0.)
+        return self._poll_now()
     def _sys_pause(self, waketime):
         self._pay()
         while self.monotonic() < waketime:
@@ -292,7 +324,11 @@ def _start_session(self, serial_dev, serial_fd_type=b'u', client_id=0):
     self.serial_dev = serial_dev
     self.serialqueue = self.ffi_main.gc(
         self.ffi_lib.serialqueue_alloc(serial_dev.fileno(), serial_fd_type,
-                                       client_id, self.sq_name),
+                                       client_id,
+                                       # a name only on newer Klipper (not
+                                       # Snapmaker's U1 2.1.0)
+                                       *((self.sq_name,) if hasattr(self, 'sq_name')
+                                         else ())),
         self.ffi_lib.serialqueue_free)
     self.kiln_response = self.ffi_main.new('struct pull_queue_message *')
     self.reactor.serial_readers.append(self)

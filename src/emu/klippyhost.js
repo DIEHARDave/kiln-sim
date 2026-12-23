@@ -49,7 +49,10 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
     FS.writeFile(path, data);
   }
 
-  // Each board's UART
+  // Each board's UART. What a board sends while klippy has its port
+  // closed is lost, as on a UART nobody reads (the U1's tool heads talk
+  // before klippy opens them, and a board with bytes waiting parks)
+  const opened = boards.map(() => 0);
   boards.forEach(({ board: bd, path }, i) => {
     let rxq = new Uint8Array(0);
     const fill = () => {
@@ -61,7 +64,7 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
     };
     const uart = FS.makedev(64, 10 + i);
     FS.registerDevice(uart, {
-      open() {}, close() {},
+      open() { opened[i]++; }, close() { opened[i]--; },
       read(stream, buffer, offset, length) {
         fill();
         if (!rxq.length) throw new FS.ErrnoError(EAGAIN);
@@ -168,7 +171,8 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
         world?.update(); // the switches, where the head now is
         boards.forEach(({ board: bd }) => bd.resume(step * 1e9));
         for (let i = 0; i < boards.length; i++) seqs[i] = await boards[i].board.parked(seqs[i]);
-        if (now() >= target - 1e-9 || boards.some(({ board: bd }) => bd.txPending())) break;
+        boards.forEach(({ board: bd }, i) => { if (!opened[i] && bd.txPending()) bd.readTx(); });
+        if (now() >= target - 1e-9 || boards.some(({ board: bd }, i) => opened[i] && bd.txPending())) break;
       }
       return T0 + now();
     },

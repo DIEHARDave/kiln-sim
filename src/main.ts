@@ -240,11 +240,14 @@ type OsBuild = KilnBuild | 'stock';
 const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'], ad5x: ['release', 'dev'] };
 const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev', ad5x: 'release' };
 // the maker's firmware emulated (the others' isn't here)
-const hasStock = !!profile.stock;
+// the board runs its maker's own klippy (the U1: Snapmaker's), no Kiln OS build
+const makerKlippy = !!boardProfile?.board?.bundle;
+const hasStock = !!profile.stock || makerKlippy;
 const osBuild: OsBuild = (() => {
   const has = BUILDS_OF[profile.id] ?? ['release'];
   const dflt = DEFAULT_BUILD[profile.id] ?? has[0];
   const want = params.get('build') ?? (params.get('config') === 'stock' ? 'stock' : null);
+  if (makerKlippy) return 'stock';
   if (want === 'stock') return hasStock ? 'stock' : dflt;
   return want && has.includes(want as KilnBuild) ? (want as KilnBuild) : dflt;
 })();
@@ -569,7 +572,8 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
           const v = btn.dataset.v as OsBuild;
           if (v === 'stock') {
             btn.disabled = !hasStock;
-            btn.title = hasStock ? `The ${profile.name}'s own firmware, without Kiln OS: ${profile.stock}, with its screen`
+            btn.title = makerKlippy ? `The ${profile.name}'s own firmware: its maker's klippy on the emulated boards`
+              : hasStock ? `The ${profile.name}'s own firmware, without Kiln OS: ${profile.stock}, with its screen`
               : `The ${profile.name}'s own firmware isn't emulated here`;
             continue;
           }
@@ -579,11 +583,12 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
           btn.title = ok ? (b?.[v]?.commit ? `Kiln OS ${b[v].name}, ${b[v].commit}` : '')
             : `No Kiln OS release has the ${profile.name} yet`;
         }
-        note.textContent = ((BUILDS_OF[profile.id] ?? []).includes('release')
+        note.textContent = makerKlippy ? `No Kiln OS build has the ${profile.name}: its maker's own firmware, klippy and config`
+          : (((BUILDS_OF[profile.id] ?? []).includes('release')
           ? `Kiln OS's latest release (${name('release')}) or the development branch (${name('dev')}): its config, extras and HelixScreen`
           : `No Kiln OS release has the ${profile.name} yet: the development branch (${name('dev')})`)
           + (hasStock ? `, or the maker's own firmware (${profile.stock}) with its screen` : '')
-          + '. Changing it restarts the printer';
+          + '. Changing it restarts the printer');
       });
   }
   settingsCard.setStatus(`${speed}×`);
@@ -736,7 +741,7 @@ async function hostPower(on: boolean): Promise<boolean> {
   };
   mark(!powerOff);
   btn.addEventListener('click', async () => {
-    if (osBuild === 'stock') {
+    if (osBuild === 'stock' && !makerKlippy) {
       // the stock host's plug (stockprinter.ts follows it back up)
       if (!powerOff && !confirm('Pull the plug? The printer stops dead, as in a power cut. It boots from its disk when it comes back on.')) return;
       btn.disabled = true;
@@ -924,7 +929,9 @@ function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   let simDt = emu || delta || paused ? 0 : dt * speed;
-  if (delta && session) delta.poll(session.board, session.boards['kiln-ad5x-eboard']);
+  // the U1: the world reads its boards' events (u1world.js); the heads' filament summed
+  if (delta && session && makerKlippy) delta.pollPositions(session.board, session.list.slice(1));
+  else if (delta && session) delta.poll(session.board, session.boards['kiln-ad5x-eboard']);
   if (emu && session) {
     emu.ingest(session.board.readEvents());
     // the toolhead board's events come from the world (onWorld below)
@@ -946,7 +953,7 @@ function frame(now: number): void {
 requestAnimationFrame(frame);
 
 // for the console and tests
-Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, delta, klippy } });
+Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, delta, klippy, get session() { return session; } } });
 
 // The Peripherals card (Kiln OS's config on an emulated delta: the card
 // reader's plugin is Kiln's lanetag_klipper, the hub's AFC is set up as on
@@ -1038,7 +1045,7 @@ function cameraFeed(on: boolean): void {
 }
 
 // An emulated FLSun delta: its one board and klippy
-if (delta && klippy && boardProfile?.board && !powerOff && osBuild !== 'stock') {
+if (delta && klippy && boardProfile?.board && !powerOff && (osBuild !== 'stock' || makerKlippy)) {
   const board = boardProfile.board;
   void (async () => {
     const [disk, bridge] = await Promise.all([diskReady, serverReady]);
@@ -1067,7 +1074,12 @@ if (delta && klippy && boardProfile?.board && !powerOff && osBuild !== 'stock') 
       onLog: (s) => console.log('[klippy]', s),
       onResponse: (s) => klippy.console(s, s.startsWith('!!') ? 'error' : 'response'),
       onStatus: (st) => { emuStage = ''; klippy.push(st); delta.applyStatus(st); },
-      onExit: (r) => { emuStage = `klippy exited (${String(r)})`; },
+      onExit: (r) => { emuStage = `klippy exited (${String(r)})`; console.log('[klippy] exited:', String(r)); },
+      // the tool on the carriage (the U1's docks, u1world.js)
+      onWorld: (w) => {
+        delta.activeTool = w.tool;
+        for (const l of w.log) klippy.console(`world: ${l}`, 'response');
+      },
     }).then((s) => {
       session = s;
       applyPace();
@@ -1079,7 +1091,7 @@ if (delta && klippy && boardProfile?.board && !powerOff && osBuild !== 'stock') 
 
 // The maker's own firmware: the stock host's Klipper and Moonraker, the
 // page a client of it
-if (delta && klippy && osBuild === 'stock' && !powerOff) {
+if (delta && klippy && osBuild === 'stock' && !makerKlippy && !powerOff) {
   const link = connectStock(klippy, delta);
   const tick = () => { emuStage = link.ready() ? '' : link.stage(); };
   setInterval(tick, 1000);

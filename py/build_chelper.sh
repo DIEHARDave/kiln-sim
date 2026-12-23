@@ -37,7 +37,10 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$KLIPPY/chelper:/src:ro" \
         emcc -O2 -fPIC \$extra -I/py/include -I/src -c \$src -o \${f%.c}.o
         objs=\"\$objs \${f%.c}.o\"
     done
-    emcc -O2 -fPIC -I/py/include -I/src -c /py/chelper_wasm.c -o chelper_wasm.o
+    # an older Klipper's serialqueue keeps its messages in receive_queue
+    sq=
+    grep -q 'struct list_head receive_queue;' /src/serialqueue.c && sq=-DKILN_SQ_RECEIVE_QUEUE
+    emcc -O2 -fPIC \$sq -I/py/include -I/src -c /py/chelper_wasm.c -o chelper_wasm.o
     emcc -O2 -sSIDE_MODULE=1 -sWASM_BIGINT \$objs chelper_wasm.o -o /out/c_helper.so
 "
 ls -la "$OUT/c_helper.so"

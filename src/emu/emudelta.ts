@@ -67,6 +67,18 @@ export class EmulatedDelta {
     this.moved();
   }
 
+  /** The Snapmaker U1: the main board publishes the head's x, y and the
+   * bed's z (mm), each toolhead board its filament (mm); their events are
+   * the world's (u1world.js), so not read here */
+  pollPositions(board: DeltaBoard, heads: DeltaBoard[]): void {
+    const [x, y, z] = board.motorAngles(3);
+    if (!x && !y && !z) return; // not published yet
+    this.time = Math.max(this.time, board.parkTime() / 1e9);
+    this.filament = heads.reduce((sum, h) => sum + h.motorAngles(1)[0], 0);
+    this.pos = [x, y, z, 0];
+    this.moved();
+  }
+
   /** The head where a Moonraker reports it (motion_report.live_position:
    * x, y, z, e), at time t (s): the printer on its maker's own firmware
    * (stockprinter.ts), with no board in the tab */

@@ -72,6 +72,11 @@ export interface EmulatedBoard {
   // the printer's other MCUs (the AD5X's toolhead board), each on its own
   // emulated board, klippy's serial for it at path
   boards?: { machine: string; image: string; path: string }[];
+  // klippy's tree for this printer, a zip in public/klippy/ (default
+  // klippy.zip, Kiln's): the U1's is Snapmaker's (py/u1/stage_u1.sh)
+  bundle?: string;
+  // Pyodide packages its klippy imports beyond cffi and jinja2
+  packages?: string[];
 }
 
 const nozzle = (maxTemp: number, pid: HeaterModel['pid']): HeaterModel => ({
@@ -166,6 +171,13 @@ export const PROFILES: PrinterProfile[] = [
   {
     // Snapmaker U1: Snapmaker's lava/printer.cfg (u1-klipper 2.1.0)
     id: 'u1',
+    // emulated (?engine=emulated&printer=u1): the main board and the four
+    // toolhead boards (qemu/hw/arm/kiln_u1.c) under Snapmaker's klippy
+    board: {
+      machine: 'kiln-u1-main', image: '/fw/u1-main.bin', config: '/config/u1/printer.cfg', hostname: 'lava',
+      bundle: 'u1.zip', packages: ['numpy', 'cryptography'],
+      boards: [0, 1, 2, 3].map((i) => ({ machine: 'kiln-u1-head', image: '/fw/u1-head.bin', path: `/dev/kiln-u1-e${i}` })),
+    },
     name: 'Snapmaker U1',
     kinematics: 'corexy',
     min: [0, 0, -6],
@@ -293,7 +305,8 @@ export const FLSUN_V400: PrinterProfile = {
 // The emulated deltas, by ?printer=
 export const FLSUN_DELTAS = [FLSUN_T1, FLSUN_V400];
 // the printers the emulated page boots on boards of their own (profile.board)
-export const BOARD_PROFILES: PrinterProfile[] = [...FLSUN_DELTAS, PROFILES.find((p) => p.id === 'ad5x')!];
+export const BOARD_PROFILES: PrinterProfile[] = [...FLSUN_DELTAS, PROFILES.find((p) => p.id === 'ad5x')!,
+  PROFILES.find((p) => p.id === 'u1')!];
 
 /** Where a sample print goes: the bed's middle (a delta's is X0 Y0) */
 export function bedCenter(p: PrinterProfile): [number, number] {

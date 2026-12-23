@@ -16,6 +16,8 @@ export interface SessionOptions {
   machine?: string;            // the main board's QEMU machine (default kiln-c5-mainboard)
   boards?: { machine: string; image: string; path: string }[]; // the printer's other MCUs
   config: string;              // klippy's config, a path in the bundle
+  bundle?: string;             // klippy's tree, a zip in public/klippy/ (default klippy.zip)
+  packages?: string[];         // Pyodide packages beyond cffi and jinja2
   speed: number;               // printer seconds per wall second, at most (as fast as it goes when it can't)
   bridge?: boolean;            // serve klippy's API to a real Moonraker (server/bridge.py), when it runs
   hostname?: string;           // klippy's host name (what Moonraker and HelixScreen see)
@@ -38,6 +40,7 @@ export interface SessionOptions {
 export interface Session {
   board: KilnBoard;            // the main board
   boards: Record<string, KilnBoard>; // every MCU, by machine name
+  list: KilnBoard[];           // every MCU in order (several may share a machine: the U1's heads)
   gcode(line: string): void;
   addFile(name: string, text: string): void;  // into klippy's virtual_sdcard
   time(): number;              // the printer's time (s)
@@ -111,12 +114,13 @@ export async function startSession(o: SessionOptions): Promise<Session> {
   };
   let onDisk: ((f: DiskFiles) => void) | null = null;
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
-         config: o.config, speed: o.speed, origin: location.origin,
+         config: o.config, speed: o.speed, origin: location.origin, bundle: o.bundle, packages: o.packages,
          bridge: o.bridge, hostname: o.hostname, printerName: o.printerName, disk: o.disk,
          peripherals: o.peripherals });
   return {
     board,
     boards: Object.fromEntries(specs.map((sp, i) => [sp.machine, all[i].board])),
+    list: all.map((b) => b.board),
     gcode: (line) => send({ kind: 'gcode', line }),
     addFile: (name, text) => send({ kind: 'file', name, text }),
     time: () => board.parkTime() / 1e9,
