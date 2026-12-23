@@ -229,17 +229,35 @@ const settingsCard = cards.add('settings', 'Simulator Settings', ICONS.settings)
 // Kiln's motor control (the Creator 5's): not on the deltas' stepper drivers
 if (!boardProfile) new MotorLab(cards.add('motor', 'Motor model', ICONS.motor).body, klipperEngine ? recordedMotion : plannedMotion(() => printer));
 
-// The real HelixScreen (server/) on an emulated printer: always on the
-// printer (Moonraker on its klippy, each version's screen on Moonraker),
-// so switching what the bezel shows (the page's panel or HelixScreen, and
-// which version) never touches the printer
-const HELIX_VERSIONS = [
-  ['kiln', 'Kiln OS (1.2.0-beta.1)'],
-  ['dev', 'Dev'],
-] as const;
-type HelixVersion = (typeof HELIX_VERSIONS)[number][0];
+// The printer's system (Simulator Settings, OS build; ?build=): Kiln OS's
+// latest release (its config, extras and HelixScreen), its development
+// branch, or the printer's stock firmware: the bare hardware config, and
+// the stock system's screen where the printer has one (profile.stock).
+// ?config=stock is stock's old name
+type KilnBuild = 'release' | 'dev';
+type OsBuild = KilnBuild | 'stock';
+const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'], ad5x: ['release', 'dev'] };
+const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev', ad5x: 'release' };
+// a stock config to run (the AD5X has Kiln OS's only)
+const hasStock = !boardProfile
+  || (!!boardProfile.board?.kilnConfig && boardProfile.board.kilnConfig !== boardProfile.board.config);
+const osBuild: OsBuild = (() => {
+  const has = BUILDS_OF[profile.id] ?? ['release'];
+  const dflt = DEFAULT_BUILD[profile.id] ?? has[0];
+  const want = params.get('build') ?? (params.get('config') === 'stock' ? 'stock' : null);
+  if (want === 'stock') return hasStock ? 'stock' : dflt;
+  return want && has.includes(want as KilnBuild) ? (want as KilnBuild) : dflt;
+})();
+// Kiln OS's own config (PRINT_START, macros, extras), or the stock one
+const kilnConfig = osBuild !== 'stock' && (!boardProfile || !!boardProfile.board?.kilnConfig);
+const kilnBuild: KilnBuild = osBuild === 'stock' ? DEFAULT_BUILD[profile.id] ?? 'release' : osBuild;
+
+// The real HelixScreen (server/) on an emulated printer: Kiln OS's, for
+// this printer and its build, running on the printer's host beside
+// Moonraker (server/screend.py starts it, one at a time, as the printer
+// boots into it), so showing it or the page's panel never touches it
 let screenView: 'sim' | 'helix' | 'stock' = 'sim';
-let helixVersion: HelixVersion = localStorage.getItem('kiln-sim.helixVersion') === 'dev' ? 'dev' : 'kiln';
+let helixUp = false;
 let panelSize = { w: 800, h: 480 };
 let helixFrame: HTMLIFrameElement | null = null;
 // The maker's own system (profile.stock) on its QEMU board (server/stock/),
@@ -250,7 +268,7 @@ const STOCK_SCREEN = '/stock-host/screen/';
 const screenNote = document.querySelector('.screen-note') as HTMLElement;
 const SIM_NOTE = screenNote.textContent ?? '';
 function showScreen(): void {
-  const helix = serverMode && screenView === 'helix';
+  const helix = serverMode && helixUp && screenView === 'helix';
   const stock = stockReady && screenView === 'stock';
   panelSize = helix || stock ? profile.screen : { w: 800, h: 480 };
   screenHost.style.display = helix || stock ? 'none' : '';
@@ -280,9 +298,9 @@ function showScreen(): void {
   if (helixFrame && !helix) helixFrame.style.display = 'none';
   if (stockFrame && !stock) stockFrame.style.display = 'none';
   if (helix) {
-    const src = `/helixscreen/${helixVersion}/${profile.helixPanel ?? `${panelSize.w}x${panelSize.h}`}/`;
+    const src = '/helixscreen/';
     helixFrame = frame(helixFrame, 'HelixScreen', src);
-    screenNote.textContent = "The real HelixScreen, on a real Moonraker serving this printer's klippy (server/). ";
+    screenNote.textContent = "The real HelixScreen, Kiln OS's, running on the printer's host beside a real Moonraker serving this printer's klippy (server/). ";
     screenNote.append(openLink(src), '.');
   } else if (stock) {
     stockFrame = frame(stockFrame, `${profile.stock} screen`, STOCK_SCREEN);
@@ -294,7 +312,7 @@ function showScreen(): void {
   }
   bezel.style.width = `${panelSize.w + 32}px`;
   bezel.style.height = `${panelSize.h + 32}px`;
-  screenCard.setStatus(helix ? `HelixScreen, ${HELIX_VERSIONS.find((v) => v[0] === helixVersion)![1]}`
+  screenCard.setStatus(helix ? `HelixScreen, Kiln OS ${kilnBuild === 'dev' ? 'Dev' : 'Release'}`
     : stock ? `${profile.stock} (stock)` : "The sim's screen");
 }
 const screenSeg = (() => {
@@ -312,8 +330,9 @@ const screenSeg = (() => {
   screenCard.tools.appendChild(seg);
   return seg;
 })();
-// The stock system's screen, where this printer has one and its host runs
-if (profile.stock) {
+// The stock system's screen, where this printer has one and its host
+// runs: with the stock firmware picked (OS build)
+if (profile.stock && osBuild === 'stock') {
   void fetch(STOCK_SCREEN, { cache: 'no-store' }).then((r) => {
     if (!r.ok) return;
     stockReady = true;
@@ -444,96 +463,78 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
   settingsCard.body.appendChild(row);
   return row;
 }
-// Kiln OS's own config: the deltas' default (their PRINT_START, macros
-// and extras; ?config=stock for the bare hardware config), the Creator 5's
-// with ?config=kiln (its tool changer)
-const kilnConfig = boardProfile
-  ? !!boardProfile.board?.kilnConfig && params.get('config') !== 'stock'
-  : params.get('config') === 'kiln';
-// Kiln OS's build for that config: its latest release or a development
-// branch (?build=; py/stage.sh). The deltas are on no release yet
-type KilnBuild = 'release' | 'dev';
-const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'], ad5x: ['dev'] };
-const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev', ad5x: 'dev' };
-const kilnBuild: KilnBuild = (() => {
-  const want = params.get('build') as KilnBuild | null;
-  const has = BUILDS_OF[profile.id] ?? ['release'];
-  return want && has.includes(want) ? want : DEFAULT_BUILD[profile.id] ?? has[0];
-})();
 {
   settingRow('Speed', segment(SPEEDS.map((v) => [String(v), `${v}×`] as const),
     () => String(speed), (v) => setSpeed(Number(v)), 'Simulation speed'),
     emulated ? "What the printer's time aims for against the wall clock (it runs as fast as it can when it can't)" : '');
-  {
-    const row = settingRow('HelixScreen', segment(HELIX_VERSIONS, () => helixVersion, (v) => {
-      helixVersion = v as HelixVersion;
-      localStorage.setItem('kiln-sim.helixVersion', v);
-      showScreen();
-      layout();
-    }, 'HelixScreen version'), 'Every version runs all the time: switching changes only what the screen shows');
-    row.hidden = true;
-    // the server answered: its screen, and the choices for it
-    void serverReady.then((on) => {
-      if (!on || powerOff) return;
-      serverMode = true;
-      row.hidden = false;
-      screenSeg.hidden = false;
-      (screenSeg.querySelector('[data-v="helix"]') as HTMLElement).hidden = false;
-      const saved = localStorage.getItem('kiln-sim.screen');
-      screenView = saved === 'sim' ? 'sim' : saved === 'stock' && stockReady ? 'stock' : 'helix';
-      paceListeners.forEach((f) => f());
-      showScreen();
-      layout();
-      void hostLimits();
-      // the screens keep the owner's time zone (this server's is UTC)
-      void fetch('/kiln-limits/timezone', {
+  // the server answered: the printer's screen on its host (screend.py):
+  // Kiln OS's HelixScreen for this printer and build, the one running
+  // before stopped; none with the stock firmware
+  void serverReady.then(async (on) => {
+    if (!on || powerOff) return;
+    serverMode = true;
+    screenSeg.hidden = false;
+    paceListeners.forEach((f) => f());
+    void hostLimits();
+    const kiln = osBuild !== 'stock';
+    try {
+      const r = await fetch('/kiln-screen/screen', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-      }).catch(() => undefined);
-    });
-  }
-  // (the AD5X has Kiln OS's config only)
-  if (emulated && !klipperEngine && (!boardProfile
-      || (boardProfile.board?.kilnConfig && boardProfile.board.kilnConfig !== boardProfile.board.config))) {
-    settingRow('Printer config', segment([['kiln', 'Kiln OS'], ['stock', 'Bare hardware']] as const,
-      () => (kilnConfig ? 'kiln' : 'stock'), (v) => {
-        if ((v === 'kiln') === kilnConfig) return;
+        // the owner's time zone (this server's is UTC)
+        body: JSON.stringify({ printer: profile.id, build: kiln ? kilnBuild : 'off',
+                               tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      });
+      if (!r.ok || !kiln) return;
+    } catch {
+      return;
+    }
+    // up once it serves its page (it starts in a few seconds)
+    for (let i = 0; i < 60 && !helixUp; i++) {
+      try { helixUp = (await fetch('/helixscreen/', { cache: 'no-store' })).ok; } catch { /* starting */ }
+      if (!helixUp) await new Promise((res) => setTimeout(res, 500));
+    }
+    if (!helixUp) return;
+    (screenSeg.querySelector('[data-v="helix"]') as HTMLElement).hidden = false;
+    const saved = localStorage.getItem('kiln-sim.screen');
+    screenView = saved === 'sim' ? 'sim' : 'helix';
+    showScreen();
+    layout();
+  });
+  if (emulated && !klipperEngine) {
+    const row = settingRow('OS build', segment([['release', 'Kiln OS Release'], ['dev', 'Dev'], ['stock', 'Stock firmware']] as const,
+      () => osBuild, (v) => {
+        if (v === osBuild || (v === 'stock' ? !hasStock : !(BUILDS_OF[profile.id] ?? []).includes(v as KilnBuild))) return;
         const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
         if ((state === 'printing' || state === 'paused')
-            && !confirm('A print is running. Changing the config restarts the printer and ends it. Change it?')) return;
-        if (boardProfile) {
-          if (v === 'stock') params.set('config', 'stock'); else params.delete('config');
-        } else if (v === 'kiln') params.set('config', 'kiln'); else params.delete('config');
-        location.search = params.toString();
-      }, 'Printer config'), "Kiln OS's own config (PRINT_START, macros, extras) or the bare hardware one. Changing it restarts the printer");
-  }
-  if (emulated && !klipperEngine && kilnConfig) {
-    // Kiln OS's release or a development branch (py/stage.sh: builds.json)
-    const row = settingRow('Kiln OS build', segment([['release', 'Release'], ['dev', 'Dev']] as const,
-      () => kilnBuild, (v) => {
-        if (v === kilnBuild || !(BUILDS_OF[profile.id] ?? []).includes(v as KilnBuild)) return;
-        const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
-        if ((state === 'printing' || state === 'paused')
-            && !confirm('A print is running. Changing the build restarts the printer and ends it. Change it?')) return;
+            && !confirm('A print is running. Changing the OS build restarts the printer and ends it. Change it?')) return;
+        params.delete('config');
         if (v === DEFAULT_BUILD[profile.id]) params.delete('build'); else params.set('build', v);
         location.search = params.toString();
-      }, 'Kiln OS build'), '');
+      }, 'OS build'), '');
     const note = row.querySelector('small') ?? row.appendChild(document.createElement('small'));
     const seg = row.querySelector('.card-seg') as HTMLElement;
     void fetch(`${import.meta.env.BASE_URL}klippy/builds.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
       .then((b: Record<string, { name: string; commit: string }> | null) => {
+        const name = (v: KilnBuild) => b?.[v]?.name ?? v;
         for (const btn of seg.querySelectorAll<HTMLButtonElement>('button')) {
-          const v = btn.dataset.v as KilnBuild;
+          const v = btn.dataset.v as OsBuild;
+          if (v === 'stock') {
+            btn.disabled = !hasStock;
+            btn.title = hasStock ? `The ${profile.name}'s own firmware: its bare hardware config${profile.stock ? `, and ${profile.stock}'s screen` : ''}`
+              : `The ${profile.name} runs Kiln OS's config only here`;
+            continue;
+          }
           const ok = (BUILDS_OF[profile.id] ?? []).includes(v);
           btn.disabled = !ok;
-          if (b?.[v]) btn.textContent = `${v === 'dev' ? 'Dev' : 'Release'} (${b[v].name})`;
+          if (b?.[v]) btn.textContent = `${v === 'dev' ? 'Dev' : 'Kiln OS Release'} (${b[v].name})`;
           btn.title = ok ? (b?.[v]?.commit ? `Kiln OS ${b[v].name}, ${b[v].commit}` : '')
             : `No Kiln OS release has the ${profile.name} yet`;
         }
-        const name = (v: KilnBuild) => b?.[v]?.name ?? v;
-        note.textContent = (BUILDS_OF[profile.id] ?? []).includes('release')
-          ? `Kiln OS's latest release (${name('release')}) or the development branch (${name('dev')}): its config and extras. Changing it restarts the printer`
-          : `No Kiln OS release has the ${profile.name} yet: the development branch (${name('dev')}). Release comes with the first one that does`;
+        note.textContent = ((BUILDS_OF[profile.id] ?? []).includes('release')
+          ? `Kiln OS's latest release (${name('release')}) or the development branch (${name('dev')}): its config, extras and HelixScreen`
+          : `No Kiln OS release has the ${profile.name} yet: the development branch (${name('dev')})`)
+          + (hasStock ? `, or the printer's stock firmware${profile.stock ? ' and its screen' : ''}` : '')
+          + '. Changing it restarts the printer';
       });
   }
   settingsCard.setStatus(`${speed}×`);
@@ -587,7 +588,6 @@ if (loadCard) {
   hostLoadCard(loadCard, {
     klippy: () => (klippyLoad && performance.now() - klippyLoad.at < 5000 ? klippyLoad : null),
     containers: () => limitsOn,
-    helixContainer: () => `kiln-sim-helix-${helixVersion}-${profile.screen.w}x${profile.screen.h}`,
     hostName: () => HOST_NAMES[printerHost] ?? 'Off',
     charged: () => printerHost !== 'off',
     // the printer's host, on or off: the card's header (live: nothing restarts)
@@ -973,7 +973,8 @@ if (delta && klippy && boardProfile?.board && !powerOff) {
     startSession({
       ...board,
       // Kiln OS's own config (its PRINT_START and macros), unless ?config=stock
-      config: kilnConfig && board.kilnConfig ? board.kilnConfig : board.config,
+      config: !kilnConfig || !board.kilnConfig ? board.config
+        : kilnBuild === 'release' && board.releaseConfig ? board.releaseConfig : board.kilnConfig,
       speed,
       disk,
       bridge, // a real Moonraker and HelixScreen on this klippy (server/)
@@ -1109,7 +1110,7 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
         { machine: 'kiln-c5-heaterboard', image: '/fw/heaterboard.bin', path: '/dev/kiln-heater' },
         { machine: 'kiln-c5-eboard', image: '/fw/eboard.bin', path: '/dev/kiln-eboard' },
       ],
-      // ?config=kiln: Kiln OS's own Creator 5 config, the tool changer on
+      // Kiln OS's own Creator 5 config (the stock firmware: the bare one), the tool changer on
       // (home with G28 X Y; Z can't home without a probe on Kiln's firmware)
       config: kilnConfig ? `/config/${kilnBuild === 'dev' ? 'dev/' : ''}c5-kiln-toolchange-live.cfg` : '/config/c5-stage-b.cfg',
       speed,

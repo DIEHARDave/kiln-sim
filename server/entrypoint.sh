@@ -17,5 +17,7 @@ printf '# kiln-sim: the Kiln OS plugins installed here (entrypoint.sh)\n[sleigh]
     > "$data/config/kiln-sim-plugins.conf"
 SLEIGH_SAVE=$data/sleigh python3 /opt/kiln/sleighd_sim.py &
 python3 /opt/kiln/bridge.py &
+# the printer's screen on this host: the HelixScreen the page picks (screend.py)
+python3 /opt/kiln/screend.py &
 cd /opt/moonraker
 exec python3 -m moonraker -d "$data"

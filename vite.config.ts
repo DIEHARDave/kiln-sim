@@ -37,15 +37,10 @@ const helixScreen = (at: string, port: number) => ({
   },
 });
 const server = {
-  // /helixscreen/<version>/<w>x<h>/, and a printer's own (the AD5X's,
-  // profiles.ts helixPanel) at /helixscreen/<version>/<printer>/
-  // (server/docker-compose.yml's ports)
-  ...Object.fromEntries(([['kiln', 7130, 7137], ['dev', 7133, 7138]] as const).flatMap(([ver, base, ad5x]) =>
-    ([['480x272', base], ['1024x600', base + 1], ['800x480', base + 2], ['ad5x', ad5x]] as const).map(([panel, dflt]) => {
-      const at = `/helixscreen/${ver}/${panel}/`;
-      const name = `KS_HELIX_${ver.toUpperCase()}_${panel.toUpperCase()}`;
-      return [at, helixScreen(at, port(name, dflt))];
-    }))),
+  // the printer's screen on its host (server/screend.py runs the one the
+  // page asks /kiln-screen/ for; server/docker-compose.yml's ports)
+  '/helixscreen/': helixScreen('/helixscreen/', port('KS_HELIX', 7130)),
+  '/kiln-screen/': { target: `http://127.0.0.1:${port('KS_SCREEN', 7139)}`, rewrite: (p: string) => p.replace(/^\/kiln-screen/, '') },
   '/kiln-bridge/': { target: `ws://127.0.0.1:${port('KS_BRIDGE', 7127)}`, ws: true },
   // Sleigh the Demons (server/sleighd_sim.py): its stand-in root helper,
   // and the game's own screen stream (/kiln-sleigh/game/ws-screen)

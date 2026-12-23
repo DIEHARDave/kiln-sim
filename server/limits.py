@@ -138,15 +138,19 @@ def server():
 
 
 def limits_for(host, role):
-    """(CPUs, cpuset, memory bytes) for a container in this role on host"""
+    """(CPUs, cpuset, memory bytes) for a container in this role on host.
+    The host's container runs Moonraker and the screen (screend.py), as the
+    printer's host does: its share is both's, its memory what was free
+    with both running plus what both used"""
     srv = server()
     if host == 'off':
         # Docker can't take a limit away: the whole server is no limit
         return srv['cpus'], '0-%d' % (srv['cpus'] - 1), srv['mem']
     h = HOSTS[host]
     cores = min(h['cores'], srv['cpus'])
-    mem = (h['free_mb'] + h['rss_mb'][role]) << 20
-    return round(h['cpus'][role], 3), '0-%d' % (cores - 1), mem
+    roles = ('moonraker', 'helix') if role == 'moonraker' else (role,)
+    mem = (h['free_mb'] + sum(h['rss_mb'][r] for r in roles)) << 20
+    return round(sum(h['cpus'][r] for r in roles), 3), '0-%d' % (cores - 1), mem
 
 
 def cfs(cpus):
@@ -277,6 +281,7 @@ def one_stat(item):
             'cpu_of_limit': round(pct / (lim_cpus * 100) * 100, 1) if lim_cpus else None,
             'memory_mb': round(used / 2**20, 1),
             'memory_limit_mb': mem.get('limit', 0) >> 20,
+            'cpus': lim_cpus,
         }
 
 
@@ -309,8 +314,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path.startswith('/power'):
             return self._power()
-        if self.path.startswith('/timezone'):
-            return self._timezone()
         if not self.path.startswith('/limits'):
             return self._send(404, {'error': 'not found'})
         try:
@@ -335,31 +338,6 @@ class Handler(BaseHTTPRequestHandler):
             for name in names:
                 docker('POST', '/containers/%s/%s' % (name, 'start' if on else 'kill'))
             self._send(200, {'on': on, 'containers': names})
-        except Exception as e:
-            self._send(500, {'error': str(e)})
-
-    def _timezone(self):
-        '''The page's time zone (IANA, e.g. America/Denver) for the
-        screens: this server keeps UTC, a printer its owner's. Each
-        HelixScreen whose zone changes gets it in its config volume and
-        restarts (its entrypoint puts it in settings.json first)'''
-        try:
-            n = int(self.headers.get('Content-Length') or 0)
-            tz = str(json.loads(self.rfile.read(n) or b'{}').get('tz') or '')
-            if not re.fullmatch(r'[A-Za-z_]+(/[A-Za-z0-9_+-]+)*', tz):
-                return self._send(400, {'error': 'tz: an IANA time zone'})
-            changed = []
-            with _lock:
-                done = _state.setdefault('timezone', {})
-                for name, role in containers().items():
-                    if role != 'helix' or done.get(name) == tz:
-                        continue
-                    put_file(name, '/config', 'kiln-sim-timezone', tz + '\n')
-                    docker('POST', '/containers/%s/restart?t=5' % name)
-                    done[name] = tz
-                    changed.append(name)
-                save_state()
-            self._send(200, {'tz': tz, 'restarted': changed})
         except Exception as e:
             self._send(500, {'error': str(e)})
 

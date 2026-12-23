@@ -39,11 +39,6 @@ export interface PrinterProfile {
   screen: { w: number; h: number };
   // the bed's middle, when it isn't halfway to the axes' maximums
   bedCenter?: [number, number];
-  // its HelixScreens on the server (server/docker-compose.yml), when not the
-  // ones for its panel size: /helixscreen/<version>/<helixPanel>/. They are
-  // set to this printer: HelixScreen keeps the printer it was set to, and
-  // the panel-size ones are another printer's
-  helixPanel?: string;
   // The maker's own system on a QEMU board (server/stock/), shown on the
   // Screen card through the DeltaKit Remote Screen: its name and version
   stock?: string;
@@ -66,6 +61,8 @@ export interface EmulatedBoard {
   // Kiln OS's own config for this printer (the deltas' default; ?config=stock
   // for the stock one; py/kiln_flsun_config.py)
   kilnConfig?: string;
+  // the same from Kiln OS's latest release, where it differs (py/stage.sh)
+  releaseConfig?: string;
   // klippy's host name: the stock one, which HelixScreen knows the printer by
   hostname?: string;
   // the printer's other MCUs (the AD5X's toolhead board), each on its own
@@ -130,6 +127,7 @@ export const PROFILES: PrinterProfile[] = [
     board: {
       machine: 'kiln-ad5x-mainboard', image: '/fw/ad5x-mainboard.bin',
       config: '/config/ad5x-kiln.cfg', kilnConfig: '/config/ad5x-kiln.cfg', hostname: 'ad5x',
+      releaseConfig: '/config/release/ad5x-kiln.cfg',
       boards: [{ machine: 'kiln-ad5x-eboard', image: '/fw/ad5x-eboard.bin', path: '/dev/kiln-ad5x-eboard' }],
     },
     min: [-20, -20, -10],
@@ -158,8 +156,6 @@ export const PROFILES: PrinterProfile[] = [
     microsteps: 16,
     speedCap: 0,
     screen: { w: 800, h: 480 },
-    // the 800x480 ones are the Creator 5's
-    helixPanel: 'ad5x',
     // the bed is 220 square from 0 (the axes reach past it: the cutter, the purge box)
     bedCenter: [110, 110],
   },

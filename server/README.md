@@ -1,16 +1,17 @@
 # The real HelixScreen on the emulated printer
 
 The page's touchscreen is an HTML copy of HelixScreen's layout. This runs
-the real one instead, on a real Moonraker, against the klippy in the
-browser tab:
+the real one instead, Kiln OS's build of it, on a real Moonraker, against
+the klippy in the browser tab, both on one container: the printer's host.
 
 ```
 tab: klippy (Pyodide) ── /dev/kiln-api ── worker ── websocket /kiln-bridge/
                                                           │ (the page's server)
-container kiln-sim-moonraker: bridge.py ── klippy_uds ── Moonraker :7125
-containers kiln-sim-helix-*: HelixScreen (home server build) ── Moonraker,
-                          one per version and panel size, on :7130-7135 (AD5X :7137-7138)
-                          ── /helixscreen/<ver>/<w>x<h>/ (the page's server) ── iframe in the bezel
+container kiln-sim-moonraker (the printer's host):
+    bridge.py ── klippy_uds ── Moonraker :7125
+    screend.py :7139 ── HelixScreen (Kiln OS's, this printer's) ── Moonraker
+                        Screen Sharing :7130 ── /helixscreen/ (the page's server)
+                                             ── iframe in the bezel
 ```
 
 - `bridge.py` serves `klippy_uds` to Moonraker and passes the bytes to and
@@ -18,64 +19,60 @@ containers kiln-sim-helix-*: HelixScreen (home server build) ── Moonraker,
 - In the tab, `py/kiln_lockstep.py` hands them to klippy's own `webhooks`
   (a `ClientConnection` on `/dev/kiln-api`, `src/emu/klippyhost.js`), so
   Moonraker sees klippy as it would over its socket.
-- HelixScreen is Preston Brown's home server image
-  (`ghcr.io/prestonbrown/helixscreen-homeserver`), headless, with Screen
-  Sharing on.
+- `screend.py` runs the printer's screen beside Moonraker, as the printer
+  does: one HelixScreen at a time, the one the page's printer and Kiln OS
+  build have (`POST /screen`, `/kiln-screen/` on the page's server). The
+  one running before stops. Its CPU and memory are the host's, under the
+  host's limits (below), and the Host load card shows each process.
 
 ## Run
 
 ```
-docker compose -f server/docker-compose.yml up -d --build
+docker compose -f server/docker-compose.yml up -d --build --remove-orphans
 ```
 
-HelixScreen picks its layout at start, so there is one for each panel
-size, and one set for each version the page offers:
+The image takes Kiln OS's HelixScreen builds from three local images, one
+for each set of patches Kiln OS applies: `kiln-sim/helixscreen-homeserver:
+kiln-flsun` (the T1 and V400), `:kiln-c5` (the Creator 5 Pro) and
+`:kiln-ad5x` (the AD5X), each the version kiln-os pins
+(`HELIXSCREEN_VERSION`, now 1.2.0-beta.1) with
+`buildroot/patches/shared/helixscreen` and the printer's own, built with
+Kiln's options. `server/helix-vendored.sh <Kiln OS tree> [flsun|c5|ad5x]`
+builds them (about an hour each on 4 cores); `KS_HELIX_KILN_FLSUN`,
+`KS_HELIX_KILN_C5` and `KS_HELIX_KILN_AD5X` name other images. Kiln OS's
+release and development branch pin the same HelixScreen, so one build
+serves both. They go in at `/opt/helix/<image>/`; each printer keeps its
+own settings in the host's volume (`/data/helix/<printer>/`).
 
-| version | 480x272 (T1) | 1024x600 (V400) | 800x480 (Creator 5) |
-| --- | --- | --- | --- |
-| `kiln`: Kiln OS's own build (below) | :7130 | :7131 | :7132 |
-| `dev`: HelixScreen's dev builds | :7133 | :7134 | :7135 |
-
-The AD5X's panel is the Creator 5's size, but HelixScreen keeps the printer
-it is set to (`HELIX_PRINTER_TYPE`), so the AD5X has its own pair, set to
-the FlashForge Adventurer 5X: `kiln` on :7137, `dev` on :7138, at
-`/helixscreen/<ver>/ad5x/` (`helixPanel` in src/sim/profiles.ts).
-
-The `kiln` screens run HelixScreen as Kiln OS builds it: the version
-kiln-os pins (`HELIXSCREEN_VERSION`, now 1.2.0-beta.1) with the patches
-its images apply (`buildroot/patches/shared/helixscreen`, and for the
-Creator 5 `creator5/helixscreen` after them), built with Kiln's options.
-`server/helix-vendored.sh <Kiln OS tree>` builds them once, as local
-images (`kiln-sim/helixscreen-homeserver:kiln-flsun`, `:kiln-c5`; about
-an hour on 4 cores); `KS_HELIX_KILN_FLSUN` and `KS_HELIX_KILN_C5` name
-other images (Preston's `ghcr.io/prestonbrown/helixscreen-homeserver:1.2.0-beta.1`
-is stock HelixScreen, without Kiln's screens).
-
-All of them are on the one Moonraker all the time. Idle, each takes about
-30 MB and under 1% of a core. The page's server passes
-`/helixscreen/<ver>/<w>x<h>/`, `/kiln-bridge/` (to :7127) and `/moonraker/`
-through (`vite.config.ts`), the screens with the page's cross-origin
-isolation headers, since the page frames them.
+HelixScreen picks its layout at start (`-s`, the printer's panel) and
+keeps the printer it is set to (below), so `screend.py` starts it for
+the printer: the T1 480x272, the V400 1024x600, the Creator 5 and the
+AD5X 800x480. The page's server passes `/helixscreen/` (to :7130),
+`/kiln-screen/` (to :7139), `/kiln-bridge/` (to :7127) and `/moonraker/`
+through (`vite.config.ts`), the screen with the page's cross-origin
+isolation headers, since the page frames it.
 
 An emulated printer's tab (QEMU: `?engine=emulated`) asks the page's
 server for Moonraker when it opens; when Moonraker answers, the tab serves
-it its klippy through the bridge and shows the real HelixScreen. Without
-the containers the page is as it always was (the kilnos.org build never
-asks). The newest tab has the bridge; an older one stops trying. In the
-page, the Screen card's **Sim screen | HelixScreen** switch and the
-Simulator Settings card's **HelixScreen** version only change what the
-bezel shows: the printer, Moonraker and every HelixScreen keep running, mid
-print too. Stop the containers with
+it its klippy through the bridge and asks the host for its screen (with
+the owner's time zone: this server keeps UTC). Without the container the
+page is as it always was (the kilnos.org build never asks). The newest tab
+has the bridge; an older one stops trying. The Screen card's **Sim screen
+| HelixScreen** switch only changes what the bezel shows: the printer,
+Moonraker and its HelixScreen keep running, mid print too. The Simulator
+Settings card's **OS build** (Kiln OS Release, Dev, Stock firmware)
+restarts the printer on that build; with the stock firmware no
+HelixScreen runs (the T1's stock system has its own screen:
+server/stock/). Stop the containers with
 `docker compose -f server/docker-compose.yml stop`.
 
 ## The screen outside the page
 
-Each HelixScreen is also on its own, for a browser window, a tablet or a
+The HelixScreen is also on its own, for a browser window, a tablet or a
 phone on the LAN: the page's **Open it in its own window** link
-(`/helixscreen/<ver>/<w>x<h>/` on the page's server), or each container's
-Screen Sharing directly: `http://<sim host IP>:<port>/` (the table above).
-Touch needs the
-host as an IP address: HelixScreen refuses it with a host name.
+(`/helixscreen/` on the page's server), or Screen Sharing directly:
+`http://<sim host IP>:7130/`. Touch needs the host as an IP address:
+HelixScreen refuses it with a host name.
 
 ## Files and slicers
 
@@ -92,21 +89,24 @@ settings pick **Octo/Klipper** and the host `http://<sim host>:7125`.
 tab.
 
 The slicer's start G-code needs the macros it calls (`PRINT_START` ...).
-The deltas run Kiln OS's config of that printer by default, with its
-`PRINT_START`, macros and extras (`py/kiln_flsun_config.py`); the Simulator
-Settings card's **Printer config** switches to the bare hardware config
-(`&config=stock`), and on the Creator 5 to Kiln's tool changer
-(`&config=kiln`). That one restarts the printer.
+Every printer runs Kiln OS's config of it by default, with its
+`PRINT_START`, macros and extras (`py/kiln_flsun_config.py`,
+`kiln_c5_config.py`, `kiln_ad5x_config.py`), from Kiln OS's latest
+release where it has the printer and the development branch otherwise.
+The Simulator Settings card's **OS build** switches to the other
+(`&build=release`, `&build=dev`) or to the printer's stock firmware, the
+bare hardware config (`&build=stock`; the AD5X has none). That restarts
+the printer.
 
 ## Which printer HelixScreen shows
 
 The tab's klippy gives the stock host name of its printer (`FLSunT1Pro`,
-`flsun-v400`), which is what HelixScreen's printer database knows it by.
-HelixScreen detects the printer only when it has none saved, though, and
-every screen here is on the one Moonraker, so each would keep whichever
-printer ran first. The compose file sets each screen's printer on start
-instead (`HELIX_PRINTER_TYPE`, a name from HelixScreen's
-`printer_database.json`, and `HELIX_PRINTER_NAME`). The tab also writes its
+`flsun-v400`, `ad5x`), which is what HelixScreen's printer database knows
+it by. HelixScreen detects the printer only when it has none saved,
+though, and its home server build comes with its setup done, so
+`screend.py` sets the printer in its settings on each start
+(`printers.default.type`, a name from HelixScreen's
+`printer_database.json`, and `printer_name`). The tab also writes its
 printer's name to Mainsail's and Fluidd's settings in Moonraker.
 
 ## The printer's host
@@ -116,9 +116,13 @@ they have a Xeon. `limits.py` (the `limits` service, `127.0.0.1:7128`,
 `/kiln-limits/` on the page's server) puts them under the CPU and memory
 of a printer's host, live through Docker's API (nothing restarts), so a
 plugin or a client that would strain the printer strains them here too.
-The page's Simulator Settings card has **Printer host** (Off, T1 host,
-V400 host), and the **Host load** card shows Moonraker's and the bezel's
-HelixScreen's CPU against that limit and their memory, every 2 s.
+They share the one container, as they share the printer's board: its
+limit is Moonraker's share and HelixScreen's together, its memory what
+was free on the printer plus what both used. The page's Simulator Settings
+card has **Printer host** (Off, T1 host, V400 host), and the **Host load**
+card shows the host's CPU against that limit and its memory, and each
+process on it (Moonraker, HelixScreen, the bridge: `screend.py /procs`),
+every 2 s.
 
 The numbers were measured on the printers running Kiln OS, idle, on
 2026-12-21, against ai-apps (Xeon E5-2699 v4):
@@ -136,8 +140,9 @@ The numbers were measured on the printers running Kiln OS, idle, on
 Moonraker is one Python process, so its CPU share is set from its own
 requests' times (0.138 of a core for the T1, 0.19 for the V400), not from
 the host's core count. HelixScreen gets two of the host's cores, each that
-much slower (native). Memory: what was free on the printer plus what that
-container used there; no swap (the printers have none).
+much slower (native); the container gets the two shares added. Memory:
+what was free on the printer plus what both used there; no swap (the
+printers have none).
 
 The CPU limit is a CFS quota with a short period (the quota 1 ms, the
 period 1 ms divided by the share): with Docker's default 100 ms period a

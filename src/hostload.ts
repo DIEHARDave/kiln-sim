@@ -19,6 +19,15 @@ interface Stat {
   cpu_of_limit: number | null;        // % of its limit
   memory_mb: number;
   memory_limit_mb: number;
+  cpus?: number;                      // its CPU limit, in cores
+}
+
+// one of the host's processes (server/screend.py /procs)
+interface Proc {
+  name: string;
+  cpu_pct: number;                    // % of one of the server's cores
+  memory_mb: number;                  // resident
+  count: number;
 }
 
 const BASE = '/kiln-limits/';
@@ -45,7 +54,6 @@ export interface HostLoadSources {
   /** klippy's work per printer second: here, and as charged to the host (-1: none); null before it reports */
   klippy: () => { here: number; host: number } | null;
   containers: () => boolean;          // server/'s limits service is there
-  helixContainer: () => string;       // the container of the bezel's HelixScreen
   hostName: () => string;
   charged: () => boolean;             // a host chosen (not Off)
   /** the printer's own host, on or off (the header's pill); null: none measured */
@@ -108,6 +116,16 @@ export function hostLoadCard(card: Card, src: HostLoadSources): void {
       ${bar(memOf, 'Memory: of its limit')}<b>${s.memory_mb.toFixed(0)} MB</b><small>of ${s.memory_limit_mb >= 16384 ? 'the server' : `${s.memory_limit_mb} MB`}</small>
     </div>`;
   };
+  // a process on the host: its CPU against the host's share, its memory
+  const proc = (p: Proc, host: Stat | undefined) => {
+    const cpus = host?.cpus ?? 0;
+    const of = cpus ? p.cpu_pct / cpus : p.cpu_pct;
+    return `<div class="hl-row hl-proc">
+      <span class="hl-name">${p.name}${p.count > 1 ? ` ×${p.count}` : ''}</span>
+      ${bar(of, `CPU: ${p.cpu_pct.toFixed(1)}% of one of this server's cores`)}<b>${of.toFixed(0)}% CPU</b>
+      <span></span><b>${p.memory_mb.toFixed(0)} MB</b>
+    </div>`;
+  };
   const klippyRow = () => {
     const k = src.klippy();
     if (!k) return '<div class="hl-row"><span class="hl-name">klippy</span><span class="hl-none">no load yet (it reports as the printer runs)</span></div>';
@@ -131,13 +149,18 @@ export function hostLoadCard(card: Card, src: HostLoadSources): void {
     let mem: number | null = null;
     try {
       if (src.containers()) {
-        const helix = src.helixContainer();
-        const r = await fetch(`${BASE}stats?names=kiln-sim-moonraker,${helix}`, { cache: 'no-store' });
+        // the printer's host: one container, Moonraker and the screen on it
+        // (server/screend.py), and what each of its processes takes
+        const [r, p] = await Promise.all([
+          fetch(`${BASE}stats?names=kiln-sim-moonraker`, { cache: 'no-store' }),
+          fetch('/kiln-screen/procs', { cache: 'no-store' }).catch(() => null),
+        ]);
         if (!r.ok) throw new Error(String(r.status));
-        const c = ((await r.json()) as { containers: Record<string, Stat> }).containers;
-        rows += container('Moonraker', c['kiln-sim-moonraker']) + container('HelixScreen', c[helix]);
-        for (const st of [c['kiln-sim-moonraker'], c[helix]]) {
-          if (!st) continue;
+        const st = ((await r.json()) as { containers: Record<string, Stat> }).containers['kiln-sim-moonraker'];
+        rows += container('Host', st);
+        const procs = p?.ok ? ((await p.json()) as { procs: Proc[] }).procs : [];
+        for (const pr of procs) rows += proc(pr, st);
+        if (st) {
           cpu = Math.max(cpu ?? 0, st.cpu_of_limit ?? st.cpu_pct);
           if (st.memory_limit_mb) mem = Math.max(mem ?? 0, (st.memory_mb / st.memory_limit_mb) * 100);
         }

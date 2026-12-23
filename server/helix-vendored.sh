@@ -11,16 +11,18 @@
 #                                               (patches/shared)
 #   kiln-sim/helixscreen-homeserver:kiln-c5     the Creator 5's (patches/
 #                                               shared, then creator5)
+#   kiln-sim/helixscreen-homeserver:kiln-ad5x   the AD5X's (patches/shared,
+#                                               then ad5x)
 #
 # The build runs in HelixScreen's own x86 toolchain image (docker/
 # Dockerfile.x86, built once); about an hour on 4 cores the first time.
 #
-# usage: server/helix-vendored.sh <Kiln OS tree> [flsun|c5]...
+# usage: server/helix-vendored.sh <Kiln OS tree> [flsun|c5|ad5x]...
 #        (default: both)   WORK=<folder> (default ~/.cache/kiln-sim-helix)
 #        CPUS=<n> (default 4)
 set -euo pipefail
 KILN=$(cd "$1" && pwd); shift
-TAGS=${*:-flsun c5}
+TAGS=${*:-flsun c5 ad5x}
 WORK=${WORK:-$HOME/.cache/kiln-sim-helix}
 CPUS=${CPUS:-4}
 MK=$KILN/buildroot/package/helixscreen/helixscreen.mk
@@ -66,7 +68,8 @@ for TAG in $TAGS; do
     case $TAG in
         flsun) DIRS="$PATCHES/shared/helixscreen" ;;
         c5) DIRS="$PATCHES/shared/helixscreen $PATCHES/creator5/helixscreen" ;;
-        *) echo "unknown: $TAG (flsun or c5)" >&2; exit 1 ;;
+        ad5x) DIRS="$PATCHES/shared/helixscreen $PATCHES/ad5x/helixscreen" ;;
+        *) echo "unknown: $TAG (flsun, c5 or ad5x)" >&2; exit 1 ;;
     esac
     SRC=src-$TAG
     rm -rf "$SRC"

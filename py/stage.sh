@@ -35,7 +35,8 @@ python3 "$HERE/kiln_c5_config.py" "${KILN:-$HOME/workspace/kiln-c5-integration3}
 # config, its firmware, klippy's extras from qemu/klippy_tree.sh), and dev,
 # a development branch (KILN_FLSUN below): the Creator 5's config from it
 # in config/dev/, with its extras over klippy's ("# kiln-sim: extras").
-# The T1 and V400 are on dev only (no release has them yet).
+# The T1 and V400 are on dev only (no release has them yet). The AD5X
+# is on both: its release config in config/release/ (below).
 KDEV=${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}
 if [ -d "$KDEV/klipper/creator5" ]; then
     DV=$T/config/dev
@@ -50,7 +51,8 @@ jq -n --arg rn "${KILN_RELEASE_NAME:-v1.3.0}" \
       --arg rc "$(git -C "${KILN:-$HOME/workspace/kiln-c5-integration3}" rev-parse --short HEAD 2>/dev/null || true)" \
       --arg dn "${KILN_DEV_NAME:-flsunt1}" --arg dc "$(cat "$KDEV/COMMIT" 2>/dev/null || true)" \
       '{release: {name: $rn, commit: $rc, printers: ["creator5pro"]},
-        dev: {name: $dn, commit: $dc, printers: ["creator5pro", "flsunt1", "flsunv400", "ad5x"]}}' \
+        dev: {name: $dn, commit: $dc, printers: ["creator5pro", "flsunt1", "flsunv400", "ad5x"]}}
+       | .release.printers += ["ad5x"]' \
       > "$SIM/public/klippy/builds.json"
 # Kiln OS's FLSun T1 and V400 configs (config/t1-kiln.cfg, v400-kiln.cfg,
 # config/kiln-flsun/), from a Kiln OS tree with the FLSun printers
@@ -58,6 +60,10 @@ python3 "$HERE/kiln_flsun_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1
 # Kiln OS's Flashforge AD5X config (config/ad5x-kiln.cfg, config/kiln-ad5x/),
 # from the same tree
 python3 "$HERE/kiln_ad5x_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}" "$T/config"
+# ... and the release's (Kiln OS has had the AD5X since its first one):
+# config/release/ad5x-kiln.cfg, config/release/kiln-ad5x/
+mkdir -p "$T/config/release"
+python3 "$HERE/kiln_ad5x_config.py" "${KILN:-$HOME/workspace/kiln-c5-integration3}" "$T/config/release"
 # LaneTag for Klipper (lanetag-klipper), where Kiln OS installs the
 # plugin, for the Peripherals card's card reader: its package as it is,
 # and this simulator's entry point (py/kiln_lanetag.py) in klippy's extras
