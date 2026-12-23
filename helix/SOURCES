@@ -3,3 +3,6 @@ HELIX_REPO=https://github.com/prestonbrown/helixscreen.git
 HELIX_VERSION=v1.2.0-alpha.12          # Kiln OS's HELIXSCREEN_VERSION
 KILN_REPO=https://github.com/jolting/kiln-os.git
 KILN_REV=e6459743                      # creator5-next (PR #125): its helixscreen patches
+KILN_BOARDS_REPO=https://github.com/kilnos-labs/kiln-os.git
+KILN_BOARDS_REV=7277b8a8               # main: the other printers' helixscreen-settings.json
+KILN_BOARDS=ad5x

@@ -6,6 +6,7 @@
 #         buildroot/package/helixscreen/helixscreen.mk: HELIXSCREEN_VERSION)
 #         on :7130 (T1, 480x272), :7131 (V400, 1024x600), :7132 (C5, 800x480)
 #   dev:  HelixScreen's dev builds on :7133, :7134, :7135
+# and the AD5X's own (800x480, but set to the AD5X): kiln :7137, dev :7138
 # All of them stay on Moonraker, so the page swaps screens (and versions)
 # without the printer noticing. It frames one at /helixscreen/<ver>/<w>x<h>/.
 #   docker compose -f server/docker-compose.yml up -d --build
@@ -166,6 +167,35 @@ services:
       - "${KS_HELIX_DEV_800X480:-7135}:7130"
     volumes:
       - helix-dev-800x480:/config
+  # the AD5X: its panel is the Creator 5's size, but HelixScreen keeps the
+  # printer it is set to, so it has its own (the kiln one: the Creator 5's
+  # image, Kiln OS's HelixScreen version)
+  helix-kiln-ad5x:
+    <<: *helixscreen
+    image: ${KS_HELIX_KILN_C5:-kiln-sim/helixscreen-homeserver:kiln-c5}
+    container_name: ${KS_PREFIX:-kiln-sim-}helix-kiln-ad5x
+    environment:
+      PRINTER_URL: moonraker:7125
+      SCREEN_SIZE: 800x480
+      HELIX_PRINTER_TYPE: FlashForge Adventurer 5X   # printer_database.json's name
+      HELIX_PRINTER_NAME: Flashforge AD5X (sim)
+    ports:
+      - "${KS_HELIX_KILN_AD5X:-7137}:7130"
+    volumes:
+      - helix-kiln-ad5x:/config
+  helix-dev-ad5x:
+    <<: *helixscreen
+    image: ghcr.io/prestonbrown/helixscreen-homeserver:dev
+    container_name: ${KS_PREFIX:-kiln-sim-}helix-dev-ad5x
+    environment:
+      PRINTER_URL: moonraker:7125
+      SCREEN_SIZE: 800x480
+      HELIX_PRINTER_TYPE: FlashForge Adventurer 5X   # printer_database.json's name
+      HELIX_PRINTER_NAME: Flashforge AD5X (sim)
+    ports:
+      - "${KS_HELIX_DEV_AD5X:-7138}:7130"
+    volumes:
+      - helix-dev-ad5x:/config
 volumes:
   limits-state:
   moonraker-data:
@@ -175,3 +205,5 @@ volumes:
   helix-dev-480x272:
   helix-dev-1024x600:
   helix-dev-800x480:
+  helix-kiln-ad5x:
+  helix-dev-ad5x:

@@ -26,7 +26,22 @@ export interface HelixOptions {
   base?: string;
   onLog?: (line: string) => void;
   onStage?: (s: string) => void;
+  /** The printer's profile id: its Kiln settings and its host (default the Creator 5 Pro) */
+  printer?: string;
 }
+
+// Kiln's settings for each printer's image, staged by py/stage_helix.sh
+// (settings-<board>.json; the Creator 5's is settings.json): the preset and
+// model in them are what HelixScreen shows, and with the wizard done it
+// never detects the printer itself
+const SETTINGS_OF: Record<string, string> = { ad5x: 'settings-ad5x.json' };
+
+// The host as each printer's image has it: its device tree's names, and
+// the middle of its bed for the USB stick's files
+const HOSTS: Record<string, { compatible: string; model: string; center: [number, number] }> = {
+  creator5pro: { compatible: 'flashforge,creator5', model: 'Flashforge Creator 5 Pro', center: [130, 130] },
+  ad5x: { compatible: 'flashforge,ad5x', model: 'Flashforge Adventurer 5X', center: [110, 110] },
+};
 
 /** Can this page run it? Threads need cross-origin isolation; the main loop needs JSPI */
 export function helixSupported(): { ok: boolean; why?: string } {
@@ -103,14 +118,15 @@ const BOOTED_AGO = 3 * 86400 + 5 * 3600; // the host has been up a few days
  * the board (/proc/device-tree, /proc/cpuinfo, the eMMC in /sys) for About,
  * the uptime, and a USB stick in its port with a few sliced files on it
  */
-function simHost(FS: any) {
+function simHost(FS: any, printer = 'creator5pro') {
   const put = (p: string, data: string | Uint8Array) => {
     FS.mkdirTree(p.slice(0, p.lastIndexOf('/')));
     FS.writeFile(p, data);
   };
-  put('/proc/device-tree/compatible', 'flashforge,creator5\0ingenic,x2600\0');
-  put('/proc/device-tree/model', 'Flashforge Creator 5 Pro\0');
-  put('/proc/cpuinfo', 'system type\t\t: X2600\nmachine\t\t\t: Flashforge Creator 5 Pro\nprocessor\t\t: 0\ncpu model\t\t: Ingenic XBurst V0.0  FPU V0.0\nBogoMIPS\t\t: 1196.85\n\nprocessor\t\t: 1\ncpu model\t\t: Ingenic XBurst V0.0  FPU V0.0\nBogoMIPS\t\t: 1196.85\n');
+  const host = HOSTS[printer] ?? HOSTS.creator5pro;
+  put('/proc/device-tree/compatible', `${host.compatible}\0ingenic,x2600\0`);
+  put('/proc/device-tree/model', `${host.model}\0`);
+  put('/proc/cpuinfo', `system type\t\t: X2600\nmachine\t\t\t: ${host.model}\nprocessor\t\t: 0\ncpu model\t\t: Ingenic XBurst V0.0  FPU V0.0\nBogoMIPS\t\t: 1196.85\n\nprocessor\t\t: 1\ncpu model\t\t: Ingenic XBurst V0.0  FPU V0.0\nBogoMIPS\t\t: 1196.85\n`);
   put('/proc/cmdline', 'console=ttyS3,115200 mem=256M rootwait\n');
   put('/proc/uptime', `${BOOTED_AGO}.00 ${BOOTED_AGO}.00\n`);
   put('/sys/block/mmcblk0/size', '15269888\n');
@@ -118,7 +134,7 @@ function simHost(FS: any) {
   put('/sys/block/mmcblk0/device/name', '8GTF4R\n');
   put('/sys/block/mmcblk0/device/manfid', '0x000015\n');
   // the stick: sliced files the printer can copy and print
-  const cx = 130, cy = 130;
+  const [cx, cy] = host.center;
   put('/media/usb0/usb_cube_15mm.gcode', calibrationCube(cx, cy, 15, 15));
   put('/media/usb0/usb_vase.gcode', spiralVase(cx, cy, 20, 30));
   put('/media/usb0/projects/usb_cube_10mm.gcode', calibrationCube(cx, cy, 10, 3));
@@ -133,7 +149,7 @@ export async function startHelixScreen(o: HelixOptions): Promise<HelixScreen> {
     import(/* @vite-ignore */ `${base}helix-screen.mjs`).then((m) => m.default),
     fetch(`${base}helix-assets.json`).then((r) => r.json() as Promise<[string, number, number][]>),
     fetch(`${base}helix-assets.bin`).then((r) => r.arrayBuffer()),
-    fetch(`${base}settings.json`).then((r) => r.json()),
+    fetch(`${base}${SETTINGS_OF[o.printer ?? ''] ?? 'settings.json'}`).then((r) => r.json()),
   ]);
   const bytes = new Uint8Array(blob);
 
@@ -193,7 +209,7 @@ export async function startHelixScreen(o: HelixOptions): Promise<HelixScreen> {
         // keys typed elsewhere on the page stay there
         SDL_EMSCRIPTEN_KEYBOARD_ELEMENT: `#${o.canvas.id}`,
       });
-      simHost(FS);
+      simHost(FS, o.printer);
       FS.chdir('/helix');
     }],
   });

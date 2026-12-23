@@ -281,7 +281,7 @@ function showScreen(): void {
   if (helixFrame && !helix) helixFrame.style.display = 'none';
   if (stockFrame && !stock) stockFrame.style.display = 'none';
   if (helix) {
-    const src = `/helixscreen/${helixVersion}/${panelSize.w}x${panelSize.h}/`;
+    const src = `/helixscreen/${helixVersion}/${profile.helixPanel ?? `${panelSize.w}x${panelSize.h}`}/`;
     helixFrame = frame(helixFrame, 'HelixScreen', src);
     screenNote.textContent = "The real HelixScreen, on a real Moonraker serving this printer's klippy (server/). ";
     screenNote.append(openLink(src), '.');
@@ -1087,7 +1087,7 @@ async function showHelix(session: KlipperSession) {
   const { startHelixScreen } = await import('./helix/helixscreen');
   try {
     await startHelixScreen({
-      canvas, session,
+      canvas, session, printer: profile.id,
       onLog: (l) => console.log('[helix]', l),
       onStage: (st) => { if (st) klippy?.console(st, 'response'); },
     });
