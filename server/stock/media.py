@@ -2,40 +2,52 @@
 """The stock host's removable media, for the sim's Peripherals card.
 
 A small HTTP service next to standin.py (the page reaches it through the dev
-server's /stock-media/ proxy). It keeps a library of USB sticks in
-STOCK_DIR/media/sticks/ (raw disk images: MBR + one FAT32 partition, as
-usb.sh make makes them), adds files to them (uploaded from the page, or
-taken from a build tree), and plugs one into the running host board or pulls
-it out with usb.sh. A stick that is plugged in is never written here: the
-guest has its FAT mounted.
+server's /stock-media/ proxy). It keeps two libraries of disk images in
+STOCK_DIR/media/: USB sticks (sticks/: MBR + one FAT32 partition, as usb.sh
+make makes them) and microSD cards (cards/: whatever was written to the card).
+It makes them by type, adds files to a stick (uploaded from the page, or
+taken from a build tree), puts one of each into the running host board or
+takes it out, and resets one to the clean state it was made in. Media that
+is in the board is never written here: the guest may have it mounted.
 
-  GET    /media                          the library, the plugged-in stick, the builds,
-                                         the stick types
-  POST   /sticks                         {"name": N, "type": T, "size_mb": 4096}: a new
-                                         stick of type T (default empty), with its files
-  DELETE /sticks/N                       remove a stick from the library
-  POST   /sticks/N/reset                 put stick N back in its clean state: what was
-                                         written to it since (by the printer, an
-                                         installer, the page) is gone
-  POST   /sticks/N/clean                 stick N as it is now becomes its clean state
+KIND is "sticks" or "cards":
+
+  GET    /media                          both libraries, what is in the board, the
+                                         builds, each kind's types and sizes
+  POST   /KIND                           {"name": N, "type": T, "size_mb": S}: a new one
+  DELETE /KIND/N                         remove it from the library
+  POST   /KIND/N/reset                   back to its clean state: what was written to it
+                                         since (by the printer, an installer, the page)
+                                         is gone
+  POST   /KIND/N/clean                   as it is now becomes its clean state
   PUT    /sticks/N/files/F               the request body becomes file F on stick N
   POST   /sticks/N/files/F?build=B       copy build B onto stick N as F
   DELETE /sticks/N/files/F               remove file or folder F from stick N
-  POST   /insert                         {"name": N, "ro": false}: plug stick N in
-  POST   /eject                          pull the stick out
+  POST   /insert                         {"kind": K, "name": N, "ro": false}: put it in
+  POST   /eject                          {"kind": K}: take it out
 
-Builds: files offered without an upload, from KS_STOCK_BUILDS (colon-separated
-paths; default the kiln-os-t1 tree's T1update.zip) when they exist, plus
+Every call answers with what GET /media gives.
+
+Types (TYPES): sticks are empty, or the Kiln OS USB installer's two:
+T1update.zip alone (a backup of the whole eMMC and the settings to the stick:
+16 GB) or with KILN-NO-BACKUP.txt (the settings only: 4 GB). Cards are blank,
+or Kiln OS's first-boot card: flsunt1-sdcard.img.xz written to it as a
+computer writes it (Kiln fits the partition table to the card when it first
+starts). Made from the build there is now. A clean state is a sparse copy
+(KIND/.clean/), the type and build in KIND/.meta/.
+
+Builds: KS_STOCK_BUILDS (colon-separated paths; default the kiln-os-t1 tree's
+T1update.zip and flsunt1-sdcard.img.xz) when they exist, plus
 KILN-NO-BACKUP.txt (empty: the Kiln OS USB installer then makes no backup).
 
-Stick types (TYPES): an empty stick, and the Kiln OS USB installer's two:
-T1update.zip alone (a backup of the whole eMMC and the settings to the stick:
-16 GB) or with KILN-NO-BACKUP.txt (the settings only: 4 GB). Made from the
-build there is now. A stick's clean state is a copy of it as it was made
-(media/sticks/.clean/, sparse), and its type in media/sticks/.meta/.
+The stick goes in through usb.sh (QEMU's monitor; stick.json keeps it in
+over restarts), the card through the monitor's change/eject on the board's
+SD slot (sdcard.json). Both through links with plain names
+(stick-plugged.img, sdcard-in.img): QEMU's option lines can't take spaces or
+commas in a path.
 
 Names: letters, digits, '.', '_', '-' and spaces, at most 64; no path parts.
-Listens on 127.0.0.1:KS_STOCK_MEDIA (7381). Needs mtools and sfdisk.
+Listens on 127.0.0.1:KS_STOCK_MEDIA (7381). Needs mtools, sfdisk and xz.
 
 This file may be distributed under the terms of the GNU GPLv3 license.
 """
@@ -44,6 +56,8 @@ import json
 import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -55,33 +69,52 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 D = os.environ.get("STOCK_DIR") or sys.exit("set STOCK_DIR")
 HERE = os.path.dirname(os.path.realpath(__file__))
 USB_SH = os.path.join(HERE, "usb.sh")
-LIB = os.path.join(D, "media", "sticks")
-TMP = os.path.join(D, "media", "tmp")
-STICK_JSON = os.path.join(D, "stick.json")
+MEDIA = os.path.join(D, "media")
+TMP = os.path.join(MEDIA, "tmp")
 PORT = int(os.environ.get("KS_STOCK_MEDIA", "7381"))
-DEFAULT_BUILDS = "/data/dev/kiln-os-t1/buildroot/output-flsunt1-image/out/T1update.zip"
+OUT = "/data/dev/kiln-os-t1/buildroot/output-flsunt1-image/out/"
+DEFAULT_BUILDS = OUT + "T1update.zip:" + OUT + "flsunt1-sdcard.img.xz"
 BUILDS = [p for p in os.environ.get("KS_STOCK_BUILDS", DEFAULT_BUILDS).split(":") if p]
 EMPTY_BUILDS = ("KILN-NO-BACKUP.txt",)
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$")
 PART = "@@1M"  # usb.sh make: the FAT32 partition starts at 1 MiB
-SIZES_MB = (64, 256, 1024, 4096, 8192, 16384)
-CLEAN = os.path.join(LIB, ".clean")
-META = os.path.join(LIB, ".meta")
-# a type's files: (name on the stick, the build's name; None: an empty file)
-TYPES = [
-    {"id": "empty", "label": "Empty", "size_mb": 4096, "files": [],
-     "note": "An empty FAT32 stick (MBR, one partition), as a computer formats one"},
-    {"id": "kiln-full", "label": "Kiln OS install, full backup", "size_mb": 16384,
-     "files": [("T1update.zip", "T1update.zip")],
-     "note": "T1update.zip: the installer backs up the whole eMMC and the settings to the stick "
-             "(about an hour on a T1), then installs Kiln OS"},
-    {"id": "kiln-settings", "label": "Kiln OS install, settings backup only", "size_mb": 4096,
-     "files": [("T1update.zip", "T1update.zip"), ("KILN-NO-BACKUP.txt", None)],
-     "note": "T1update.zip and KILN-NO-BACKUP.txt: the installer saves only the settings and files "
-             "(printer.cfg, Moonraker's database, G-code, add-ons, Wi-Fi), then installs Kiln OS"},
-]
-# one change at a time: mtools on an image, usb.sh on the monitor
+# the boot ROM's loader at sector 64: Rockchip's idblock (RC4-scrambled) or RKNS
+LOADER_MAGIC = (b"\x3b\x8c\xdc\xfc", b"RKNS")
+# one change at a time: mtools on an image, the monitor
 LOCK = threading.Lock()
+
+# a stick type's files: (name on the stick, the build's name; None: an empty
+# file); a card type's image: the build written to it
+TYPES = {
+    "sticks": [
+        {"id": "empty", "label": "Empty", "size_mb": 4096, "files": [],
+         "note": "An empty FAT32 stick (MBR, one partition), as a computer formats one"},
+        {"id": "kiln-full", "label": "Kiln OS install, full backup", "size_mb": 16384,
+         "files": [("T1update.zip", "T1update.zip")],
+         "note": "T1update.zip: the installer backs up the whole eMMC and the settings to the "
+                 "stick (about an hour on a T1), then installs Kiln OS"},
+        {"id": "kiln-settings", "label": "Kiln OS install, settings backup only", "size_mb": 4096,
+         "files": [("T1update.zip", "T1update.zip"), ("KILN-NO-BACKUP.txt", None)],
+         "note": "T1update.zip and KILN-NO-BACKUP.txt: the installer saves only the settings "
+                 "and files (printer.cfg, Moonraker's database, G-code, add-ons, Wi-Fi), "
+                 "then installs Kiln OS"},
+    ],
+    "cards": [
+        {"id": "blank", "label": "Blank", "size_mb": 16384, "image": None,
+         "note": "A card with nothing on it: the T1's boot ROM finds no loader on it and "
+                 "starts from the eMMC"},
+        {"id": "kiln-first-boot", "label": "Kiln OS first boot", "size_mb": 16384,
+         "image": "flsunt1-sdcard.img.xz",
+         "note": "flsunt1-sdcard.img.xz written to the card, as a computer writes it: the T1 "
+                 "starts Kiln OS from it, and Kiln fits it to the card on its first start"},
+    ],
+}
+SIZES_MB = {"sticks": (64, 256, 1024, 4096, 8192, 16384),
+            # QEMU's SD cards are a power of 2 in size
+            "cards": (8192, 16384, 32768)}
+STATE = {"sticks": "stick.json", "cards": "sdcard.json"}
+LINK = {"sticks": "stick-plugged.img", "cards": "sdcard-in.img"}
+LABEL = {"sticks": "stick", "cards": "card"}
 
 
 class Fail(Exception):
@@ -90,14 +123,32 @@ class Fail(Exception):
         self.status = status
 
 
+def kind_ok(k):
+    if k not in TYPES:
+        raise Fail(404, "no such kind %r" % k)
+    return k
+
+
 def name_ok(n):
     if not n or not NAME.match(n) or n in (".", "..") or n.endswith(" "):
         raise Fail(400, "bad name %r: letters, digits, '.', '_', '-' and spaces, at most 64" % n)
     return n
 
 
-def stick_path(n):
-    return os.path.join(LIB, name_ok(n) + ".img")
+def lib(k):
+    return os.path.join(MEDIA, kind_ok(k))
+
+
+def img_path(k, n):
+    return os.path.join(lib(k), name_ok(n) + ".img")
+
+
+def clean_path(k, n):
+    return os.path.join(lib(k), ".clean", name_ok(n) + ".img")
+
+
+def meta_path(k, n):
+    return os.path.join(lib(k), ".meta", name_ok(n) + ".json")
 
 
 def run(*cmd, **kw):
@@ -107,27 +158,86 @@ def run(*cmd, **kw):
     return r.stdout
 
 
-def plugged():
+def tmpdir():
+    os.makedirs(TMP, exist_ok=True)
+    return TMP
+
+
+def monitor(*cmds):
+    """HMP commands on the host board's monitor; their output."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(10)
     try:
-        with open(STICK_JSON) as f:
+        s.connect(os.path.join(D, "monitor.sock"))
+    except OSError:
+        raise Fail(409, "the host board isn't running")
+
+    def until_prompt():
+        b = b""
+        while not b.endswith(b"(qemu) "):
+            c = s.recv(4096)
+            if not c:
+                break
+            b += c
+        return b.decode(errors="replace")
+    out = []
+    with s:
+        until_prompt()
+        for c in cmds:
+            s.sendall(c.encode() + b"\n")
+            lines = until_prompt().replace("(qemu) ", "").splitlines()
+            out += [x for x in lines[1:] if x.strip()]  # the monitor echoes the command
+    return "\n".join(out)
+
+
+def inserted(k):
+    try:
+        with open(os.path.join(D, STATE[kind_ok(k)])) as f:
             j = json.load(f)
     except (OSError, ValueError):
         return None
     img = os.path.realpath(j.get("image", ""))
-    lib = os.path.realpath(LIB) + os.sep
-    name = os.path.basename(img)[:-4] if img.startswith(lib) and img.endswith(".img") else None
+    base = os.path.realpath(lib(k)) + os.sep
+    name = os.path.basename(img)[:-4] if img.startswith(base) and img.endswith(".img") else None
     return {"name": name, "image": img, "ro": j.get("ro") == "on"}
 
 
-def stick_info(n):
-    img = stick_path(n)
-    st = os.stat(img)
-    files = []
-    free = None
+def not_in(k, n):
+    p = inserted(k)
+    if p and p["name"] == n:
+        raise Fail(409, "%s is in the board: take it out first" % n)
+
+
+def read_meta(k, n):
+    try:
+        with open(meta_path(k, n)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_meta(k, n, meta):
+    os.makedirs(os.path.dirname(meta_path(k, n)), exist_ok=True)
+    with open(meta_path(k, n), "w") as f:
+        json.dump(meta, f)
+
+
+def sparse_copy(src, dst):
+    """src to dst, holes kept (a 16 GB card with 200 MB on it copies 200 MB)."""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + ".part"
+    run("cp", "--sparse=always", src, tmp)
+    os.replace(tmp, dst)
+
+
+# ------------------------------------------------------------ what is on them
+
+def stick_files(img):
+    files, free = [], None
     try:
         out = run("mdir", "-i", img + PART, "-a", "::/")
     except Fail:
-        out = ""
+        return files, free
     # "NAME     EXT      size date  time  long name" (or <DIR>), then totals
     row = re.compile(r"^(\S+)\s+(\S*?)\s+(<DIR>|\d+)\s+\d{4}-\d\d-\d\d\s+\d+:\d\d\s*(.*)$")
     for line in out.splitlines():
@@ -140,43 +250,45 @@ def stick_info(n):
         m = re.search(r"^\s+([\d ]+) bytes free", line)
         if m:
             free = int(m.group(1).replace(" ", ""))
-    meta = read_meta(n)
-    return {"name": n, "size": st.st_size, "mtime": int(st.st_mtime), "files": files, "free": free,
-            "type": meta.get("type"), "made": meta.get("made"), "build": meta.get("build"),
-            "clean": os.path.exists(clean_path(n))}
+    return files, free
 
 
-def clean_path(n):
-    return os.path.join(CLEAN, name_ok(n) + ".img")
+def card_parts(img):
+    """The card's GPT partitions [{name, size}] (none on a blank card), and
+    whether the boot ROM finds a loader on it."""
+    with open(img, "rb") as f:
+        f.seek(64 * 512)
+        loader = f.read(4) in LOADER_MAGIC
+        f.seek(512)
+        h = f.read(92)
+        if h[:8] != b"EFI PART":
+            return [], loader
+        lba, count, esize = struct.unpack_from("<QII", h, 72)
+        f.seek(lba * 512)
+        table = f.read(count * esize)
+    parts = []
+    for i in range(count):
+        e = table[i * esize:(i + 1) * esize]
+        if e[:16] == b"\0" * 16:
+            continue
+        first, last = struct.unpack_from("<QQ", e, 32)
+        parts.append({"name": e[56:128].decode("utf-16-le", "replace").rstrip("\0") or "p%d" % (i + 1),
+                      "size": (last - first + 1) * 512})
+    return parts, loader
 
 
-def read_meta(n):
-    try:
-        with open(os.path.join(META, name_ok(n) + ".json")) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def write_meta(n, meta):
-    os.makedirs(META, exist_ok=True)
-    with open(os.path.join(META, name_ok(n) + ".json"), "w") as f:
-        json.dump(meta, f)
-
-
-def sparse_copy(src, dst):
-    """src to dst, holes kept (a 16 GB stick with 80 MB on it copies 80 MB)."""
-    tmp = dst + ".part"
-    run("cp", "--sparse=always", src, tmp)
-    os.replace(tmp, dst)
-
-
-def types():
-    have = {b["name"] for b in builds()}
-    return [{"id": t["id"], "label": t["label"], "size_mb": t["size_mb"], "note": t["note"],
-             "files": [f for f, _ in t["files"]],
-             "missing": [b for _, b in t["files"] if b and b not in have]}
-            for t in TYPES]
+def info(k, n):
+    img = img_path(k, n)
+    st = os.stat(img)
+    meta = read_meta(k, n)
+    out = {"name": n, "size": st.st_size, "used": st.st_blocks * 512, "mtime": int(st.st_mtime),
+           "type": meta.get("type"), "made": meta.get("made"), "build": meta.get("build"),
+           "clean": os.path.exists(clean_path(k, n))}
+    if k == "sticks":
+        out["files"], out["free"] = stick_files(img)
+    else:
+        out["parts"], out["loader"] = card_parts(img)
+    return out
 
 
 def builds():
@@ -187,95 +299,174 @@ def builds():
     return out
 
 
+def build_source(bid):
+    for b in builds():
+        if b["id"] == bid:
+            return None if bid in EMPTY_BUILDS else BUILDS[int(bid)]
+    raise Fail(404, "no build %s" % bid)
+
+
+def type_needs(t):
+    return [b for _, b in t.get("files", []) if b] + ([t["image"]] if t.get("image") else [])
+
+
+def types(k):
+    have = {b["name"] for b in builds()}
+    return [{"id": t["id"], "label": t["label"], "size_mb": t["size_mb"], "note": t["note"],
+             "files": [f for f, _ in t.get("files", [])],
+             "missing": [b for b in type_needs(t) if b not in have]}
+            for t in TYPES[k]]
+
+
 def library():
-    os.makedirs(LIB, exist_ok=True)
-    names = sorted(f[:-4] for f in os.listdir(LIB) if f.endswith(".img") and NAME.match(f[:-4]))
-    return {"sticks": [stick_info(n) for n in names], "plugged": plugged(),
-            "builds": builds(), "sizes_mb": SIZES_MB, "types": types(),
-            "board": os.path.exists(os.path.join(D, "monitor.sock"))}
+    out = {"builds": builds(), "board": os.path.exists(os.path.join(D, "monitor.sock")),
+           "kinds": {}}
+    for k in TYPES:
+        os.makedirs(lib(k), exist_ok=True)
+        names = sorted(f[:-4] for f in os.listdir(lib(k)) if f.endswith(".img") and NAME.match(f[:-4]))
+        out["kinds"][k] = {"items": [info(k, n) for n in names], "inserted": inserted(k),
+                           "types": types(k), "sizes_mb": SIZES_MB[k]}
+    return out
 
 
-def not_plugged(n):
-    p = plugged()
-    if p and p["name"] == n:
-        raise Fail(409, "%s is plugged in: eject it first" % n)
+# ------------------------------------------------------------ changes
 
-
-def new_stick(n, size_mb, type_id="empty"):
-    img = stick_path(n)
-    t = next((t for t in TYPES if t["id"] == type_id), None)
+def make(k, n, size_mb, type_id):
+    img = img_path(k, n)
+    t = next((t for t in TYPES[k] if t["id"] == type_id), None)
     if t is None:
-        raise Fail(400, "no stick type %s" % type_id)
+        raise Fail(400, "no %s type %s" % (LABEL[k], type_id))
     size_mb = size_mb or t["size_mb"]
-    if size_mb not in SIZES_MB:
-        raise Fail(400, "size_mb: one of %s" % (SIZES_MB,))
+    if size_mb not in SIZES_MB[k]:
+        raise Fail(400, "size_mb: one of %s" % (SIZES_MB[k],))
     if os.path.exists(img):
         raise Fail(409, "%s exists" % n)
     by_name = {b["name"]: b for b in builds()}
-    missing = [b for _, b in t["files"] if b and b not in by_name]
+    missing = [b for b in type_needs(t) if b not in by_name]
     if missing:
         raise Fail(409, "no %s to put on it (KS_STOCK_BUILDS)" % ", ".join(missing))
-    os.makedirs(LIB, exist_ok=True)
+    os.makedirs(lib(k), exist_ok=True)
+    used = {}
     try:
-        run(USB_SH, "make", img, str(size_mb), env=dict(os.environ, STOCK_DIR=D))
-        used = {}
-        for fn, b in t["files"]:
-            if b is None:
-                with tempfile.NamedTemporaryFile(dir=tmpdir()) as e:
-                    run("mcopy", "-o", "-i", img + PART, e.name, "::/" + fn)
-            else:
-                src = build_source(by_name[b]["id"])
-                run("mcopy", "-o", "-i", img + PART, src, "::/" + fn)
-                used[fn] = {"build": src, "mtime": int(os.path.getmtime(src))}
-        os.makedirs(CLEAN, exist_ok=True)
-        sparse_copy(img, clean_path(n))
-        write_meta(n, {"type": t["id"], "made": int(time.time()), "build": used})
+        if k == "sticks":
+            run(USB_SH, "make", img, str(size_mb), env=dict(os.environ, STOCK_DIR=D))
+            for fn, b in t["files"]:
+                if b is None:
+                    with tempfile.NamedTemporaryFile(dir=tmpdir()) as e:
+                        run("mcopy", "-o", "-i", img + PART, e.name, "::/" + fn)
+                else:
+                    src = build_source(by_name[b]["id"])
+                    run("mcopy", "-o", "-i", img + PART, src, "::/" + fn)
+                    used[fn] = {"build": src, "mtime": int(os.path.getmtime(src))}
+        else:
+            with open(img, "wb") as f:
+                f.truncate(size_mb << 20)
+            if t["image"]:
+                src = build_source(by_name[t["image"]]["id"])
+                write_image(src, img, size_mb << 20)
+                used[t["image"]] = {"build": src, "mtime": int(os.path.getmtime(src))}
+        sparse_copy(img, clean_path(k, n))
+        write_meta(k, n, {"type": t["id"], "made": int(time.time()), "build": used})
     except Fail:
-        for f in (img, clean_path(n)):
+        for f in (img, clean_path(k, n)):
             if os.path.exists(f):
                 os.unlink(f)
         raise
 
 
-def reset_stick(n):
-    img, clean = stick_path(n), clean_path(n)
-    not_plugged(n)
-    if not os.path.exists(clean):
-        raise Fail(409, "%s has no clean state: save one first" % n)
-    sparse_copy(clean, img)
+def write_image(src, img, size):
+    """src (an .img, or .img.xz/.gz) onto img from its start, zeros left as
+    holes, as a computer writes a card image."""
+    cat = {".xz": ["xz", "-dc"], ".gz": ["gzip", "-dc"]}.get(os.path.splitext(src)[1], ["cat"])
+    with open(img, "r+b") as out:
+        p = subprocess.Popen(cat + [src], stdout=subprocess.PIPE)
+        pos = 0
+        while True:
+            c = p.stdout.read(1 << 20)
+            if not c:
+                break
+            if pos + len(c) > size:
+                p.kill()
+                raise Fail(409, "%s is bigger than the card" % os.path.basename(src))
+            if c.count(0) != len(c):
+                out.seek(pos)
+                out.write(c)
+            pos += len(c)
+        if p.wait():
+            raise Fail(500, "couldn't unpack %s" % os.path.basename(src))
 
 
-def save_clean(n):
-    img = stick_path(n)
+def remove(k, n):
+    img = img_path(k, n)
+    not_in(k, n)
     if not os.path.exists(img):
-        raise Fail(404, "no stick %s" % n)
-    not_plugged(n)
-    os.makedirs(CLEAN, exist_ok=True)
-    sparse_copy(img, clean_path(n))
+        raise Fail(404, "no %s %s" % (LABEL[k], n))
+    for f in (img, clean_path(k, n), meta_path(k, n)):
+        if os.path.exists(f):
+            os.unlink(f)
 
 
-def tmpdir():
-    os.makedirs(TMP, exist_ok=True)
-    return TMP
+def reset(k, n):
+    not_in(k, n)
+    if not os.path.exists(clean_path(k, n)):
+        raise Fail(409, "%s has no clean state: save one first" % n)
+    sparse_copy(clean_path(k, n), img_path(k, n))
+
+
+def save_clean(k, n):
+    if not os.path.exists(img_path(k, n)):
+        raise Fail(404, "no %s %s" % (LABEL[k], n))
+    not_in(k, n)
+    sparse_copy(img_path(k, n), clean_path(k, n))
 
 
 def put_file(n, fn, src):
-    img = stick_path(n)
+    img = img_path("sticks", n)
     name_ok(fn)
     if not os.path.exists(img):
         raise Fail(404, "no stick %s" % n)
-    not_plugged(n)
+    not_in("sticks", n)
     run("mcopy", "-o", "-i", img + PART, src, "::/" + fn)
 
 
-def build_source(bid):
-    for b in builds():
-        if b["id"] == bid:
-            if bid in EMPTY_BUILDS:
-                return None
-            return BUILDS[int(bid)]
-    raise Fail(404, "no build %s" % bid)
+def insert(k, n, ro):
+    img = img_path(k, n)
+    if not os.path.exists(img):
+        raise Fail(404, "no %s %s" % (LABEL[k], n))
+    if inserted(k):
+        raise Fail(409, "a %s is in: take it out first" % LABEL[k])
+    if not os.path.exists(os.path.join(D, "monitor.sock")):
+        raise Fail(409, "the host board isn't running")
+    if k == "sticks":
+        run(*([USB_SH, "insert", img] + (["ro"] if ro else [])), env=dict(os.environ, STOCK_DIR=D))
+        return
+    link = os.path.join(D, LINK[k])
+    if os.path.lexists(link):
+        os.unlink(link)
+    os.symlink(img, link)
+    out = monitor("change sdcard %s raw %s" % (link, "read-only" if ro else "read-write"))
+    if out.strip():
+        os.unlink(link)
+        raise Fail(500, out.strip())
+    with open(os.path.join(D, STATE[k]), "w") as f:
+        json.dump({"image": img, "ro": "on" if ro else "off"}, f)
 
+
+def eject(k):
+    if not inserted(k):
+        return
+    if k == "sticks":
+        run(USB_SH, "eject", env=dict(os.environ, STOCK_DIR=D))
+        return
+    os.unlink(os.path.join(D, STATE[k]))
+    try:
+        monitor("eject -f sdcard")
+    finally:
+        if os.path.lexists(os.path.join(D, LINK[k])):
+            os.unlink(os.path.join(D, LINK[k]))
+
+
+# ------------------------------------------------------------ HTTP
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "kiln-sim-stock-media"
@@ -301,16 +492,12 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise Fail(400, "not JSON")
 
-    def route(self):
-        u = urllib.parse.urlsplit(self.path)
-        parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/") if p]
-        query = urllib.parse.parse_qs(u.query)
-        return parts, query
-
     def handle_any(self, method):
         try:
-            parts, query = self.route()
-            self.reply(200, self.dispatch(method, parts, query))
+            u = urllib.parse.urlsplit(self.path)
+            parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/") if p]
+            self.dispatch(method, parts, urllib.parse.parse_qs(u.query))
+            self.reply(200, library())
         except Fail as e:
             self.reply(e.status, {"error": str(e)})
         except Exception as e:  # noqa: BLE001 - the page shows it
@@ -318,80 +505,62 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method, parts, query):
         if method == "GET" and parts == ["media"]:
-            return library()
-        if method == "POST" and parts == ["sticks"]:
+            return
+        if method == "POST" and parts in (["insert"], ["eject"]):
+            j = self.body_json()
+            k = kind_ok(str(j.get("kind") or "sticks"))
+            with LOCK:
+                if parts == ["insert"]:
+                    insert(k, str(j.get("name", "")), bool(j.get("ro")))
+                else:
+                    eject(k)
+            return
+        if not parts or parts[0] not in TYPES:
+            raise Fail(404, "no such call")
+        k = parts[0]
+        if method == "POST" and len(parts) == 1:
             j = self.body_json()
             with LOCK:
-                new_stick(str(j.get("name", "")), int(j.get("size_mb") or 0),
-                          str(j.get("type") or "empty"))
-            return library()
-        if len(parts) == 2 and parts[0] == "sticks" and method == "DELETE":
+                make(k, str(j.get("name", "")), int(j.get("size_mb") or 0),
+                     str(j.get("type") or TYPES[k][0]["id"]))
+            return
+        if len(parts) == 2 and method == "DELETE":
             with LOCK:
-                img = stick_path(parts[1])
-                not_plugged(parts[1])
-                if not os.path.exists(img):
-                    raise Fail(404, "no stick %s" % parts[1])
-                os.unlink(img)
-                for f in (clean_path(parts[1]), os.path.join(META, parts[1] + ".json")):
-                    if os.path.exists(f):
-                        os.unlink(f)
-            return library()
-        if len(parts) == 3 and parts[0] == "sticks" and method == "POST" and parts[2] in ("reset", "clean"):
+                remove(k, parts[1])
+            return
+        if len(parts) == 3 and method == "POST" and parts[2] in ("reset", "clean"):
             with LOCK:
-                (reset_stick if parts[2] == "reset" else save_clean)(parts[1])
-            return library()
-        if len(parts) == 4 and parts[0] == "sticks" and parts[2] == "files":
+                (reset if parts[2] == "reset" else save_clean)(k, parts[1])
+            return
+        if k == "sticks" and len(parts) == 4 and parts[2] == "files":
             n, fn = parts[1], parts[3]
             if method == "PUT":
                 self.upload(n, fn)
-                return library()
+                return
             if method == "POST":
-                bid = (query.get("build") or [""])[0]
                 with LOCK:
-                    src = build_source(bid)
+                    src = build_source((query.get("build") or [""])[0])
                     if src is None:
-                        with tempfile.NamedTemporaryFile(dir=self.tmpdir()) as t:
+                        with tempfile.NamedTemporaryFile(dir=tmpdir()) as t:
                             put_file(n, fn, t.name)
                     else:
                         put_file(n, fn, src)
-                return library()
+                return
             if method == "DELETE":
                 with LOCK:
-                    img = stick_path(n)
+                    img = img_path(k, n)
                     name_ok(fn)
-                    not_plugged(n)
+                    not_in(k, n)
                     try:
                         run("mdel", "-i", img + PART, "::/" + fn)
                     except Fail:  # a folder (the Kiln installer leaves one)
                         run("mdeltree", "-i", img + PART, "::/" + fn)
-                return library()
-        if method == "POST" and parts == ["insert"]:
-            j = self.body_json()
-            with LOCK:
-                img = stick_path(str(j.get("name", "")))
-                if not os.path.exists(img):
-                    raise Fail(404, "no stick %s" % j.get("name"))
-                if plugged():
-                    raise Fail(409, "a stick is plugged in: eject it first")
-                if not os.path.exists(os.path.join(D, "monitor.sock")):
-                    raise Fail(409, "the host board isn't running")
-                args = [USB_SH, "insert", img] + (["ro"] if j.get("ro") else [])
-                run(*args, env=dict(os.environ, STOCK_DIR=D))
-            return library()
-        if method == "POST" and parts == ["eject"]:
-            with LOCK:
-                if plugged():
-                    run(USB_SH, "eject", env=dict(os.environ, STOCK_DIR=D))
-            return library()
+                return
         raise Fail(404, "no such call")
-
-    def tmpdir(self):
-        os.makedirs(TMP, exist_ok=True)
-        return TMP
 
     def upload(self, n, fn):
         name_ok(fn)
-        img = stick_path(n)
+        img = img_path("sticks", n)
         if not os.path.exists(img):
             raise Fail(404, "no stick %s" % n)
         length = int(self.headers.get("Content-Length") or -1)
@@ -399,7 +568,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Fail(411, "Content-Length needed")
         if length > os.path.getsize(img):
             raise Fail(413, "bigger than the stick")
-        with tempfile.NamedTemporaryFile(dir=self.tmpdir()) as t:
+        with tempfile.NamedTemporaryFile(dir=tmpdir()) as t:
             left = length
             while left:
                 c = self.rfile.read(min(left, 1 << 20))
@@ -425,10 +594,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    os.makedirs(LIB, exist_ok=True)
+    for k in TYPES:
+        os.makedirs(lib(k), exist_ok=True)
     shutil.rmtree(TMP, ignore_errors=True)
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    sys.stderr.write("media: %s on 127.0.0.1:%d\n" % (LIB, PORT))
+    sys.stderr.write("media: %s on 127.0.0.1:%d\n" % (MEDIA, PORT))
     srv.serve_forever()
 
 

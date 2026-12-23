@@ -71,6 +71,8 @@ UBOOT_ENV = {
     "ramdisk_addr_r": "0x0a200000", "fdt_addr_r": "0x08300000",
 }
 KILN_UBOOT_MARK = b"load ${devtype} ${devnum}:4 0x0a000000 boot.scr"
+# the boot ROM's loader at sector 64: Rockchip's idblock (RC4-scrambled) or RKNS
+LOADER_MAGIC = (b"\x3b\x8c\xdc\xfc", b"RKNS")
 VIRT_ARGS = "console=ttyAMA0 video=Virtual-1:480x272 fbcon=map:9 net.ifnames=0"
 
 
@@ -85,15 +87,18 @@ class BootFailed(Exception):
 # ---------------------------------------------------------------- the disk
 
 class Disk:
-    """The eMMC image (raw) and its GPT."""
+    """A disk image (raw): the eMMC or the microSD card, and its GPT. A card
+    may have none (blank)."""
 
-    def __init__(self, path):
+    def __init__(self, path, what="the eMMC"):
         self.f = open(path, "r+b")
         self.size = os.fstat(self.f.fileno()).st_size
         self.parts = {}
         hdr = self.read(512, 92)
         if hdr[:8] != b"EFI PART":
-            raise BootFailed("the eMMC has no GPT")
+            if what == "the eMMC":
+                raise BootFailed("the eMMC has no GPT")
+            return
         lba, n, esz = struct.unpack_from("<QII", hdr, 72)
         ents = self.read(lba * 512, n * esz)
         for i in range(n):
@@ -402,8 +407,11 @@ def tokenize(text):
 
 
 class Hush:
-    def __init__(self, disk, wdt_flag):
-        self.disk, self.env, self.mem = disk, dict(UBOOT_ENV), Memory()
+    def __init__(self, disks, devnum, wdt_flag):
+        # {U-Boot's mmc number: Disk}: 0 the eMMC, 1 the microSD card
+        self.disks, self.env, self.mem = disks, dict(UBOOT_ENV), Memory()
+        self.env["devnum"] = str(devnum)
+        self.cur = devnum
         self.fdts = {}
         self.fdt = None
         self.wdt = wdt_flag
@@ -597,27 +605,40 @@ class Hush:
         return 0 if r != neg else 1
 
     def dev_part(self, dev, dp):
+        """(Disk, partition number) of "mmc D:P"."""
         if dev != "mmc":
             raise ValueError("only mmc is there")
         d, _, p = dp.partition(":")
-        if d != "0":
+        disk = self.disks.get(int(d or "0", 16))
+        if disk is None:
             raise ValueError("no mmc %s" % d)
-        return int(p or "1")
+        return disk, int(p or "1", 16)
 
     def file(self, dev, dp, path):
-        return self.disk.file(self.dev_part(dev, dp), path)
+        try:
+            disk, n = self.dev_part(dev, dp)
+        except ValueError:
+            return None
+        return disk.file(n, path)
 
     def c_mmc(self, a):
         if a[0] == "dev":
-            return 0 if a[1:] in ([], ["0"]) else 1
+            if not a[1:]:
+                return 0
+            n = int(a[1], 16)
+            if n not in self.disks:
+                return 1
+            self.cur = n
+            return 0
         if a[0] in ("read", "write"):
+            disk = self.disks[self.cur]
             addr, blk, cnt = (int(x, 16) for x in a[1:4])
-            if (blk + cnt) * 512 > self.disk.size:
+            if (blk + cnt) * 512 > disk.size:
                 return 1
             if a[0] == "read":
-                self.mem.write_fast(addr, self.disk.read(blk * 512, cnt * 512))
+                self.mem.write_fast(addr, disk.read(blk * 512, cnt * 512))
             else:
-                self.disk.write(blk * 512, self.mem.read(addr, cnt * 512))
+                disk.write(blk * 512, self.mem.read(addr, cnt * 512))
             return 0
         raise ValueError("mmc %s: not handled" % a[0])
 
@@ -676,8 +697,8 @@ class Hush:
 
     def c_part(self, a):
         if a[0] == "uuid":
-            n = self.dev_part(a[1], a[2])
-            uuid = self.disk.part(n)["uuid"]
+            disk, n = self.dev_part(a[1], a[2])
+            uuid = disk.part(n)["uuid"]
             if len(a) > 3:
                 self.env[a[3]] = uuid
             else:
@@ -813,8 +834,26 @@ def kiln_uboot(disk):
     return False
 
 
-def boot_loader(disk, mode_word):
-    """What Rockchip's U-Boot (FLSun's or Kiln OS's) would start now."""
+def has_loader(disk):
+    """The boot ROM's test: Rockchip's idblock at sector 64."""
+    return disk is not None and disk.read(64 * 512, 4) in LOADER_MAGIC
+
+
+def boot_loader(emmc, card, mode_word):
+    """What the T1 would start now: the boot ROM tries the microSD card
+    before the eMMC, and starts the first with a loader on it. That loader's
+    U-Boot (FLSun's or Kiln OS's) then works on mmc 1, the card, when the
+    card holds a Rockchip image (rkimg_bootdev), else on mmc 0, the eMMC."""
+    disks = {0: emmc}
+    if card is not None:
+        disks[1] = card
+    if has_loader(card):
+        log("boot ROM: the microSD card has a loader: starting from the card")
+        disk, devnum = card, 1
+    else:
+        if card is not None:
+            log("boot ROM: no loader on the microSD card: starting from the eMMC")
+        disk, devnum = emmc, 0
     mode = "normal"
     if mode_word == BOOT_RECOVERY:
         mode = "recovery"
@@ -827,18 +866,17 @@ def boot_loader(disk, mode_word):
         if bcb.startswith(b"boot-recovery"):
             mode = "recovery"
             log("misc: boot-recovery")
-    if mode == "recovery":
-        b = boot_fit(disk, "recovery", "recovery")
-        if b:
-            return b
-        log("no recovery to start: a normal start")
+    # Kiln OS's U-Boot runs p4's boot.scr before anything else (its
+    # bootcmd: the script, then boot_fit and boot_android, which look at the
+    # reboot mode); FLSun's goes by the reboot mode
     if kiln_uboot(disk):
         log("uboot partition: Kiln OS's U-Boot (runs p4 boot.scr first)")
         wdt = [False]
-        sh = Hush(disk, wdt)
+        sh = Hush(disks, devnum, wdt)
+        dp = "%d:4" % devnum
         try:
-            if sh.c_test(["-e", "mmc", "0:4", "boot.scr"]) == 0 and \
-                    sh.c_load(["mmc", "0:4", "0x0a000000", "boot.scr"]) == 0:
+            if sh.c_test(["-e", "mmc", dp, "boot.scr"]) == 0 and \
+                    sh.c_load(["mmc", dp, "0x0a000000", "boot.scr"]) == 0:
                 sh.c_source(["0x0a000000"])
         except Booted as b:
             if b.boot.wdt:
@@ -847,6 +885,11 @@ def boot_loader(disk, mode_word):
             return b.boot
     else:
         log("uboot partition: FLSun's U-Boot")
+    if mode == "recovery":
+        b = boot_fit(disk, "recovery", "recovery")
+        if b:
+            return b
+        log("no recovery to start: a normal start")
     b = boot_fit(disk, "boot", "normal")
     if b:
         return b
@@ -930,6 +973,16 @@ def qemu_args(boot, dtb, initrd_path):
          "-qmp", "unix:qmp.sock,server=on,wait=off"]
     if initrd_path:
         a += ["-initrd", initrd_path]
+    card = card_state()
+    link = os.path.join(D, "sdcard-in.img")
+    if os.path.lexists(link):
+        os.unlink(link)
+    drive = "if=none,id=sdcard"
+    if card:
+        # through a link with a plain name, as the stick
+        os.symlink(card["image"], link)
+        drive += ",file=%s,format=raw,readonly=%s" % (link, card["ro"])
+    a += ["-device", "sdhci-pci,id=sdslot,addr=0x9", "-drive", drive, "-device", "sd-card,drive=sdcard"]
     stick = stick_state()
     if stick:
         # through a link with a plain name: -drive can't take commas in a path
@@ -940,6 +993,16 @@ def qemu_args(boot, dtb, initrd_path):
         a += ["-drive", "file=%s,if=none,id=stick,format=raw,readonly=%s" % (link, stick["ro"]),
               "-device", "usb-storage,bus=xhci.0,drive=stick,id=stick,removable=on"]
     return a
+
+
+def card_state():
+    """The microSD card in the slot (media.py writes sdcard.json)."""
+    try:
+        with open(os.path.join(D, "sdcard.json")) as f:
+            s = json.load(f)
+        return s if os.path.exists(s["image"]) else None
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def stick_state():
@@ -1050,10 +1113,14 @@ def main():
     try:
         while not stopping:
             disk = Disk(DISK)
+            c = card_state()
+            card = Disk(c["image"], "the card") if c else None
             try:
-                boot = boot_loader(disk, word)
+                boot = boot_loader(disk, card, word)
             finally:
                 disk.close()
+                if card:
+                    card.close()
             reason, word = run_once(boot, dtb, mcu)
             log("the printer stopped: %s (reboot mode 0x%x)" % (reason, word))
             if reason not in ("guest-reset", "host-qmp-system-reset", "guest-panic"):

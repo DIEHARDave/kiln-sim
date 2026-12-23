@@ -14,6 +14,7 @@ QEMU virt board (Cortex-A7, 2 cores, 768 MB) ── virtio-gpu 480x272 = /dev/fb
                                               ── user network: :7380 web, :7322 ssh, :7325 Moonraker
                                               ── USB serial ── TCP :7390 ── kiln-flsun-t1 (the mainboard)
                                               ── USB stick (usb.sh, hotplugged through the QEMU monitor)
+                                              ── microSD slot (sdhci + sd-card, cards changed through the monitor)
                                               ── eMMC (sdhci + emmc), watchdog (i6300esb), reboot-mode register
 DeltaKit Remote Screen (in the guest, /screen/) ── /stock-host/screen/ (the page's server) ── iframe in the bezel
 ```
@@ -119,7 +120,8 @@ can't take spaces or commas in a path.
 
 ### From the page
 
-The Peripherals card has the same as a **USB stick** row, through
+The Peripherals card has the same as a **USB stick** row, and a
+**microSD card** row (see below), through
 `media.py` (`/stock-media/` on the dev server, port `KS_STOCK_MEDIA`,
 7381):
 
@@ -140,6 +142,13 @@ STOCK_DIR=/data/dev/flsun-stock-sim server/stock/media.py
   an installer wrote to it (backups, logs) is erased. **Save as clean** makes
   the stick as it is now the state Reset goes back to. Clean states are
   sparse copies in `media/sticks/.clean/`.
+- Cards the same way, in `media/cards/`: **Blank**, or **Kiln OS first
+  boot** (`flsunt1-sdcard.img.xz` written to it, as a computer writes it; 8,
+  16 or 32 GB: QEMU's SD cards are a power of 2). **Put in** / **Take out**
+  through the monitor (`change sdcard`, `eject -f sdcard`; `sdcard.json`
+  keeps it in over restarts); **lock switch** is the card's write protect.
+  The row shows whether the boot ROM finds a loader on the card, and its
+  partitions.
 
 A user service runs it on ai-apps (`kiln-sim-stock-media`). The image stays a
 plain disk image: mtools reads it back (`mdir -i stick.img@@1M ::`) once it is
@@ -148,18 +157,29 @@ ejected.
 ## Updates and recovery
 
 `standin.py` runs the board and does what the T1's boot chain would do at
-every start, reading `run.img` as the T1 reads its eMMC:
+every start, reading `run.img` as the T1 reads its eMMC, and the microSD
+card in the slot:
 
-1. Recovery: the reboot-mode register says recovery (`reboot recovery`
+1. The boot ROM: the RV1109's tries the card before the eMMC. A card with
+   Rockchip's loader at sector 64 starts the printer (Kiln OS's first-boot
+   card); a blank card doesn't, and the eMMC does. That loader's U-Boot
+   works on mmc 1 (the card) when the card holds a Rockchip image, else on
+   mmc 0 (the eMMC), as Rockchip's `rkimg_bootdev`.
+2. Kiln OS's U-Boot in `uboot` (p1): run `boot.scr` from p4 first (its
+   `bootcmd`), with a small hush interpreter (`setenv`, `test`, `if`, `mmc`,
+   `mw`, `env import`, `load`, `part uuid`, `fdt`, `source`, `bootz`). Slot
+   state is read from misc as Kiln's U-Boot reads it.
+3. Recovery: the reboot-mode register says recovery (`reboot recovery`
    writes `0x5242C303` through the kernel's `syscon-reboot-mode`, at
    `0x6FFFF000`), or misc holds a `boot-recovery` message: start the
-   `recovery` partition's FIT.
-2. Kiln OS's U-Boot in `uboot` (p1): run `boot.scr` from p4 with a small
-   hush interpreter (`setenv`, `test`, `if`, `mmc`, `mw`, `env import`,
-   `load`, `part uuid`, `fdt`, `source`, `bootz`). Slot state is read from
-   misc as Kiln's U-Boot reads it. A script that arms the SoC watchdog arms
-   the board's `i6300esb`.
-3. Otherwise the `boot` partition's FIT.
+   `recovery` partition's FIT. So with a Kiln OS card in the slot, a
+   `reboot recovery` starts Kiln OS from the card, not FLSun's recovery.
+4. Otherwise the `boot` partition's FIT.
+
+In Linux the eMMC is `mmcblk0` and the card `mmcblk1` (the card's
+controller is after the eMMC's), as Kiln OS's kernel names them on a T1.
+FLSun's kernel isn't run, so how it names them with a card in is not
+modelled.
 
 The kernel each choice would start is replaced by the virt kernel. Its
 bootargs (the FIT's resource device tree, or the script's `fdt set`) and its
