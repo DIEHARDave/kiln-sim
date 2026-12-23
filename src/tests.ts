@@ -14,6 +14,7 @@ export interface TestPage {
   powerOff: boolean;        // this page came up unplugged
   cut(): Promise<void>;     // pull the plug (the page reloads)
   plugIn(): void;           // the power back (the page reloads)
+  center: [number, number]; // the bed's middle, where the square goes
 }
 
 interface Run {
@@ -54,14 +55,15 @@ async function klippyReady(): Promise<boolean> {
 
 // A small print: a 20 mm square, a few walls, layer by layer, with what
 // slicers put in (the object for Kiln's print-area mesh, the layer count)
-function squareGcode(layers: number): string {
+function squareGcode(layers: number, [cx, cy]: [number, number]): string {
   const h = 0.2, w = 0.45, size = 20, walls = 3;
+  const at = (x: number, y: number) => `X${+(cx + x).toFixed(3)} Y${+(cy + y).toFixed(3)}`;
   const e = (len: number) => (len * h * w / (Math.PI * 0.875 * 0.875)).toFixed(5);
   const out = [
     '; kiln-sim test: a 20 mm square',
     `; total layer number: ${layers}`,
     `; max_z_height: ${(layers * h).toFixed(2)}`,
-    `EXCLUDE_OBJECT_DEFINE NAME=square CENTER=0,0 POLYGON=[[-10,-10],[10,-10],[10,10],[-10,10],[-10,-10]]`,
+    `EXCLUDE_OBJECT_DEFINE NAME=square CENTER=${cx},${cy} POLYGON=${JSON.stringify([[-10, -10], [10, -10], [10, 10], [-10, 10], [-10, -10]].map(([x, y]) => [cx + x, cy + y]))}`,
     'PRINT_START BED=35 EXTRUDER=210 MATERIAL=PLA',
     `SET_PRINT_STATS_INFO TOTAL_LAYER=${layers}`,
     'M83',
@@ -71,9 +73,9 @@ function squareGcode(layers: number): string {
     out.push(';LAYER_CHANGE', `;Z:${z}`, `G1 Z${z} F600`, `SET_PRINT_STATS_INFO CURRENT_LAYER=${l}`, 'EXCLUDE_OBJECT_START NAME=square');
     for (let k = 0; k < walls; k++) {
       const s = size / 2 - k * w;
-      out.push(`G1 X${-s} Y${-s} F6000`);
+      out.push(`G1 ${at(-s, -s)} F6000`);
       for (const [x, y] of [[s, -s], [s, s], [-s, s], [-s, -s]])
-        out.push(`G1 X${x} Y${y} E${e(2 * s)} F2400`);
+        out.push(`G1 ${at(x, y)} E${e(2 * s)} F2400`);
     }
     out.push('EXCLUDE_OBJECT_END NAME=square');
   }
@@ -103,7 +105,7 @@ function tests(page: TestPage): Test[] {
     steps: {
       upload: { timeout: 60, async run(r) {
         if (!(await klippyReady())) return null;
-        await upload('kiln_sim_test.gcode', squareGcode(10));
+        await upload('kiln_sim_test.gcode', squareGcode(10, page.center));
         r.log.push('Uploaded kiln_sim_test.gcode, printing');
         return 'done';
       } },
@@ -123,7 +125,7 @@ function tests(page: TestPage): Test[] {
     steps: {
       upload: { timeout: 60, async run(r) {
         if (!(await klippyReady())) return null;
-        await upload('kiln_sim_power_test.gcode', squareGcode(8));
+        await upload('kiln_sim_power_test.gcode', squareGcode(8, page.center));
         r.log.push('Uploaded kiln_sim_power_test.gcode, printing');
         return 'layer';
       } },

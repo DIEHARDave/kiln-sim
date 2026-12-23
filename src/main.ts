@@ -15,7 +15,7 @@ import './panel/panel.css';
 import { Panel, fmtSpeed } from './panel/panel';
 import { SimMoonraker } from './sim/moonraker';
 import { SimPrinter } from './sim/printer';
-import { BOARD_PROFILES, PROFILES, PrinterProfile } from './sim/profiles';
+import { BOARD_PROFILES, PROFILES, PrinterProfile, bedCenter } from './sim/profiles';
 import { calibrationCube, spiralVase } from './sim/samples';
 import { MotorLab, plannedMotion, type MotionSource } from './motor/motorlab';
 import { pointAt } from './emu/headpath.js';
@@ -39,8 +39,7 @@ const SPEEDS = [1, 5, 20, 100];
 
 function makePrinter(profile: PrinterProfile): SimPrinter {
   const p = new SimPrinter(profile);
-  const cx = (Math.max(0, profile.min[0]) + profile.max[0]) / 2;
-  const cy = (Math.max(0, profile.min[1]) + profile.max[1]) / 2;
+  const [cx, cy] = bedCenter(profile);
   p.addFile('calibration_cube_20mm.gcode', calibrationCube(cx, cy, 20, 20));
   p.addFile('spiral_vase.gcode', spiralVase(cx, cy, 25, 60));
   p.addFile('quick_cube_10mm.gcode', calibrationCube(cx, cy, 10, 3));
@@ -577,7 +576,7 @@ const loadCard = emulated ? cards.add('hostload', 'Host load', ICONS.load) : nul
 // console and HelixScreen show them; on server/'s Moonraker
 if (emulated && !klipperEngine) {
   const testCard = cards.add('tests', 'Tests', ICONS.tests);
-  const page = { printer: powerKey, powerOff, cut: pullThePlug, plugIn: plugBackIn };
+  const page = { printer: powerKey, powerOff, cut: pullThePlug, plugIn: plugBackIn, center: bedCenter(profile) };
   if (powerOff) testsCard(testCard, page);
   else void serverReady.then((on) => {
     if (on) testsCard(testCard, page);
@@ -1033,8 +1032,7 @@ if (klipperEngine && emu && klippy && !reloading && !powerOff) {
         for (const l of w.log) klippy.console(`world: ${l}`, 'response');
       },
     });
-    const cx = (Math.max(0, profile.min[0]) + profile.max[0]) / 2;
-    const cy = (Math.max(0, profile.min[1]) + profile.max[1]) / 2;
+    const [cx, cy] = bedCenter(profile);
     let printTime = 0;
     klippy.time = () => (printTime = Math.max(printTime, emu.time));
     klippy.connect(ksession.gcode, ksession.addFile);

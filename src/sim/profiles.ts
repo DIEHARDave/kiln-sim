@@ -37,6 +37,8 @@ export interface PrinterProfile {
   // Open-loop speed cap of Kiln's motor control (docs/creator5/klipper.md); 0 = none
   speedCap: number;
   screen: { w: number; h: number };
+  // the bed's middle, when it isn't halfway to the axes' maximums
+  bedCenter?: [number, number];
   // its HelixScreens on the server (server/docker-compose.yml), when not the
   // ones for its panel size: /helixscreen/<version>/<helixPanel>/. They are
   // set to this printer: HelixScreen keeps the printer it was set to, and
@@ -158,6 +160,8 @@ export const PROFILES: PrinterProfile[] = [
     screen: { w: 800, h: 480 },
     // the 800x480 ones are the Creator 5's
     helixPanel: 'ad5x',
+    // the bed is 220 square from 0 (the axes reach past it: the cutter, the purge box)
+    bedCenter: [110, 110],
   },
 ];
 
@@ -249,3 +253,10 @@ export const FLSUN_V400: PrinterProfile = {
 export const FLSUN_DELTAS = [FLSUN_T1, FLSUN_V400];
 // the printers the emulated page boots on boards of their own (profile.board)
 export const BOARD_PROFILES: PrinterProfile[] = [...FLSUN_DELTAS, PROFILES.find((p) => p.id === 'ad5x')!];
+
+/** Where a sample print goes: the bed's middle (a delta's is X0 Y0) */
+export function bedCenter(p: PrinterProfile): [number, number] {
+  if (p.bedCenter) return p.bedCenter;
+  if (p.kinematics === 'delta') return [0, 0];
+  return [(Math.max(0, p.min[0]) + p.max[0]) / 2, (Math.max(0, p.min[1]) + p.max[1]) / 2];
+}
