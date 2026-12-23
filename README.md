@@ -426,7 +426,9 @@ cable and its four spools. The cutter is the lever at the frame's front
 left (`src/emu/ad5xworld.js`): the head pushes it in from x 1 to its
 bottom at x -2, its Hall sensor (eboard PA2) follows, and at the bottom
 the blade cuts the strand 25 mm past the head's sensor, so the IFS's
-stock 60 mm pull clears it. KILN_CUT_CALIBRATE finds that bottom.
+stock 60 mm pull clears it. KILN_CUT_CALIBRATE finds that bottom. The 3D view draws the
+printer from Flashforge's photos (`src/view/ad5x.ts`); a spool shows where
+its IFS channel holds one.
 `?engine=emulated&printer=ad5x`.
 
 Natively: run each board with `KILN_VCLOCK=<file> -icount

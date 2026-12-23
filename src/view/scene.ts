@@ -15,6 +15,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Deposit, SimPrinter } from '../sim/printer';
 import { Creator5Model } from './creator5';
 import { DeltaModel } from './deltaview';
+import { Ad5xModel } from './ad5x';
 
 // A printer-specific model: its parts the scene moves and lights
 type PrinterModel = Pick<Creator5Model, 'root' | 'bed' | 'beam' | 'head' | 'bedHeat' | 'nozzleTip' | 'fanBlades' | 'nozzleY' | 'partY'> & {
@@ -151,6 +152,7 @@ export class PrinterScene {
   private build(): void {
     if (this.printer.profile.id === 'creator5pro') this.buildModel(new Creator5Model(this.printer.profile));
     else if (this.printer.profile.kinematics === 'delta') this.buildModel(new DeltaModel(this.printer.profile));
+    else if (this.printer.profile.id === 'ad5x') this.buildModel(new Ad5xModel(this.printer.profile));
     else this.buildGeneric();
     // the extruded part
     this.active = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), this.mat(this.filamentColor, { roughness: 0.5 }));
@@ -163,6 +165,11 @@ export class PrinterScene {
   setPowered(on: boolean): void {
     this.powered = on;
     (this.model as { setPowered?: (on: boolean) => void } | null)?.setPowered?.(on);
+  }
+
+  /** The IFS's channels (Peripherals), for a model that shows its spools */
+  setLanes(lanes: { lane: number; unit?: number; loaded: boolean }[]): void {
+    (this.model as { setLanes?: (l: typeof lanes) => void } | null)?.setLanes?.(lanes);
   }
 
   private buildModel(m: PrinterModel): void {

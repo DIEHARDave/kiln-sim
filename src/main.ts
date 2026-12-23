@@ -988,7 +988,7 @@ if (delta && klippy && boardProfile?.board && !powerOff) {
         ble: bleSetup(periph, profile.id),
         vds: vdsSetup(periph, profile.id),
       } : undefined,
-      onHubLanes: (lanes, head) => periphView?.hubLanes(lanes, head),
+      onHubLanes: (lanes, head) => { periphView?.hubLanes(lanes, head); scene.setLanes(lanes); },
       onVds: (v) => periphView?.vds(v),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
