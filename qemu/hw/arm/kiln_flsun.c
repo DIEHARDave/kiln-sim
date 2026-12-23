@@ -285,6 +285,1026 @@ static void gpio_changed(int port, uint32_t old_odr, uint32_t old_cr[2])
     }
 }
 
+/****************************************************************
+ * SPI2 and the board's SPI flash: a W25Q64 (8 MiB) on SPI2, chip select
+ * PB12, as on MKS Robin Nano boards. The MKS boot loader talks to it at
+ * every start. Its contents are erased (0xff) unless KILN_SPIFLASH names
+ * a file to keep them in (made or grown to 8 MiB).
+ ****************************************************************/
+
+#define SPI2_BASE       0x40003800
+#define SPIF_SIZE       (8 * MiB)
+#define SPIF_CS_PORT    1
+#define SPIF_CS_PIN     12
+
+static MemoryRegion spi2_mr;
+static uint16_t spi2_cr1, spi2_cr2, spi2_rx;
+static bool spi2_rxne;
+static uint8_t *spif;
+static int spif_fd = -1;
+static struct {
+    uint8_t cmd;
+    int n;
+    uint32_t addr;
+    bool wel;
+} fl;
+
+static void spif_sync(uint32_t a, uint32_t len)
+{
+    if (spif_fd >= 0 && pwrite(spif_fd, spif + a, len, a) != len) {
+        error_report("kiln-flsun: KILN_SPIFLASH: write failed");
+    }
+}
+
+static void spif_erase(uint32_t a, uint32_t len)
+{
+    a &= ~(len - 1);
+    memset(spif + a, 0xff, len);
+    spif_sync(a, len);
+}
+
+static uint8_t spif_byte(uint8_t b)
+{
+    if (fl.n == 0) {
+        fl.cmd = b;
+        fl.n = 1;
+        fl.addr = 0;
+        if (b == 0x06) {
+            fl.wel = true;
+        } else if (b == 0x04) {
+            fl.wel = false;
+        } else if ((b == 0xc7 || b == 0x60) && fl.wel) {
+            spif_erase(0, SPIF_SIZE);
+        }
+        return 0xff;
+    }
+    int i = fl.n++;
+    switch (fl.cmd) {
+    case 0x05:                          /* status 1: never busy */
+        return fl.wel ? 0x02 : 0x00;
+    case 0x9f:                          /* JEDEC ID */
+        return i == 1 ? 0xef : i == 2 ? 0x40 : 0x17;
+    case 0x90:                          /* manufacturer/device ID */
+        return i <= 3 ? 0xff : ((i - 4) & 1) ? 0x16 : 0xef;
+    case 0xab:                          /* release power-down / ID */
+        return i <= 3 ? 0xff : 0x16;
+    case 0x03: case 0x0b:               /* read, fast read */
+        if (i <= 3) {
+            fl.addr = (fl.addr << 8) | b;
+            return 0xff;
+        }
+        if (fl.cmd == 0x0b && i == 4) {
+            return 0xff;
+        }
+        return spif[fl.addr++ % SPIF_SIZE];
+    case 0x02:                          /* page program */
+        if (i <= 3) {
+            fl.addr = (fl.addr << 8) | b;
+            return 0xff;
+        }
+        if (fl.wel) {
+            uint32_t a = ((fl.addr & ~0xffu) | ((fl.addr + i - 4) & 0xff)) % SPIF_SIZE;
+            spif[a] &= b;
+            spif_sync(a, 1);
+        }
+        return 0xff;
+    case 0x20: case 0x52: case 0xd8:    /* 4K, 32K, 64K erase */
+        if (i <= 3) {
+            fl.addr = (fl.addr << 8) | b;
+            if (i == 3 && fl.wel) {
+                spif_erase(fl.addr % SPIF_SIZE, fl.cmd == 0x20 ? 4 * KiB
+                           : fl.cmd == 0x52 ? 32 * KiB : 64 * KiB);
+            }
+        }
+        return 0xff;
+    }
+    return 0xff;
+}
+
+static void spif_cs(int port, uint32_t old_odr)
+{
+    if (port != SPIF_CS_PORT || !(((old_odr ^ gpio[port].odr) >> SPIF_CS_PIN) & 1)) {
+        return;
+    }
+    if (fl.n && (fl.cmd == 0x02 || fl.cmd == 0x20 || fl.cmd == 0x52
+                 || fl.cmd == 0xd8 || fl.cmd == 0xc7 || fl.cmd == 0x60)) {
+        fl.wel = false;                 /* a write or erase ends it */
+    }
+    fl.n = 0;
+}
+
+static uint64_t spi2_read(void *opaque, hwaddr off, unsigned size)
+{
+    switch (off) {
+    case 0x00: return spi2_cr1;
+    case 0x04: return spi2_cr2;
+    case 0x08: return 0x02 | (spi2_rxne ? 0x01 : 0);  /* TXE, RXNE */
+    case 0x0c: spi2_rxne = false; return spi2_rx;
+    }
+    return 0;
+}
+
+static void spi2_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    switch (off) {
+    case 0x00: spi2_cr1 = val; break;
+    case 0x04: spi2_cr2 = val; break;
+    case 0x0c:
+        spi2_rx = pin_level(SPIF_CS_PORT, SPIF_CS_PIN) ? 0xff : spif_byte(val);
+        spi2_rxne = true;
+        break;
+    }
+}
+
+static const MemoryRegionOps spi2_ops = {
+    .read = spi2_read,
+    .write = spi2_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void spif_init(MemoryRegion *sys)
+{
+    const char *path = getenv("KILN_SPIFLASH");
+    spif = g_malloc(SPIF_SIZE);
+    memset(spif, 0xff, SPIF_SIZE);
+    if (path) {
+        spif_fd = open(path, O_RDWR | O_CREAT, 0644);
+        if (spif_fd < 0) {
+            error_report("kiln-flsun: KILN_SPIFLASH %s: %s", path, strerror(errno));
+            exit(1);
+        }
+        ssize_t got = pread(spif_fd, spif, SPIF_SIZE, 0);
+        if (got < (ssize_t)SPIF_SIZE) {
+            memset(spif + MAX(got, 0), 0xff, SPIF_SIZE - MAX(got, 0));
+            spif_sync(0, SPIF_SIZE);
+        }
+    }
+    memory_region_init_io(&spi2_mr, NULL, &spi2_ops, NULL, "flsun.spi2", 0x400);
+    memory_region_add_subregion_overlap(sys, SPI2_BASE, &spi2_mr, 1);
+}
+
+/****************************************************************
+ * The flash interface (FPEC: KEYR, SR, CR, AR) and a flash that keeps
+ * what is written: KILN_MCU_FLASH names a 512 KiB file the flash is read
+ * from at power on and written back to (in place of -kernel). Programming
+ * a half-word that isn't erased (except to 0) is PGERR, as on the chip;
+ * pages are 2 KiB.
+ ****************************************************************/
+
+#define FPEC_BASE       0x40022000
+#define FLASH_PAGE      (2 * KiB)
+
+static MemoryRegion fpec_mr;
+static uint32_t fpec_acr, fpec_sr, fpec_cr = 0x80, fpec_ar;
+static int fpec_key;
+static int mcu_flash_fd = -1;
+
+static uint8_t *flash_mem(void)
+{
+    return memory_region_get_ram_ptr(&flash);
+}
+
+static void flash_changed(uint32_t off, uint32_t len)
+{
+    memory_region_flush_rom_device(&flash, off, len);
+    if (mcu_flash_fd >= 0 && pwrite(mcu_flash_fd, flash_mem() + off, len, off) != len) {
+        error_report("kiln-flsun: KILN_MCU_FLASH: write failed");
+    }
+}
+
+static void flash_erase(uint32_t off, uint32_t len)
+{
+    memset(flash_mem() + off, 0xff, len);
+    flash_changed(off, len);
+}
+
+static uint64_t flash_dev_read(void *opaque, hwaddr off, unsigned size)
+{
+    return ldn_le_p(flash_mem() + off, size);   /* not used: reads go to RAM */
+}
+
+static void flash_dev_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    if (!(fpec_cr & 1) || (fpec_cr & 0x80)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "kiln-flsun: flash write at 0x%08"
+                      HWADDR_PRIx " without PG\n", FLASH_BASE + off);
+        return;
+    }
+    for (unsigned i = 0; i < size; i += 2) {
+        uint16_t old = lduw_le_p(flash_mem() + off + i);
+        uint16_t v = val >> (i * 8);
+        if (old != 0xffff && v != 0) {
+            fpec_sr |= 0x04;                    /* PGERR */
+            continue;
+        }
+        stw_le_p(flash_mem() + off + i, v);
+    }
+    flash_changed(off, size);
+    fpec_sr |= 0x20;                            /* EOP */
+}
+
+static const MemoryRegionOps flash_dev_ops = {
+    .read = flash_dev_read,
+    .write = flash_dev_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static uint64_t fpec_read(void *opaque, hwaddr off, unsigned size)
+{
+    switch (off) {
+    case 0x00: return fpec_acr;
+    case 0x0c: return fpec_sr;
+    case 0x10: return fpec_cr;
+    case 0x14: return fpec_ar;
+    case 0x1c: return 0x03fffffc;               /* OBR: no read protection */
+    case 0x20: return 0xffffffff;               /* WRPR: nothing protected */
+    }
+    return 0;
+}
+
+static void fpec_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    switch (off) {
+    case 0x00:
+        fpec_acr = val;
+        break;
+    case 0x04:                                  /* KEYR */
+        if (fpec_key == 0 && val == 0x45670123) {
+            fpec_key = 1;
+        } else if (fpec_key == 1 && val == 0xcdef89ab) {
+            fpec_key = 2;
+            fpec_cr &= ~0x80u;
+        } else {
+            fpec_key = -1;                      /* locked till reset */
+        }
+        break;
+    case 0x0c:
+        fpec_sr &= ~(val & 0x34);               /* PGERR, WRPRTERR, EOP: rc_w1 */
+        break;
+    case 0x10:
+        if (fpec_cr & 0x80) {
+            break;
+        }
+        fpec_cr = val & ~0x40u;
+        if (val & 0x80) {
+            fpec_key = 0;
+        }
+        if ((val & 0x40) && (val & 0x02)) {     /* STRT, PER */
+            uint32_t a = (fpec_ar - FLASH_BASE) & ~(FLASH_PAGE - 1);
+            if (a < FLASH_SIZE) {
+                flash_erase(a, FLASH_PAGE);
+            }
+            fpec_sr |= 0x20;
+        } else if ((val & 0x40) && (val & 0x04)) {  /* STRT, MER */
+            flash_erase(0, FLASH_SIZE);
+            fpec_sr |= 0x20;
+        }
+        break;
+    case 0x14:
+        fpec_ar = val;
+        break;
+    }
+}
+
+static const MemoryRegionOps fpec_ops = {
+    .read = fpec_read,
+    .write = fpec_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void fpec_reset(void)
+{
+    fpec_acr = 0x30;
+    fpec_sr = 0;
+    fpec_cr = 0x80;
+    fpec_ar = 0;
+    fpec_key = 0;
+}
+
+/****************************************************************
+ * The mainboard's microSD card (KILN_SDCARD: a raw image; no card
+ * without it), an SDHC card with block addressing. Two ways in, as on
+ * the board: the SDIO controller, which the MKS boot loader uses to look
+ * for Robin_nano35.bin, and SPI mode on the same pins driven as GPIOs
+ * (miso PC8, mosi PD2, sck PC12, cs PC11), which Klipper's spi_flash uses
+ * to put the file there. A card put in SPI mode (CMD0 with CS low) stays
+ * there until it loses power, so after spi_flash the boot loader only
+ * sees it again after a power cycle, as on the real board.
+ ****************************************************************/
+
+#define SDIO_BASE       0x40018000
+
+typedef struct {
+    int fd;
+    uint64_t blocks;
+    bool spi;
+    bool app;
+    bool ready;
+    int state;          /* 0 idle 1 ready 2 ident 3 stby 4 tran 5 data 6 rcv */
+    uint16_t rca;
+    uint8_t buf[512];
+    int len, pos;
+    int dir;            /* 1 sending to the host, 2 taking from it */
+    uint32_t blk;
+    bool multi, blockio;
+} SdCard;
+
+static SdCard sd = { .fd = -1 };
+
+static const uint8_t sd_cid[16] = {
+    0x03, 'S', 'D', 'K', 'I', 'L', 'N', 'S', 0x10,
+    0x12, 0x34, 0x56, 0x78, 0x01, 0x6c, 0x01,
+};
+
+static void sd_csd(uint8_t *c)
+{
+    uint32_t cs = sd.blocks / 1024 - 1;
+    static const uint8_t t[16] = { 0x40, 0x0e, 0x00, 0x32, 0x5b, 0x59, 0x00, 0, 0, 0,
+                                   0x7f, 0x80, 0x0a, 0x40, 0x00, 0x01 };
+    memcpy(c, t, 16);
+    c[7] = (cs >> 16) & 0x3f;
+    c[8] = cs >> 8;
+    c[9] = cs;
+}
+
+static uint32_t sd_status(void)
+{
+    return (sd.state << 9) | (1u << 8) | (sd.app ? 0x20 : 0);
+}
+
+static void sd_block_in(void)
+{
+    memset(sd.buf, 0, 512);
+    if (sd.blk < sd.blocks && pread(sd.fd, sd.buf, 512, (off_t)sd.blk * 512) < 0) {
+        error_report("kiln-flsun: KILN_SDCARD: read failed");
+    }
+    sd.len = 512;
+    sd.pos = 0;
+}
+
+static void sd_send(const uint8_t *data, int len)
+{
+    memcpy(sd.buf, data, len);
+    sd.len = len;
+    sd.pos = 0;
+    sd.dir = 1;
+    sd.blockio = false;
+    sd.multi = false;
+    sd.state = 5;
+}
+
+/* A byte of what the card sends; -1 when it has nothing more */
+static int sd_read_byte(void)
+{
+    if (sd.dir != 1) {
+        return -1;
+    }
+    if (sd.pos >= sd.len) {
+        if (!sd.multi) {
+            sd.dir = 0;
+            sd.state = 4;
+            return -1;
+        }
+        sd.blk++;
+        sd_block_in();
+    }
+    int b = sd.buf[sd.pos++];
+    if (sd.pos >= sd.len && !sd.multi) {
+        sd.dir = 0;
+        sd.state = 4;
+    }
+    return b;
+}
+
+static void sd_write_byte(uint8_t b)
+{
+    if (sd.dir != 2) {
+        return;
+    }
+    sd.buf[sd.pos++] = b;
+    if (sd.pos == 512) {
+        if (sd.blk < sd.blocks && pwrite(sd.fd, sd.buf, 512, (off_t)sd.blk * 512) != 512) {
+            error_report("kiln-flsun: KILN_SDCARD: write failed");
+        }
+        sd.blk++;
+        sd.pos = 0;
+        if (!sd.multi) {
+            sd.dir = 0;
+            sd.state = 4;
+        }
+    }
+}
+
+static void sd_reset(void)
+{
+    sd.state = 0;
+    sd.ready = false;
+    sd.app = false;
+    sd.rca = 0;
+    sd.dir = 0;
+}
+
+/* SD-bus commands: -1 no answer, 0 none, 1 short (R1/R6/R7), 2 R2, 3 R3 */
+static int sd_command(int idx, uint32_t arg, uint32_t r[4])
+{
+    uint8_t d[64];
+    if (sd.fd < 0 || sd.spi) {
+        return -1;
+    }
+    bool app = sd.app;
+    sd.app = false;
+    if (app) {
+        switch (idx) {
+        case 6: case 42: case 23:
+            r[0] = sd_status() | 0x20;
+            return 1;
+        case 41:
+            if (arg & 0x00ff8000) {
+                sd.ready = true;
+                if (sd.state == 0) {
+                    sd.state = 1;
+                }
+            }
+            r[0] = 0x00ff8000 | (sd.ready ? 0xc0000000u : 0);
+            return 3;
+        case 13:
+            r[0] = sd_status() | 0x20;
+            memset(d, 0, 64);
+            sd_send(d, 64);
+            return 1;
+        case 51:
+            r[0] = sd_status() | 0x20;
+            memset(d, 0, 8);
+            d[0] = 0x02;
+            d[1] = 0x35;
+            d[2] = 0x80;
+            sd_send(d, 8);
+            return 1;
+        }
+    }
+    switch (idx) {
+    case 0:
+        sd_reset();
+        return 0;
+    case 8:
+        r[0] = arg & 0xfff;
+        return 1;
+    case 55:
+        sd.app = true;
+        r[0] = sd_status();
+        return 1;
+    case 2: case 10:
+        if (idx == 2) {
+            sd.state = 2;
+        }
+        for (int i = 0; i < 4; i++) {
+            r[i] = ldl_be_p(sd_cid + i * 4);
+        }
+        return 2;
+    case 3:
+        sd.rca = 0x1234;
+        sd.state = 3;
+        r[0] = ((uint32_t)sd.rca << 16) | (3 << 9) | (1 << 8);
+        return 1;
+    case 9:
+        sd_csd(d);
+        for (int i = 0; i < 4; i++) {
+            r[i] = ldl_be_p(d + i * 4);
+        }
+        return 2;
+    case 7:
+        r[0] = sd_status();
+        sd.state = (arg >> 16) == sd.rca ? 4 : 3;
+        return 1;
+    case 13: case 16: case 23:
+        r[0] = sd_status();
+        return 1;
+    case 6:
+        r[0] = sd_status();
+        memset(d, 0, 64);
+        sd_send(d, 64);
+        return 1;
+    case 12:
+        r[0] = sd_status();
+        sd.dir = 0;
+        sd.state = 4;
+        return 1;
+    case 17: case 18:
+        r[0] = sd_status();
+        sd.blk = arg;
+        sd_block_in();
+        sd.dir = 1;
+        sd.multi = idx == 18;
+        sd.blockio = true;
+        sd.state = 5;
+        return 1;
+    case 24: case 25:
+        r[0] = sd_status();
+        sd.blk = arg;
+        sd.pos = 0;
+        sd.dir = 2;
+        sd.multi = idx == 25;
+        sd.state = 6;
+        return 1;
+    }
+    return -1;
+}
+
+/* SDIO, STM32F1 layout */
+
+static MemoryRegion sdio_mr;
+static uint32_t sdio_power, sdio_clkcr, sdio_arg, sdio_cmd, sdio_respcmd, sdio_resp[4];
+static uint32_t sdio_dtimer, sdio_dlen, sdio_dctrl, sdio_sta, sdio_mask;
+static int sdio_xfer;           /* 0 none, 1 to the host, 2 from it */
+static uint32_t sdio_left;      /* bytes of the transfer still to go */
+
+/* DMA2: channel 4 serves SDIO. CCR (EN 0, TCIE 1, DIR 4: from memory,
+ * MINC 7, MSIZE 11:10), CNDTR, CPAR, CMAR; ISR/IFCR with GIF4/TCIF4 */
+#define DMA2_BASE       0x40020400
+#define SDIO_IRQ        49
+#define DMA2_CH4_IRQ    59
+
+static MemoryRegion dma2_mr;
+static uint32_t dma2_isr, dma2_ch[5][4];    /* [channel - 1][CCR, CNDTR, CPAR, CMAR] */
+static qemu_irq sdio_irq, dma2_irq;
+
+static uint32_t sdio_status(void);
+static void sdio_data_done(void);
+
+static void sdio_update_irq(void)
+{
+    qemu_set_irq(sdio_irq, (sdio_status() & sdio_mask) != 0);
+    qemu_set_irq(dma2_irq, (dma2_isr & (1u << 13)) && (dma2_ch[3][0] & 2));
+}
+
+static void sdio_dma_run(void)
+{
+    uint32_t *c = dma2_ch[3];     /* channel 4 */
+    if (!sdio_xfer || !(sdio_dctrl & 8) || !(c[0] & 1)) {
+        return;
+    }
+    int width = 1 << ((c[0] >> 10) & 3);
+    while (sdio_left && c[1]) {
+        uint8_t b[4] = { 0 };
+        int n = MIN(width, (int)sdio_left);
+        if (sdio_xfer == 1) {
+            for (int i = 0; i < n; i++) {
+                int v = sd_read_byte();
+                b[i] = v < 0 ? 0 : v;
+            }
+            address_space_write(&address_space_memory, c[3], MEMTXATTRS_UNSPECIFIED, b, width);
+        } else {
+            address_space_read(&address_space_memory, c[3], MEMTXATTRS_UNSPECIFIED, b, width);
+            for (int i = 0; i < n; i++) {
+                sd_write_byte(b[i]);
+            }
+        }
+        sdio_left -= n;
+        if (c[0] & (1 << 7)) {
+            c[3] += width;
+        }
+        c[1]--;
+    }
+    if (!c[1]) {
+        dma2_isr |= (1u << 12) | (1u << 13);    /* GIF4, TCIF4 */
+    }
+    if (!sdio_left) {
+        sdio_data_done();
+    }
+    sdio_update_irq();
+}
+
+static uint64_t dma2_read(void *opaque, hwaddr off, unsigned size)
+{
+    if (off == 0) {
+        return dma2_isr;
+    }
+    if (off >= 0x08 && off < 0x08 + 5 * 20) {
+        int ch = (off - 0x08) / 20, r = ((off - 0x08) % 20) / 4;
+        return ch < 5 && r < 4 ? dma2_ch[ch][r] : 0;
+    }
+    return 0;
+}
+
+static void dma2_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    if (off == 4) {
+        dma2_isr &= ~(uint32_t)val;
+    } else if (off >= 0x08 && off < 0x08 + 5 * 20) {
+        int ch = (off - 0x08) / 20, r = ((off - 0x08) % 20) / 4;
+        if (r < 4) {
+            dma2_ch[ch][r] = val;
+        }
+    }
+    sdio_dma_run();
+    sdio_update_irq();
+}
+
+static const MemoryRegionOps dma2_ops = {
+    .read = dma2_read,
+    .write = dma2_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void sdio_data_start(void)
+{
+    if (!(sdio_dctrl & 1) || sdio_xfer) {
+        return;
+    }
+    if (sdio_dctrl & 2) {
+        if (sd.dir != 1) {
+            return;                     /* waits for the read command */
+        }
+        sdio_xfer = 1;
+    } else {
+        if (sd.dir != 2) {
+            return;
+        }
+        sdio_xfer = 2;
+    }
+    sdio_left = sdio_dlen & 0x1ffffff;
+    if (!sdio_left) {
+        sdio_xfer = 0;
+    }
+    sdio_dma_run();
+}
+
+static void sdio_data_done(void)
+{
+    sdio_xfer = 0;
+    sdio_dctrl &= ~1u;
+    sdio_sta |= (1 << 8) | (1 << 10);   /* DATAEND, DBCKEND */
+}
+
+static uint32_t sdio_status(void)
+{
+    uint32_t st = sdio_sta;
+    if (sdio_xfer == 1) {
+        st |= 1 << 13;                  /* RXACT */
+        if (sdio_left) {
+            st |= 1 << 21;              /* RXDAVL */
+        }
+        if (sdio_left >= 32) {
+            st |= 1 << 15;              /* RXFIFOHF */
+        }
+        if (sdio_left >= 128) {
+            st |= 1 << 17;              /* RXFIFOF */
+        }
+    } else {
+        st |= 1 << 19;                  /* RXFIFOE */
+    }
+    if (sdio_xfer == 2) {
+        st |= (1 << 12) | (1 << 14) | (1 << 18);  /* TXACT, TXFIFOHE, TXFIFOE */
+    }
+    return st;
+}
+
+static uint64_t sdio_read(void *opaque, hwaddr off, unsigned size)
+{
+    if (off >= 0x80) {                  /* the FIFO */
+        uint32_t w = 0;
+        if (sdio_xfer != 1) {
+            return 0;
+        }
+        for (int i = 0; i < 4 && sdio_left; i++, sdio_left--) {
+            int b = sd_read_byte();
+            w |= (uint32_t)(b < 0 ? 0 : b) << (i * 8);
+        }
+        if (!sdio_left) {
+            sdio_data_done();
+            sdio_update_irq();
+        }
+        return w;
+    }
+    switch (off) {
+    case 0x00: return sdio_power;
+    case 0x04: return sdio_clkcr;
+    case 0x08: return sdio_arg;
+    case 0x0c: return sdio_cmd;     /* the driver read-modify-writes it */
+    case 0x10: return sdio_respcmd;
+    case 0x14: case 0x18: case 0x1c: case 0x20: return sdio_resp[(off - 0x14) / 4];
+    case 0x24: return sdio_dtimer;
+    case 0x28: return sdio_dlen;
+    case 0x2c: return sdio_dctrl;
+    case 0x30: return sdio_xfer ? sdio_left : 0;
+    case 0x34: return sdio_status();
+    case 0x3c: return sdio_mask;
+    case 0x48: return sdio_xfer ? (sdio_left + 3) / 4 : 0;
+    }
+    return 0;
+}
+
+static void sdio_command(uint32_t val)
+{
+    uint32_t r[4] = { 0 };
+    int idx = val & 63, wait = (val >> 6) & 3;
+    int kind = sdio_power & 3 ? sd_command(idx, sdio_arg, r) : -1;
+    if (getenv("KILN_SD_TRACE")) {
+        qemu_log("kiln-flsun: sdio CMD%d arg 0x%08x wait %d -> %d resp 0x%08x dctrl 0x%x dlen %u\n",
+                 idx, sdio_arg, wait, kind, r[0], sdio_dctrl, sdio_dlen);
+    }
+    if (wait == 0) {
+        sdio_sta |= 1 << 7;             /* CMDSENT */
+    } else if (kind < 0) {
+        sdio_sta |= 1 << 2;             /* CTIMEOUT */
+    } else {
+        sdio_respcmd = kind == 2 || kind == 3 ? 0x3f : idx;
+        memcpy(sdio_resp, r, sizeof(sdio_resp));
+        sdio_sta |= kind == 3 ? 1 << 0 : 1 << 6;  /* R3: CCRCFAIL; CMDREND */
+    }
+    sdio_data_start();
+}
+
+static void sdio_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    if (off >= 0x80) {
+        if (sdio_xfer == 2) {
+            for (int i = 0; i < 4 && sdio_left; i++, sdio_left--) {
+                sd_write_byte(val >> (i * 8));
+            }
+            if (!sdio_left) {
+                sdio_data_done();
+                sdio_update_irq();
+            }
+        }
+        return;
+    }
+    switch (off) {
+    case 0x00: sdio_power = val; break;
+    case 0x04: sdio_clkcr = val; break;
+    case 0x08: sdio_arg = val; break;
+    case 0x0c:
+        sdio_cmd = val;
+        if (val & (1 << 10)) {
+            sdio_command(val);
+        }
+        break;
+    case 0x24: sdio_dtimer = val; break;
+    case 0x28: sdio_dlen = val; break;
+    case 0x2c:
+        sdio_dctrl = val;
+        if (!(val & 1)) {
+            sdio_xfer = 0;
+        }
+        sdio_data_start();
+        sdio_dma_run();
+        break;
+    case 0x38: sdio_sta &= ~(uint32_t)val; break;
+    case 0x3c: sdio_mask = val; break;
+    }
+    sdio_update_irq();
+}
+
+static const MemoryRegionOps sdio_ops = {
+    .read = sdio_read,
+    .write = sdio_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void sdio_reset(void)
+{
+    sdio_power = sdio_clkcr = sdio_arg = sdio_cmd = sdio_respcmd = 0;
+    memset(sdio_resp, 0, sizeof(sdio_resp));
+    sdio_dtimer = sdio_dlen = sdio_dctrl = sdio_sta = sdio_mask = 0;
+    sdio_xfer = 0;
+    dma2_isr = 0;
+    memset(dma2_ch, 0, sizeof(dma2_ch));
+}
+
+/* SPI mode, the pins driven as GPIOs */
+
+#define SDSPI_MISO_PORT 2
+#define SDSPI_MISO_PIN  8
+#define SDSPI_MOSI_PORT 3
+#define SDSPI_MOSI_PIN  2
+#define SDSPI_SCK_PORT  2
+#define SDSPI_SCK_PIN   12
+#define SDSPI_CS_PORT   2
+#define SDSPI_CS_PIN    11
+
+static struct {
+    int bits;
+    uint8_t in, out;
+    uint8_t cmd[6];
+    int cmdn;
+    uint8_t q[600];
+    int qn, qpos;
+    int wr;             /* 0, 1 waiting for a token, 2 taking data */
+    int wrn;
+} ss;
+
+static uint16_t crc16_ccitt(const uint8_t *d, int n)
+{
+    uint16_t c = 0;
+    while (n--) {
+        c ^= (uint16_t)*d++ << 8;
+        for (int i = 0; i < 8; i++) {
+            c = c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1;
+        }
+    }
+    return c;
+}
+
+static void ss_put(uint8_t b)
+{
+    if (ss.qn < (int)sizeof(ss.q)) {
+        ss.q[ss.qn++] = b;
+    }
+}
+
+static void ss_put_block(const uint8_t *d, int n)
+{
+    uint16_t c = crc16_ccitt(d, n);
+    ss_put(0xff);
+    ss_put(0xfe);
+    for (int i = 0; i < n; i++) {
+        ss_put(d[i]);
+    }
+    ss_put(c >> 8);
+    ss_put(c);
+}
+
+static uint8_t ss_r1(bool illegal)
+{
+    return (sd.ready ? 0 : 1) | (illegal ? 4 : 0);
+}
+
+static void ss_command(void)
+{
+    int idx = ss.cmd[0] & 63;
+    uint32_t arg = ldl_be_p(ss.cmd + 1);
+    if (getenv("KILN_SD_TRACE")) {
+        qemu_log("kiln-flsun: spi CMD%d%s arg 0x%08x\n", idx, sd.app ? " (app)" : "", arg);
+    }
+    bool app = sd.app;
+    uint8_t d[16];
+    sd.app = false;
+    ss.qn = ss.qpos = 0;
+    ss_put(0xff);                       /* Ncr */
+    if (idx == 0) {
+        sd.spi = true;
+        sd_reset();
+        ss_put(0x01);
+        return;
+    }
+    if (!sd.spi) {
+        ss.qn = 0;
+        return;
+    }
+    if (app && idx == 41) {
+        sd.ready = true;
+        ss_put(ss_r1(false));
+        return;
+    }
+    if (app && (idx == 23 || idx == 42 || idx == 6)) {
+        ss_put(ss_r1(false));
+        return;
+    }
+    switch (idx) {
+    case 8:
+        ss_put(ss_r1(false));
+        ss_put(0);
+        ss_put(0);
+        ss_put((arg >> 8) & 0xf);
+        ss_put(arg);
+        return;
+    case 58: {
+        uint32_t ocr = 0x00ff8000 | (sd.ready ? 0xc0000000u : 0);
+        ss_put(ss_r1(false));
+        for (int i = 3; i >= 0; i--) {
+            ss_put(ocr >> (i * 8));
+        }
+        return;
+    }
+    case 55:
+        sd.app = true;
+        ss_put(ss_r1(false));
+        return;
+    case 9: case 10:
+        ss_put(ss_r1(false));
+        if (idx == 9) {
+            sd_csd(d);
+        } else {
+            memcpy(d, sd_cid, 16);
+        }
+        ss_put_block(d, 16);
+        return;
+    case 13:
+        ss_put(ss_r1(false));
+        ss_put(0);
+        return;
+    case 16: case 59: case 12:
+        ss_put(ss_r1(false));
+        return;
+    case 17:
+        ss_put(ss_r1(false));
+        sd.blk = arg;
+        sd_block_in();
+        ss_put_block(sd.buf, 512);
+        return;
+    case 24:
+        ss_put(ss_r1(false));
+        sd.blk = arg;
+        sd.multi = false;
+        ss.wr = 1;
+        return;
+    }
+    ss_put(ss_r1(true));
+}
+
+static void ss_byte(uint8_t b)
+{
+    if (ss.wr == 2) {
+        if (ss.wrn < 512) {
+            sd.buf[ss.wrn] = b;
+        }
+        if (++ss.wrn == 514) {          /* the data and its CRC */
+            if (sd.blk < sd.blocks
+                && pwrite(sd.fd, sd.buf, 512, (off_t)sd.blk * 512) != 512) {
+                error_report("kiln-flsun: KILN_SDCARD: write failed");
+            }
+            ss.wr = 0;
+            ss.qn = ss.qpos = 0;
+            ss_put(0x05);               /* data accepted */
+            ss_put(0x00);               /* busy */
+            ss_put(0x00);
+        }
+        return;
+    }
+    if (ss.wr == 1 && b == 0xfe) {
+        ss.wr = 2;
+        ss.wrn = 0;
+        return;
+    }
+    if (ss.cmdn || (b & 0xc0) == 0x40) {
+        ss.cmd[ss.cmdn++] = b;
+        if (ss.cmdn == 6) {
+            ss.cmdn = 0;
+            ss.wr = 0;
+            ss_command();
+        }
+    }
+}
+
+static void ss_set_miso(int level)
+{
+    GpioPort *g = &gpio[SDSPI_MISO_PORT];
+    g->ext_set |= 1u << SDSPI_MISO_PIN;
+    g->ext = (g->ext & ~(1u << SDSPI_MISO_PIN)) | ((uint32_t)!!level << SDSPI_MISO_PIN);
+}
+
+static void sdspi_gpio(int port, uint32_t old_odr)
+{
+    if (sd.fd < 0 || (port != SDSPI_SCK_PORT && port != SDSPI_CS_PORT)) {
+        return;
+    }
+    uint32_t changed = old_odr ^ gpio[port].odr;
+    if (port == SDSPI_CS_PORT && ((changed >> SDSPI_CS_PIN) & 1)) {
+        ss.bits = 0;
+        ss.out = 0xff;
+        ss_set_miso(1);
+    }
+    if (port != SDSPI_SCK_PORT || !((changed >> SDSPI_SCK_PIN) & 1)
+        || pin_level(SDSPI_CS_PORT, SDSPI_CS_PIN)) {
+        return;
+    }
+    if ((gpio[port].odr >> SDSPI_SCK_PIN) & 1) {        /* rising: sample */
+        ss.in = (ss.in << 1) | pin_level(SDSPI_MOSI_PORT, SDSPI_MOSI_PIN);
+        if (++ss.bits == 8) {
+            ss.bits = 0;
+            ss_byte(ss.in);
+            ss.out = ss.qpos < ss.qn ? ss.q[ss.qpos++] : 0xff;
+        }
+    } else {                                            /* falling: next bit */
+        ss_set_miso((ss.out >> (7 - ss.bits)) & 1);
+    }
+}
+
+static void sdcard_init(MemoryRegion *sys)
+{
+    const char *path = getenv("KILN_SDCARD");
+    if (path && *path) {
+        sd.fd = open(path, O_RDWR);
+        if (sd.fd < 0) {
+            error_report("kiln-flsun: KILN_SDCARD %s: %s", path, strerror(errno));
+            exit(1);
+        }
+        sd.blocks = lseek(sd.fd, 0, SEEK_END) / 512;
+    }
+    ss.out = 0xff;
+    memory_region_init_io(&dma2_mr, NULL, &dma2_ops, NULL, "flsun.dma2", 0x400);
+    memory_region_add_subregion_overlap(sys, DMA2_BASE, &dma2_mr, 1);
+    memory_region_init_io(&sdio_mr, NULL, &sdio_ops, NULL, "flsun.sdio", 0x400);
+    memory_region_add_subregion_overlap(sys, SDIO_BASE, &sdio_mr, 1);
+    memory_region_init_io(&fpec_mr, NULL, &fpec_ops, NULL, "flsun.fpec", 0x400);
+    memory_region_add_subregion_overlap(sys, FPEC_BASE, &fpec_mr, 1);
+}
+
 static uint64_t gpio_read(void *opaque, hwaddr off, unsigned size)
 {
     int port = (uintptr_t)opaque;
@@ -328,6 +1348,8 @@ static void gpio_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
         return;
     }
     motion_gpio(port, old_odr);
+    spif_cs(port, old_odr);
+    sdspi_gpio(port, old_odr);
     gpio_changed(port, old_odr, old_cr);
 }
 
@@ -1444,6 +2466,13 @@ static void kiln_flsun_reset(void *opaque)
     g_hash_table_remove_all(regs);
     store_set(RCC_BASE + 0x00, 0x83); /* HSI on */
     gpio_reset();
+    spi2_cr1 = spi2_cr2 = 0;
+    spi2_rxne = false;
+    fl.n = 0;
+    fl.wel = false;
+    fpec_reset();
+    sdio_reset();
+    ss.bits = ss.cmdn = ss.qn = ss.qpos = ss.wr = 0;   /* the card keeps its mode */
     u_sr = SR_TXE | SR_TC;
     u_cr1 = u_cr2 = u_cr3 = u_brr = u_dr = 0;
     usart_update();
@@ -1471,7 +2500,8 @@ static void kiln_flsun_init(MachineState *machine, const Board *b)
     clock_set_hz(cpuclk, CPU_HZ);
     clock_set_hz(refclk, CPU_HZ / 8);
 
-    memory_region_init_rom(&flash, NULL, "flsun.flash", FLASH_SIZE, &error_fatal);
+    memory_region_init_rom_device(&flash, NULL, &flash_dev_ops, NULL, "flsun.flash",
+                                  FLASH_SIZE, &error_fatal);
     memory_region_add_subregion(sys, FLASH_BASE, &flash);
     memory_region_init_alias(&flash_alias, NULL, "flsun.flash.alias", &flash, 0, FLASH_SIZE);
     memory_region_add_subregion(sys, 0, &flash_alias);
@@ -1506,6 +2536,8 @@ static void kiln_flsun_init(MachineState *machine, const Board *b)
         memory_region_init_io(&adcs[i].mr, NULL, &adc_ops, &adcs[i], "flsun.adc", 0x400);
         memory_region_add_subregion_overlap(sys, i ? ADC2_BASE : ADC1_BASE, &adcs[i].mr, 1);
     }
+    spif_init(sys);
+    sdcard_init(sys);
 
     object_initialize_child(OBJECT(machine), "armv7m", &armv7m, TYPE_ARMV7M);
     DeviceState *dev = DEVICE(&armv7m);
@@ -1513,8 +2545,9 @@ static void kiln_flsun_init(MachineState *machine, const Board *b)
     qdev_prop_set_uint8(dev, "num-prio-bits", 4);
     qdev_prop_set_string(dev, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m3"));
     icount_relaxed_io = !getenv("KILN_EXACT_IO");
-    qdev_prop_set_uint32(dev, "init-svtor", APP_BASE);
-    qdev_prop_set_uint32(dev, "init-nsvtor", APP_BASE);
+    hwaddr start = getenv("KILN_BOOTLOADER") ? FLASH_BASE : APP_BASE;
+    qdev_prop_set_uint32(dev, "init-svtor", start);
+    qdev_prop_set_uint32(dev, "init-nsvtor", start);
     qdev_connect_clock_in(dev, "cpuclk", cpuclk);
     qdev_connect_clock_in(dev, "refclk", refclk);
     object_property_set_link(OBJECT(&armv7m), "memory", OBJECT(sys), &error_abort);
@@ -1534,6 +2567,8 @@ static void kiln_flsun_init(MachineState *machine, const Board *b)
     kiln_common_init(&hooks);
     qemu_register_reset(kiln_flsun_reset, NULL);
     usart_irq = qdev_get_gpio_in(dev, USART3_IRQ);
+    sdio_irq = qdev_get_gpio_in(dev, SDIO_IRQ);
+    dma2_irq = qdev_get_gpio_in(dev, DMA2_CH4_IRQ);
     if (KB) {
         kiln_serial_attach(usart_bridge_can_receive, usart_bridge_receive, USART_BAUD);
     } else {
@@ -1545,6 +2580,19 @@ static void kiln_flsun_init(MachineState *machine, const Board *b)
     /* -kernel: the flash image from 0x08000000 (the application at 0x7000;
      * qemu/flsun_t1_image.sh makes one from a klipper.bin) */
     armv7m_load_kernel(armv7m.cpu, machine->kernel_filename, FLASH_BASE, FLASH_SIZE);
+    const char *keep = getenv("KILN_MCU_FLASH");
+    if (keep && *keep) {
+        mcu_flash_fd = open(keep, O_RDWR);
+        if (mcu_flash_fd < 0) {
+            error_report("kiln-flsun: KILN_MCU_FLASH %s: %s", keep, strerror(errno));
+            exit(1);
+        }
+        memset(flash_mem(), 0xff, FLASH_SIZE);
+        if (pread(mcu_flash_fd, flash_mem(), FLASH_SIZE, 0) < 0) {
+            error_report("kiln-flsun: KILN_MCU_FLASH: read failed");
+            exit(1);
+        }
+    }
 }
 
 static void kiln_t1_init(MachineState *machine)
