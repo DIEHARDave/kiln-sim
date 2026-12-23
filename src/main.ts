@@ -24,6 +24,7 @@ import type { Transport } from './sim/moonraker';
 import { EmulatedPrinter, KlippyTransport, withActiveExtruder } from './emu/emuprinter';
 import { connectStock } from './emu/stockprinter';
 import { EmulatedDelta } from './emu/emudelta';
+import { carriages } from './sim/delta';
 import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
 import { helixSupported } from './helix/helixscreen';
@@ -820,6 +821,7 @@ function updateReadout(): void {
   panel.speedNow(actual, speed);
   if (emu) return updateEmuReadout(emu);
   if (delta) return updateDeltaReadout(delta);
+  if (profile.delta) return updateSimDeltaReadout();
   const vel = printer.liveVelocity();
   const v = vel.v;
   const vx = v * vel.dir[0];
@@ -836,6 +838,20 @@ function updateReadout(): void {
     <div><span>Motor A</span><b>${a.toFixed(2)} rev/s</b><small>${((Math.abs(a) * stepsPerRev) / 1000).toFixed(1)} kHz</small></div>
     <div><span>Motor B</span><b>${b.toFixed(2)} rev/s</b><small>${((Math.abs(b) * stepsPerRev) / 1000).toFixed(1)} kHz</small></div>
     ${cap > 0 ? `<div class="${over ? 'over' : ''}"><span>Belt, fastest motor</span><b>${motorMax.toFixed(0)} mm/s</b><small>open-loop cap ${cap}</small></div>` : ''}
+    <div><span>Printer time</span><b>${printer.time.toFixed(1)} s</b><small>${speedText()}</small></div>`;
+}
+
+// The simulated delta's readout: the carriages where Klipper's delta
+// kinematics put them for the nozzle, the printer's clock
+function updateSimDeltaReadout(): void {
+  const p = printer.livePosition();
+  const [a, b, c] = carriages(profile.delta!, p);
+  readout.innerHTML = `
+    <div><span>Toolhead</span><b>${printer.liveVelocity().v.toFixed(0)} mm/s</b></div>
+    <div><span>Carriage A</span><b>${a.toFixed(1)} mm</b></div>
+    <div><span>Carriage B</span><b>${b.toFixed(1)} mm</b></div>
+    <div><span>Carriage C</span><b>${c.toFixed(1)} mm</b></div>
+    <div><span>Nozzle Z</span><b>${p[2].toFixed(2)} mm</b><small>X ${p[0].toFixed(1)} Y ${p[1].toFixed(1)}</small></div>
     <div><span>Printer time</span><b>${printer.time.toFixed(1)} s</b><small>${speedText()}</small></div>`;
 }
 

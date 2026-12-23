@@ -691,10 +691,13 @@ export class SimPrinter {
       const names = ['x', 'y', 'z'] as const;
       const missing = moved.filter((i) => !this.homed.has(names[i]));
       if (missing.length) throw new Error(`Must home axis first: ${target.slice(0, 3).map((v) => v.toFixed(3)).join(' ')} [${target[3].toFixed(3)}]`);
+      const out = () => new Error(`Move out of range: ${target.slice(0, 3).map((v) => v.toFixed(3)).join(' ')} [${target[3].toFixed(3)}]`);
       for (const i of moved) {
-        if (target[i] < this.profile.min[i] - 1e-6 || target[i] > this.profile.max[i] + 1e-6)
-          throw new Error(`Move out of range: ${target.slice(0, 3).map((v) => v.toFixed(3)).join(' ')} [${target[3].toFixed(3)}]`);
+        if (target[i] < this.profile.min[i] - 1e-6 || target[i] > this.profile.max[i] + 1e-6) throw out();
       }
+      // a delta (Klipper's delta.py): inside the print radius
+      const d = this.profile.delta;
+      if (d && Math.hypot(target[0], target[1]) > d.printRadius + 1e-6) throw out();
     }
     const de = target[3] - start[3];
     if (moved.length === 0 && Math.abs(de) < 1e-9) return;
@@ -722,7 +725,14 @@ export class SimPrinter {
     for (const a of ['X', 'Y', 'Z'] as const) if (p[a] !== undefined) want.push(a.toLowerCase() as 'x' | 'y' | 'z');
     const axes = want.length ? want : (['x', 'y', 'z'] as const).slice();
     const safe = this.profile.safeZHome;
-    if (safe && axes.includes('z')) this.safeZHome(axes, safe);
+    if (this.profile.delta) {
+      // a delta homes its three towers together, whatever axes were asked:
+      // the nozzle over the center at the endstops' height
+      const target = [...this.commanded] as Vec4;
+      target[0] = 0; target[1] = 0; target[2] = this.profile.delta.endstopZ;
+      this.moveTo(target, this.profile.homingSpeed[2]);
+      for (const a of ['x', 'y', 'z'] as const) this.homed.add(a);
+    } else if (safe && axes.includes('z')) this.safeZHome(axes, safe);
     else for (const a of axes) this.homeAxis(a);
     // Klipper's homing waits for the moves before it reports
     this.planner.flushAll();

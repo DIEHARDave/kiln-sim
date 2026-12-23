@@ -218,9 +218,10 @@ export const PROFILES: PrinterProfile[] = [
   },
 ];
 
-// The FLSun T1 (a delta), for the emulated firmware only (the simulated
-// printer moves a CoreXY with a bed in Z): FLSun's stock printer.cfg and
-// factory calibration, as the kiln-flsun-t1 machine builds it
+// The FLSun T1 (a delta): FLSun's stock printer.cfg and factory
+// calibration, as the kiln-flsun-t1 machine builds it. Emulated on its
+// board, and simulated too (the simulated printer homes a delta's towers
+// together and keeps moves inside its print radius)
 export const FLSUN_T1: PrinterProfile = {
   id: 'flsunt1',
   name: 'FLSun T1',
@@ -304,6 +305,8 @@ export const FLSUN_V400: PrinterProfile = {
 
 // The emulated deltas, by ?printer=
 export const FLSUN_DELTAS = [FLSUN_T1, FLSUN_V400];
+// the simulated printers: the T1 as well
+PROFILES.push(FLSUN_T1);
 // the printers the emulated page boots on boards of their own (profile.board)
 export const BOARD_PROFILES: PrinterProfile[] = [...FLSUN_DELTAS, PROFILES.find((p) => p.id === 'ad5x')!,
   PROFILES.find((p) => p.id === 'u1')!];
