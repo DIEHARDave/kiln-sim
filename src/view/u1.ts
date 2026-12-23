@@ -7,8 +7,8 @@
 // the snapmaker logo top left and the touchscreen top right. Two spools
 // hang on each side, one high toward the back and one low toward the front,
 // on round hubs in round recesses, with the side's feeder (a gray box, its
-// two ports numbered) between them; the feeders' tubes run round the back
-// corners and up the back to the stalks. Inside the black chamber: the bed
+// two ports numbered) behind them at the back; the feeders' tubes run round
+// the back corners and up the back to the stalks. Inside the black chamber: the bed
 // (a dark textured PEI plate on an aluminum carrier) on two lead screws at
 // the back, moving down as Z grows (Z homes at its max, the bed at the
 // bottom).
@@ -47,8 +47,8 @@ const SPOOL_R = 100, SPOOL_W = 70;
 const SPOOL_OUT = 5;     // the spool's inner flange, out from the side
 const SIDES = [
   // left (x0), right (x1): the high one back, the low one front
-  { x: X0, dir: -1, spools: [{ Y: 175, H: 330 }, { Y: 95, H: 128 }], colors: [0x1d1e21, 0xf4c21b], feeder: { Y: Y0 + 22, H: 222 } },
-  { x: X1, dir: 1, spools: [{ Y: 175, H: 330 }, { Y: 95, H: 128 }], colors: [0xf1efe8, 0xe0262a], feeder: { Y: Y0 + 22, H: 222 } },
+  { x: X0, dir: -1, spools: [{ Y: 175, H: 330 }, { Y: 95, H: 128 }], colors: [0x1d1e21, 0xf4c21b], feeder: { Y: Y1 - 40, H: 222 } },
+  { x: X1, dir: 1, spools: [{ Y: 175, H: 330 }, { Y: 95, H: 128 }], colors: [0xf1efe8, 0xe0262a], feeder: { Y: Y1 - 40, H: 222 } },
 ];
 // a head: its body over the nozzle (the photos: black, yellow labels, an orange tab)
 const HEAD = { w: 48, d: 42, h0: 10, h1: 92 };
@@ -516,7 +516,7 @@ export class U1Model {
         r.add(s);
         n++;
       });
-      // the feeder between the spools: a gray box, its two ports numbered
+      // the feeder behind the spools, at the back: a gray box, its two ports numbered
       const f = side.feeder, fx = side.x + out * 2;
       this.box(r, M.feeder, Math.min(fx, fx + out * 34), Math.max(fx, fx + out * 34), f.Y - 26, f.Y + 26, f.H - 40, f.H + 40, 6);
       const ports = [n - 1, n].map((k) => k);
@@ -533,9 +533,9 @@ export class U1Model {
         const sx = DOCKS[t][0];
         const pts: Vec[] = [
           [fx + out * 40, py, f.H + 20],
-          [side.x + out * 30, py + 20, f.H + 40],
-          [side.x + out * 22, Y1 + 10, f.H + 60 + j * 14],
-          [side.x - out * 40, Y1 + 8, f.H + 110 + j * 14],
+          [side.x + out * 30, py + 8, f.H + 50],
+          [side.x + out * 18, Y1 + 10, f.H + 100 + j * 14],
+          [side.x - out * 40, Y1 + 8, f.H + 140 + j * 14],
           [sx, Y1 + 6, H - 40],
           [sx, STALK_Y, H + 8],
         ];
