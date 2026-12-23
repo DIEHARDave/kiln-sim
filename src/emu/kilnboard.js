@@ -15,7 +15,7 @@ const EV = RX + RX_SIZE, EV_COUNT = 65536, REC = 16;
 // version 2: the host's inputs, the main board's motor angles
 const IN_HEAD = EV + EV_COUNT * REC, IN_TAIL = IN_HEAD + 4, ANGLES = IN_HEAD + 8;
 const IN = ANGLES + 4 * 8, IN_COUNT = 1024;
-const IN_GPIO_LEVEL = 0x81, IN_ANALOG = 0x82, IN_RESET = 0x83;
+const IN_GPIO_LEVEL = 0x81, IN_ANALOG = 0x82, IN_RESET = 0x83, IN_VALUE = 0x84;
 export const FREE_RUN = 1, LOCKSTEP = 2, ATTENTION = 4, PROFILE = 8;
 
 export class KilnBoard {
@@ -155,6 +155,11 @@ export class KilnBoard {
   /** Set an analog input's level (0-65535 of the supply) */
   setAnalog(port, pin, level) {
     return this._input(IN_ANALOG, port, pin, level);
+  }
+
+  /** A machine's own input (IN_VALUE): what unit and index mean is the machine's */
+  setValue(unit, index, value) {
+    return this._input(IN_VALUE, unit, index, value);
   }
 
   /** Reset the board (its NRST pulled), at its next poll */

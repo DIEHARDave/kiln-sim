@@ -1,0 +1,79 @@
+// The Snapmaker U1 around its boards, in the browser: what
+// server/u1/relay.py does natively. The main board's machine
+// (qemu/hw/arm/kiln_u1.c) runs the docks, the feeders and the motion; its
+// events become the toolhead boards' inputs, and the heads' extruder moves
+// go back to the main board's feeders:
+//   EV_TOOL (unit the head; value bit 0 active, bit 1 grab_valid): the
+//     head's hall sensors, active PB1 and grab_valid PA3 (analog buttons)
+//   EV_GAP (unit the head; value the gap under the nozzle, um): the head's
+//     inductance coil (IN_VALUE unit 0 index 0)
+//   EV_FILAMENT (unit the lane = the head; bit 0 filament at its switch):
+//     the head's filament switch PA1
+//   a head's EV_EXTRUDE (um its extruder moved): the main board's feeders,
+//     IN_VALUE unit 1, index the head
+// Every board's events are read here: a ring nobody reads fills up.
+//
+// This file may be distributed under the terms of the GNU GPLv3 license.
+
+const EV_TOOL = 10, EV_GAP = 11, EV_FILAMENT = 12, EV_EXTRUDE = 13;
+const PRESSED = 0, IDLE = 3911 << 4;   // 16-bit levels (the board keeps 12)
+const ACTIVE = [1, 1], GRAB_VALID = [0, 3], FILAMENT_SWITCH = [0, 1];
+export const LANE_STATES = { out: 0, in: 1, loaded: 2, end: 3 };
+
+export class U1World {
+  /**
+   * @param {object} o
+   * @param {import('./kilnboard.js').KilnBoard} o.main  the main board
+   * @param {import('./kilnboard.js').KilnBoard[]} o.heads  the toolhead boards, T0 first
+   */
+  constructor({ main, heads }) {
+    this.main = main;
+    this.heads = heads;
+    this.tool = -1;          // the head on the carriage (EV_TOOL active), -1 none
+    this.active = heads.map(() => false);
+    this.lanes = heads.map(() => false); // filament at each head's switch
+    this.log = [];
+  }
+
+  /** Before each run of the boards: the events since the last, through */
+  update() {
+    for (const [, type, unit, , value] of this.main.readEvents()) {
+      const head = this.heads[unit];
+      if (!head) continue;
+      if (type === EV_TOOL) {
+        const active = !!(value & 1);
+        head.setAnalog(ACTIVE[0], ACTIVE[1], active ? PRESSED : IDLE);
+        head.setAnalog(GRAB_VALID[0], GRAB_VALID[1], value & 2 ? PRESSED : IDLE);
+        if (active !== this.active[unit]) {
+          this.active[unit] = active;
+          this.tool = this.active.indexOf(true);
+          this.log.push(`head ${unit} ${active ? 'on the carriage' : 'off the carriage'}`);
+        }
+      } else if (type === EV_GAP) {
+        head.setValue(0, 0, value);
+      } else if (type === EV_FILAMENT) {
+        const at = !!(value & 1);
+        head.setAnalog(FILAMENT_SWITCH[0], FILAMENT_SWITCH[1], at ? PRESSED : IDLE);
+        if (at !== this.lanes[unit]) this.log.push(`lane ${unit} ${at ? 'at' : 'clear of'} the switch`);
+        this.lanes[unit] = at;
+      }
+    }
+    this.heads.forEach((h, i) => {
+      for (const [, type, , , value] of h.readEvents())
+        if (type === EV_EXTRUDE) this.main.setValue(1, i, value);
+    });
+  }
+
+  /** A lane's filament: 'out' none, 'in' put in at the feeder's port,
+   *  'loaded' to the nozzle, 'end' the spool run out (its end at the port) */
+  setLane(lane, state) {
+    this.main.setValue(2, lane, LANE_STATES[state]);
+  }
+
+  /** The SoC's power rails (lava_io): a board is reset when its rail comes back */
+  powerOn(which) {
+    for (const b of which === 'main' ? [this.main] : this.heads) b.reset();
+  }
+
+  heldTool() { return this.tool; }
+}
