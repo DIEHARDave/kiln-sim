@@ -16,7 +16,8 @@
  * ready bits sit where the RCC's do, the GPIO, USART and watchdog are
  * F1-style. Modeled so far: flash, SRAM, system memory (flash size, unique
  * ID), the CRM's ready bits, the DWT cycle counter (Klipper's clock), GPIO
- * A-G, the host link USART and the watchdog; other peripherals are a
+ * A-G, ADC1/ADC2, SPI with the X/Y TMC2240s, the host link USART, a bxCAN
+ * stub and the watchdog; other peripherals are a
  * sparse register store whose first use is logged (-d unimp).
  *
  * The world (heaters, motion, the drivers, the docks) comes next
@@ -532,6 +533,261 @@ static const MemoryRegionOps iwdg_ops = {
 };
 
 /****************************************************************
+ * Analog inputs: what the ADC reads on each pin. Until the world
+ * drives them (heaters, docks), every pin reads a 100k NTC with a
+ * 4.7k pull-up at 25 C.
+ ****************************************************************/
+
+#define ADC1_BASE 0x40012400
+#define ADC2_BASE 0x40012800
+#define ANALOG_IDLE 3911
+static uint16_t analog_level[NPORTS][16];
+
+static uint32_t analog_now(int port, int pin)
+{
+    return analog_level[port][pin];
+}
+
+/* The chip's temperature sensor (ADC channel 16) at 35 C: V25 1.43 V,
+ * 4.3 mV/C falling, of 3.3 V */
+static uint16_t chip_temp_level(void)
+{
+    double v = 1.43 - 0.0043 * (35.0 - 25.0);
+    return (uint16_t)lround(v / 3.3 * 4095.0);
+}
+
+/****************************************************************
+ * ADC1/ADC2: STM32F1 layout (SR, CR2, SQR3, DR)
+ ****************************************************************/
+
+#define A_SR    0x00
+#define A_CR2   0x08
+#define A_SQR3  0x34
+#define A_DR    0x4c
+#define SR_EOC  0x02
+#define SR_STRT 0x10
+#define CR2_ADON   (1u << 0)
+#define CR2_CAL    (1u << 2)
+#define CR2_RSTCAL (1u << 3)
+#define CR2_SWSTART (1u << 22)
+
+typedef struct {
+    uint32_t reg[0x50 / 4];
+    QEMUTimer *done;
+    MemoryRegion mr;
+} F1Adc;
+static F1Adc adcs[2];
+
+static void adc_done(void *opaque)
+{
+    F1Adc *a = opaque;
+    unsigned ch = a->reg[A_SQR3 / 4] & 0x1f;
+    uint32_t v = 0;
+    if (ch < 8) {             /* PA0-PA7 */
+        v = analog_now(0, ch);
+    } else if (ch < 10) {     /* PB0-PB1 */
+        v = analog_now(1, ch - 8);
+    } else if (ch < 16) {     /* PC0-PC5 */
+        v = analog_now(2, ch - 10);
+    } else if (ch == 16) {    /* the temperature sensor */
+        v = chip_temp_level();
+    } else if (ch == 17) {    /* Vrefint, 1.2 V */
+        v = 1489;
+    }
+    a->reg[A_DR / 4] = v;
+    a->reg[A_SR / 4] |= SR_EOC;
+}
+
+static uint64_t adc_read(void *opaque, hwaddr off, unsigned size)
+{
+    F1Adc *a = opaque;
+    if (off >= sizeof(a->reg)) {
+        return 0;
+    }
+    uint32_t v = a->reg[off / 4];
+    if (off == A_DR) {
+        a->reg[A_SR / 4] &= ~SR_EOC; /* reading DR clears EOC */
+    }
+    return v;
+}
+
+static void adc_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    F1Adc *a = opaque;
+    if (off >= sizeof(a->reg)) {
+        return;
+    }
+    if (off == A_SR) {
+        a->reg[A_SR / 4] &= val; /* the flags clear by writing 0 */
+        return;
+    }
+    if (off == A_CR2) {
+        val &= ~(CR2_CAL | CR2_RSTCAL); /* calibration: done at once */
+        if ((val & CR2_SWSTART) && (a->reg[A_CR2 / 4] & CR2_ADON)) {
+            a->reg[A_SR / 4] |= SR_STRT;
+            a->reg[A_SR / 4] &= ~SR_EOC;
+            timer_mod(a->done, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 14000);
+        }
+        val &= ~CR2_SWSTART;
+    }
+    a->reg[off / 4] = val;
+}
+
+static const MemoryRegionOps adc_ops = {
+    .read = adc_read,
+    .write = adc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/****************************************************************
+ * SPI (STM32F1 layout: CR1, CR2, SR, DR), byte at a time: a write to DR
+ * is answered at once by the device whose chip select is low. On the main
+ * board: the X and Y drivers, TMC2240s on spi2 (CS PB12) and spi4
+ * (0x40004000 on the AT32F403A, CS PE12). The toolhead's accelerometer
+ * (spi1, CS PA4) has no model yet: it reads 0.
+ ****************************************************************/
+
+#define SPI_SR_RXNE 0x01
+#define SPI_SR_TXE  0x02
+
+/* A TMC2240 on SPI: 40-bit datagrams (an address byte, bit 7 = write,
+ * then 32 bits MSB first). The reply to each datagram is the status byte
+ * and the register the previous datagram named, as the chip answers. */
+typedef struct {
+    int cs_port, cs_pin;
+    uint32_t reg[128];
+    uint8_t in[5], out[5];
+    int pos;
+    uint8_t last;
+} Tmc2240;
+
+typedef struct {
+    hwaddr base;
+    uint32_t cr1, cr2, sr, dr;
+    Tmc2240 *dev;           /* on this bus, or NULL */
+    MemoryRegion mr;
+} F1Spi;
+
+static Tmc2240 tmc_x = { .cs_port = 1, .cs_pin = 12 };
+static Tmc2240 tmc_y = { .cs_port = 4, .cs_pin = 12 };
+static F1Spi spis[3];
+static int nspis;
+
+static void tmc2240_reset(Tmc2240 *t)
+{
+    memset(t->reg, 0, sizeof(t->reg));
+    t->reg[0x04] = 0x40000000;          /* IOIN: VERSION 0x40 */
+    t->reg[0x51] = 2038 + 231;          /* ADC_TEMP: 30 C */
+    t->reg[0x50] = 0x00000a3c;          /* ADC_VSUPPLY_AIN: 24 V */
+    t->pos = 0;
+    t->last = 0;
+}
+
+static void tmc2240_cs(Tmc2240 *t, int level)
+{
+    if (!level) {                       /* selected: a new datagram */
+        uint32_t v = t->reg[t->last & 0x7f];
+        t->out[0] = 0;                  /* SPI_STATUS: all clear */
+        t->out[1] = v >> 24;
+        t->out[2] = v >> 16;
+        t->out[3] = v >> 8;
+        t->out[4] = v;
+        t->pos = 0;
+    }
+}
+
+static uint8_t tmc2240_byte(Tmc2240 *t, uint8_t b)
+{
+    if (t->pos >= 5) {
+        return 0;
+    }
+    uint8_t r = t->out[t->pos];
+    t->in[t->pos++] = b;
+    if (t->pos == 5) {
+        uint8_t a = t->in[0] & 0x7f;
+        uint32_t v = ldl_be_p(&t->in[1]);
+        if ((t->in[0] & 0x80) && a != 0x04 && a != 0x50 && a != 0x51) {
+            t->reg[a] = v;
+            if (a == 0x01) {
+                t->reg[a] = 0;          /* GSTAT: write 1 to clear */
+            }
+        }
+        t->last = a;
+    }
+    return r;
+}
+
+static uint64_t spi_read(void *opaque, hwaddr off, unsigned size)
+{
+    F1Spi *sp = opaque;
+    switch (off) {
+    case 0x00: return sp->cr1;
+    case 0x04: return sp->cr2;
+    case 0x08: return sp->sr;
+    case 0x0c:
+        sp->sr &= ~SPI_SR_RXNE;
+        return sp->dr;
+    }
+    return 0;
+}
+
+static void spi_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    F1Spi *sp = opaque;
+    switch (off) {
+    case 0x00: sp->cr1 = val; break;
+    case 0x04: sp->cr2 = val; break;
+    case 0x08: sp->sr &= val | ~0x10u; break;   /* CRCERR clears by 0 */
+    case 0x0c: {
+        Tmc2240 *t = sp->dev;
+        bool sel = t && !pin_level(t->cs_port, t->cs_pin);
+        sp->dr = sel ? tmc2240_byte(t, val) : 0;
+        sp->sr |= SPI_SR_RXNE | SPI_SR_TXE;
+        break;
+    }
+    }
+}
+
+static const MemoryRegionOps spi_ops = {
+    .read = spi_read,
+    .write = spi_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void spi_add(MemoryRegion *sys, hwaddr base, Tmc2240 *dev)
+{
+    F1Spi *sp = &spis[nspis++];
+    sp->base = base;
+    sp->dev = dev;
+    memory_region_init_io(&sp->mr, NULL, &spi_ops, sp, "u1.spi", 0x400);
+    memory_region_add_subregion_overlap(sys, base, &sp->mr, 1);
+}
+
+static void spi_reset(void)
+{
+    for (int i = 0; i < nspis; i++) {
+        spis[i].cr1 = spis[i].cr2 = spis[i].dr = 0;
+        spis[i].sr = SPI_SR_TXE;
+    }
+    tmc2240_reset(&tmc_x);
+    tmc2240_reset(&tmc_y);
+}
+
+/* Chip selects: a falling edge starts a datagram */
+static void spi_cs_changed(int port, uint32_t old_odr)
+{
+    Tmc2240 *ts[2] = { &tmc_x, &tmc_y };
+    for (int i = 0; i < 2; i++) {
+        Tmc2240 *t = ts[i];
+        if (port == t->cs_port && ((old_odr ^ gpio[port].odr) >> t->cs_pin) & 1) {
+            tmc2240_cs(t, (gpio[port].odr >> t->cs_pin) & 1);
+        }
+    }
+}
+
+/****************************************************************
  * bxCAN (CAN1 0x40006400, CAN2 0x40006800): the main board brings up
  * CAN2 on PB5/PB6. Nothing is on the bus: init and sleep requests are
  * acknowledged at once, the transmit mailboxes stay empty, nothing
@@ -583,10 +839,16 @@ static void heaters_advance(void)
 
 static void motion_gpio(int port, uint32_t old_odr)
 {
+    if (board == &board_main) {
+        spi_cs_changed(port, old_odr);
+    }
 }
 
 static void analog_set(int port, int pin, uint32_t level)
 {
+    if (port >= 0 && port < NPORTS && pin >= 0 && pin < 16) {
+        analog_level[port][pin] = MIN(level >> 4, 4095u); /* 16 bit in */
+    }
 }
 
 /****************************************************************
@@ -598,6 +860,11 @@ static void kiln_u1_reset(void *opaque)
     g_hash_table_remove_all(regs);
     store_set(RCC_BASE + 0x00, 0x83); /* HICK on */
     gpio_reset();
+    spi_reset();
+    for (int i = 0; i < 2; i++) {
+        memset(adcs[i].reg, 0, sizeof(adcs[i].reg));
+        timer_del(adcs[i].done);
+    }
     u_sr = SR_TXE | SR_TC;
     u_cr1 = u_cr2 = u_cr3 = u_brr = u_dr = 0;
     usart_update();
@@ -654,6 +921,22 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
         hwaddr base = CAN1_BASE + 0x400 * i;
         memory_region_init_io(&can_mr[i], NULL, &can_ops, (void *)(uintptr_t)base, "u1.can", 0x400);
         memory_region_add_subregion_overlap(sys, base, &can_mr[i], 1);
+    }
+    for (int p = 0; p < NPORTS; p++) {
+        for (int i = 0; i < 16; i++) {
+            analog_level[p][i] = ANALOG_IDLE;
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        adcs[i].done = timer_new_ns(QEMU_CLOCK_VIRTUAL, adc_done, &adcs[i]);
+        memory_region_init_io(&adcs[i].mr, NULL, &adc_ops, &adcs[i], "u1.adc", 0x400);
+        memory_region_add_subregion_overlap(sys, i ? ADC2_BASE : ADC1_BASE, &adcs[i].mr, 1);
+    }
+    if (b == &board_main) {
+        spi_add(sys, 0x40003800, &tmc_x);  /* spi2 */
+        spi_add(sys, 0x40004000, &tmc_y);  /* spi4 */
+    } else {
+        spi_add(sys, 0x40013000, NULL);    /* spi1: the accelerometer */
     }
     memory_region_init_io(&iwdg_mr, NULL, &iwdg_ops, NULL, "u1.wdt", 0x400);
     memory_region_add_subregion_overlap(sys, IWDG_BASE, &iwdg_mr, 1);

@@ -85,6 +85,10 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      2.1.0 has the plain interrupt serial driver; 2.2.0 adds a DMA one.
    - The sim's toolhead build: Snapmaker's `at32f415_config` without USB,
      with `CONFIG_SERIAL=y`, USART3 (PB10/PB11) at 921600.
+   - Both builds need `CONFIG_WANT_SC7A20=y` on the make line: Snapmaker's
+     configs set it, but 2.1.0's Kconfig has no such symbol, so the config
+     sync drops it and the toolheads miss `query_sc7a20`:
+     `make OUT=out-x/ KCONFIG_CONFIG=<config> CONFIG_WANT_SC7A20=y`.
 2. **QEMU machines** in the sim's QEMU (`qemu/hw/arm/kiln_u1.c`), after
    `kiln_flsun.c` (also an F1-style chip). STARTED 2026-12-23 on ai-apps2
    (branch feat/u1): both machines boot the 2.1.0 firmware and answer
@@ -92,7 +96,12 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
    (1 MiB main / 128 KiB head, erased; Snapmaker's power-loss record sits
    in the last two sectors), SRAM, system memory, CRM ready bits, DWT,
    GPIO, the host link USART, the watchdog, and a bxCAN stub (the main
-   board brings up CAN2 on PB5/PB6; nothing on the bus). Still to do:
+   board brings up CAN2 on PB5/PB6; nothing on the bus), ADC1/ADC2, and SPI
+   with the X/Y TMC2240 register files. With these, Snapmaker's klippy
+   (native, on ai-apps2) reaches ready on the full `lava/printer.cfg`.
+   Pacing as the T1's mainboard: `-icount shift=0,align=off,sleep=on`,
+   `KILN_VCLOCK`, `KILN_IDLE_WFI=1` (without it: "Rescheduled timer in the
+   past"). Still to do:
    - `kiln-u1-main` (AT32F403A):
      - CRM, the AT32 clock unit, which the firmware polls at start;
      - GPIO (F1 style);
@@ -108,7 +117,11 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      build of the toolhead firmware), USB later: the AT32 OTG FS device
      controller with USB CDC, true to the real board and the path a
      firmware update uses.
-3. **klippy in Pyodide:**
+3. **klippy in Pyodide.** What Snapmaker's klippy needs on the host
+   (found running it natively): an MQTT broker (`[mqtt]`, localhost:1883),
+   `lava_io` (it switches the MCUs' power and boot pins), the Python
+   modules paho-mqtt, cryptography, numpy, and `spidev`/`gpiod` for the
+   head RFID readers (stand-ins in `py/u1/host/`).
    - u1-klipper's klippy, with its chelper built as the sim does for
      Kiln;
    - stubs for `stepper_calibrate` (.so), `mqtt` (no broker) and
