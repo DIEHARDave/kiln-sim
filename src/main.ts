@@ -22,6 +22,7 @@ import { pointAt } from './emu/headpath.js';
 import { PrinterScene } from './view/scene';
 import type { Transport } from './sim/moonraker';
 import { EmulatedPrinter, KlippyTransport, withActiveExtruder } from './emu/emuprinter';
+import { connectStock } from './emu/stockprinter';
 import { EmulatedDelta } from './emu/emudelta';
 import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
@@ -231,16 +232,15 @@ if (!boardProfile) new MotorLab(cards.add('motor', 'Motor model', ICONS.motor).b
 
 // The printer's system (Simulator Settings, OS build; ?build=): Kiln OS's
 // latest release (its config, extras and HelixScreen), its development
-// branch, or the printer's stock firmware: the bare hardware config, and
-// the stock system's screen where the printer has one (profile.stock).
-// ?config=stock is stock's old name
+// branch, or the printer's stock firmware: its maker's own system, without
+// Kiln OS, where the sim has it (profile.stock: the T1's stock host,
+// server/stock/; stockprinter.ts). ?config=stock is stock's old name
 type KilnBuild = 'release' | 'dev';
 type OsBuild = KilnBuild | 'stock';
 const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'], ad5x: ['release', 'dev'] };
 const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev', ad5x: 'release' };
-// a stock config to run (the AD5X has Kiln OS's only)
-const hasStock = !boardProfile
-  || (!!boardProfile.board?.kilnConfig && boardProfile.board.kilnConfig !== boardProfile.board.config);
+// the maker's firmware emulated (the others' isn't here)
+const hasStock = !!profile.stock;
 const osBuild: OsBuild = (() => {
   const has = BUILDS_OF[profile.id] ?? ['release'];
   const dflt = DEFAULT_BUILD[profile.id] ?? has[0];
@@ -304,8 +304,8 @@ function showScreen(): void {
     screenNote.append(openLink(src), '.');
   } else if (stock) {
     stockFrame = frame(stockFrame, `${profile.stock} screen`, STOCK_SCREEN);
-    screenNote.textContent = `${profile.stock}, the printer's own system, running on a QEMU board (server/stock/), `
-      + 'seen and touched through the DeltaKit Remote Screen. It is not connected to this printer yet. ';
+    screenNote.textContent = `${profile.stock}, the printer's own system, running on a QEMU board (server/stock/) `
+      + "with the maker's firmware on the emulated mainboard, seen and touched through the DeltaKit Remote Screen. ";
     screenNote.append(openLink(STOCK_SCREEN), '.');
   } else {
     screenNote.textContent = SIM_NOTE;
@@ -338,7 +338,7 @@ if (profile.stock && osBuild === 'stock') {
     stockReady = true;
     (screenSeg.querySelector('[data-v="stock"]') as HTMLElement).hidden = false;
     screenSeg.hidden = false;
-    if (localStorage.getItem('kiln-sim.screen') === 'stock') {
+    if (localStorage.getItem('kiln-sim.screen') !== 'sim') {
       screenView = 'stock';
       paceListeners.forEach((f) => f());
       showScreen();
@@ -521,8 +521,8 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
           const v = btn.dataset.v as OsBuild;
           if (v === 'stock') {
             btn.disabled = !hasStock;
-            btn.title = hasStock ? `The ${profile.name}'s own firmware: its bare hardware config${profile.stock ? `, and ${profile.stock}'s screen` : ''}`
-              : `The ${profile.name} runs Kiln OS's config only here`;
+            btn.title = hasStock ? `The ${profile.name}'s own firmware, without Kiln OS: ${profile.stock}, with its screen`
+              : `The ${profile.name}'s own firmware isn't emulated here`;
             continue;
           }
           const ok = (BUILDS_OF[profile.id] ?? []).includes(v);
@@ -534,7 +534,7 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
         note.textContent = ((BUILDS_OF[profile.id] ?? []).includes('release')
           ? `Kiln OS's latest release (${name('release')}) or the development branch (${name('dev')}): its config, extras and HelixScreen`
           : `No Kiln OS release has the ${profile.name} yet: the development branch (${name('dev')})`)
-          + (hasStock ? `, or the printer's stock firmware${profile.stock ? ' and its screen' : ''}` : '')
+          + (hasStock ? `, or the maker's own firmware (${profile.stock}) with its screen` : '')
           + '. Changing it restarts the printer';
       });
   }
@@ -967,7 +967,7 @@ function cameraFeed(on: boolean): void {
 }
 
 // An emulated FLSun delta: its one board and klippy
-if (delta && klippy && boardProfile?.board && !powerOff) {
+if (delta && klippy && boardProfile?.board && !powerOff && osBuild !== 'stock') {
   const board = boardProfile.board;
   void (async () => {
     const [disk, bridge] = await Promise.all([diskReady, serverReady]);
@@ -1004,6 +1004,15 @@ if (delta && klippy && boardProfile?.board && !powerOff) {
       klippy.connect(s.gcode, s.addFile);
     }, (e) => { emuStage = `could not start: ${e}`; });
   })();
+}
+
+// The maker's own firmware: the stock host's Klipper and Moonraker, the
+// page a client of it
+if (delta && klippy && osBuild === 'stock' && !powerOff) {
+  const link = connectStock(klippy, delta);
+  const tick = () => { emuStage = link.ready() ? '' : link.stage(); };
+  setInterval(tick, 1000);
+  tick();
 }
 
 // Kiln OS's Klipper: the boards, klippy and the printer in a worker

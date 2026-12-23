@@ -61,9 +61,12 @@ has the bridge; an older one stops trying. The Screen card's **Sim screen
 | HelixScreen** switch only changes what the bezel shows: the printer,
 Moonraker and its HelixScreen keep running, mid print too. The Simulator
 Settings card's **OS build** (Kiln OS Release, Dev, Stock firmware)
-restarts the printer on that build; with the stock firmware no
-HelixScreen runs (the T1's stock system has its own screen:
-server/stock/). Stop the containers with
+restarts the printer on that build. Stock firmware is the maker's own
+system without Kiln OS, where the sim has it: the T1's stock host
+(server/stock/: FLSun's system, Klipper and Moonraker, the mainboard on
+FLSun's MCU firmware). Then the tab runs no board or klippy and no
+HelixScreen runs here: the page follows the stock host's Moonraker
+(`/stock-moonraker/`, src/emu/stockprinter.ts) and shows its screen. Stop the containers with
 `docker compose -f server/docker-compose.yml stop`.
 
 ## The screen outside the page
@@ -94,9 +97,8 @@ Every printer runs Kiln OS's config of it by default, with its
 `kiln_c5_config.py`, `kiln_ad5x_config.py`), from Kiln OS's latest
 release where it has the printer and the development branch otherwise.
 The Simulator Settings card's **OS build** switches to the other
-(`&build=release`, `&build=dev`) or to the printer's stock firmware, the
-bare hardware config (`&build=stock`; the AD5X has none). That restarts
-the printer.
+(`&build=release`, `&build=dev`) or to the maker's own firmware
+(`&build=stock`, the T1 only: above). That restarts the printer.
 
 ## Which printer HelixScreen shows
 

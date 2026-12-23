@@ -7,7 +7,7 @@
 
 import type { Status } from '../sim/moonraker';
 import type { PrinterProfile } from '../sim/profiles';
-import { effector } from '../sim/delta';
+import { carriages, effector } from '../sim/delta';
 
 type Vec4 = [number, number, number, number];
 type Vec3 = [number, number, number];
@@ -64,6 +64,22 @@ export class EmulatedDelta {
       const p = effector(this.profile.delta!, this.carriages);
       if (p) this.pos = [p[0], p[1], p[2], 0];
     }
+    this.moved();
+  }
+
+  /** The head where a Moonraker reports it (motion_report.live_position:
+   * x, y, z, e), at time t (s): the printer on its maker's own firmware
+   * (stockprinter.ts), with no board in the tab */
+  follow(live: Vec4, t: number): void {
+    this.time = Math.max(this.time, t);
+    this.pos = [live[0], live[1], live[2], 0];
+    this.filament = live[3];
+    if (this.profile.kinematics !== 'corexy') this.carriages = carriages(this.profile.delta!, live);
+    this.moved();
+  }
+
+  // the deposits and the velocity, from the head's new position
+  private moved(): void {
     this.lay();
     const dt = this.time - this.prev.t;
     if (dt >= 0.02) {
