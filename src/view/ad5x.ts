@@ -9,9 +9,12 @@
 // over the top to the head. The touchscreen stands on the top band, tilted
 // back. Inside: a CoreXY gantry (two smooth rods along Y at the sides, the
 // head on two rods along X, the motors at the back), the silver toolhead
-// with its round fan and warning label, and the bed (a gold PEI sheet on
-// an aluminum plate, the clip-on handle at the front) on a carrier riding
-// two lead screws and their rods at the back.
+// with its round fan and warning label, and the bed (an olive-gold PEI
+// sheet on a light aluminum plate, its wide handle at the front) on three
+// lifters (the owner's photo): a lead screw and a smooth rod in each front
+// corner, and at the back, in a channel in the middle of the back wall, a
+// lead screw between two rods; perforated grilles on the back wall's
+// inside, right of the channel.
 //
 // Coordinates as scene.ts: printer X -> three x, printer Y -> three -z,
 // printer Z -> three y (up). The head's origin is the nozzle's tip, at
@@ -35,6 +38,8 @@ const BAND = 38;          // the band round the top
 const NOZZLE_Y = 312;     // the nozzle's height (Z 220 puts the bed just over the floor)
 const RAIL = 62;          // the gantry's rods, over the nozzle
 const RAIL_X = [X0 + POST + 10, X1 - POST - 10]; // the Y rods
+// the bed's lifters: a screw in each front corner (X), one at the back's middle
+const Z_FRONT = [-34, 254], Z_FRONT_Y = 2, Z_BACK_Y = 266;
 // the IFS on the right side: spools 190 across, 66 wide, two rows
 const SPOOL_R = 95, SPOOL_W = 66;
 const SPOOL_IN = 18;      // the spool's inner flange, out from the side panel
@@ -54,8 +59,8 @@ const C = {
   screw: 0x9aa1ab,
   head: 0xc9ccd1,
   headDark: 0x1a1b1e,
-  plate: 0x9a9ea5,
-  pei: 0xb59c55,
+  plate: 0xbfc2c6,
+  pei: 0x958752,
   ifs: 0xdcdde0,
   holder: 0x9ea2a8,
   flange: 0x17181b,
@@ -123,6 +128,18 @@ const ventTexture = (cols: number, rows: number) => canvasTexture(512, 512, (c) 
     const x = i * cw + cw * 0.12, y = j * rh + rh * 0.3;
     c.beginPath();
     c.roundRect(x, y, cw * 0.76, rh * 0.42, rh * 0.2);
+    c.fill();
+  }
+});
+
+// a perforated grille: rows of round holes in a black frame
+const perfTexture = () => canvasTexture(128, 256, (c) => {
+  c.fillStyle = '#16171a';
+  c.fillRect(0, 0, 128, 256);
+  c.fillStyle = '#050506';
+  for (let y = 10; y < 250; y += 9) for (let x = 10 + ((y / 9) % 2) * 4; x < 120; x += 9) {
+    c.beginPath();
+    c.arc(x, y, 3, 0, Math.PI * 2);
     c.fill();
   }
 });
@@ -315,26 +332,43 @@ export class Ad5xModel {
     this.box(b, M.plate, -14, 234, -14, 236, -11, -2, 3);
     this.bedHeat = mat(C.pei, { roughness: 0.88, metalness: 0.15, emissive: new THREE.Color(0xff3300), emissiveIntensity: 0 });
     this.box(b, this.bedHeat, -8, 228, -10, 230, -2, 0, 1);
-    // the clip-on handle on the sheet's front edge
-    this.box(b, M.black, 62, 158, -20, -8, -5, 3, 3);
-    // the carrier: two arms forward from the back, a cross beam, the nuts
-    for (const x of [12, 208]) {
-      this.box(b, M.frame, x - 10, x + 10, -4, 276, -32, -12, 2);
-      this.box(b, M.frame, x - 18, x + 18, 252, 280, -46, -12, 3);
+    // the handle: a wide light bar along the plate's front edge
+    this.box(b, mat(0xc9ccd0, { metalness: 0.6, roughness: 0.35 }), 50, 170, -24, -10, -13, -3, 4);
+    // the lifters' brackets: one out to each front corner's screw, one back
+    // to the middle one; a green arrow on each front one
+    const arrow = mat(0x6fcf5a, { emissive: new THREE.Color(0x2f7a22), emissiveIntensity: 0.4 });
+    for (const [x, sx] of Z_FRONT.map((x) => [x, Math.sign(x - 110)])) {
+      const inner = sx < 0 ? -14 : 234;
+      this.box(b, M.black, Math.min(x, inner), Math.max(x, inner), -24, 12, -26, -6, 3);
+      this.box(b, M.black, x - 13, x + 13, Z_FRONT_Y - 13, Z_FRONT_Y + 13, -34, -6, 4); // the nut's block
+      const tri = new THREE.Mesh(new THREE.CircleGeometry(4, 3).rotateX(-Math.PI / 2).rotateY(sx < 0 ? 0 : Math.PI), arrow);
+      tri.position.set(x - 11 * sx, -5.8, -(-6));
+      b.add(tri);
     }
-    this.box(b, M.frame, 2, 218, 254, 274, -28, -12, 2);
+    this.box(b, M.black, 72, 148, 230, Z_BACK_Y + 14, -28, -6, 3);
   }
 
   private buildGantry(M: Record<string, THREE.MeshStandardMaterial>): void {
     const r = this.root;
     const rail = NOZZLE_Y + RAIL;
-    // Z: a lead screw and a smooth rod on each side at the back, top blocks
-    for (const x of [12, 208]) {
-      this.cylV(r, M.screw, 4, x, 266, BASE_H, H - BAND - 8, 12);
-      for (const dx of [-26, 26]) this.cylV(r, M.rod, 5, x + dx, 266, BASE_H, H - BAND - 8);
-      this.box(r, M.frame, x - 36, x + 36, 254, 282, H - BAND - 14, H - BAND, 2);
-      this.box(r, M.black, x - 20, x + 20, 252, 284, BASE_H, BASE_H + 30, 3); // the Z motor
+    // Z: in each front corner a lead screw, its smooth rod in front of it,
+    // up to a block under the Y rod; the motor's housing on the floor
+    for (const x of Z_FRONT) {
+      this.cylV(r, M.screw, 4, x, Z_FRONT_Y, BASE_H, rail - 18, 12);
+      this.cylV(r, M.rod, 4, x, Z_FRONT_Y - 28, BASE_H, rail - 18);
+      this.box(r, M.black, x - 10, x + 10, Z_FRONT_Y - 38, Z_FRONT_Y + 10, rail - 30, rail - 16, 3);
+      this.box(r, M.black, x - 15, x + 15, Z_FRONT_Y - 38, Z_FRONT_Y + 16, BASE_H, BASE_H + 34, 4);
     }
+    // at the back: a lead screw between two rods, in a channel in the wall
+    this.cylV(r, M.screw, 4, 110, Z_BACK_Y, BASE_H, H - BAND - 10, 12);
+    for (const x of [80, 140]) this.cylV(r, M.rod, 4, x, Z_BACK_Y, BASE_H, H - BAND - 10);
+    this.box(r, M.black, 66, 154, Z_BACK_Y - 12, Z_BACK_Y + 14, H - BAND - 20, H - BAND, 2);
+    this.box(r, M.black, 94, 126, Z_BACK_Y - 14, Z_BACK_Y + 16, BASE_H, BASE_H + 34, 4);
+    this.box(r, mat(0x15161a, { roughness: 0.7 }), 58, 162, Z_BACK_Y + 16, Y1 - 5, BASE_H, H - BAND);
+    // the back wall's grilles, right of the channel
+    const perf = perfTexture();
+    for (const [h0, h1] of [[BASE_H + 30, BASE_H + 130], [BASE_H + 175, BASE_H + 320]])
+      this.decal(r, perf, 62, h1 - h0, new THREE.Vector3(205, (h0 + h1) / 2, -(Y1 - 5) + 0.4), 'front', false);
     // the Y rods along the sides, their brackets at both ends
     for (const x of RAIL_X) {
       this.cylY(r, M.rod, 4, x, Y0 + 14, Y1 - 14, rail);
