@@ -11,12 +11,19 @@
 # gap under the nozzle in um) go to that head as IN_VALUE unit 0 index 0,
 # for its inductance coil.
 #
-# The heads' own events are read and dropped: a channel nobody reads
-# fills up and stalls its board.
+# The main board's feeders hold each lane's filament: its EV_FILAMENT
+# records (unit: the lane = the head; value: bit 0 the filament at the
+# head's switch) become that head's switch (PA1, an analog button). A
+# head's EV_EXTRUDE records (the um its extruder moved) go back to the
+# main board as IN_VALUE unit 1, index the head. The heads' other events
+# are read and dropped: a channel nobody reads fills up and stalls its
+# board.
 #
 # With --lava-io PATH the relay also serves the lava_io stand-in
 # (py/u1/host/bin/lava_io) on that socket: the SoC's power rails to the
-# MCUs. A board is reset (IN_RESET) when its rail comes back on.
+# MCUs. A board is reset (IN_RESET) when its rail comes back on. The same
+# socket takes "filament LANE out|in|loaded": no filament in the lane,
+# filament put in at the feeder's port, or loaded to the nozzle.
 #
 # relay.py [--lava-io PATH] MAIN_SOCKET HEAD0_SOCKET [HEAD1_SOCKET ...]
 import os
@@ -29,12 +36,16 @@ import time
 REC = struct.Struct("<QBBHI")
 EV_TOOL = 10
 EV_GAP = 11
+EV_FILAMENT = 12
+EV_EXTRUDE = 13
 IN_ANALOG = 0x82
 IN_RESET = 0x83
 IN_VALUE = 0x84
 PRESSED, IDLE = 0, 3911 << 4      # 16-bit levels (the board keeps 12)
 ACTIVE = (1, 1)                   # PB1
 GRAB_VALID = (0, 3)               # PA3
+FILAMENT_SWITCH = (0, 1)          # PA1
+LANE_STATES = {"out": 0, "in": 1, "loaded": 2}
 LAVA_NAMES = ("MAIN_MCU_POWER", "HEAD_MCU_POWER", "HEAD_MCU0_BOOT",
               "HEAD_MCU1_BOOT", "HEAD_MCU2_BOOT", "HEAD_MCU3_BOOT")
 
@@ -63,8 +74,15 @@ class LavaIo:
 
     def command(self, line):
         words = line.split()
+        if words and words[0] == "filament":
+            if (len(words) != 3 or words[1] not in ("0", "1", "2", "3")
+                    or words[2] not in LANE_STATES):
+                return "error: filament LANE out|in|loaded"
+            self.main.sendall(REC.pack(0, IN_VALUE, 2, int(words[1]),
+                                       LANE_STATES[words[2]]))
+            return "ok"
         if not words or words[0] not in ("set", "get"):
-            return "error: set or get"
+            return "error: set, get or filament"
         if words[0] == "get":
             names = words[1:] or list(LAVA_NAMES)
             bad = [n for n in names if n not in self.values]
@@ -108,7 +126,7 @@ def main(argv):
         listener.listen(4)
     boards = [main_sock] + heads
     clients = {}
-    buf = b""
+    bufs = {s: b"" for s in boards}
     while True:
         watch = boards + list(clients) + ([listener] if listener else [])
         ready, _, _ = select.select(watch, [], [])
@@ -133,20 +151,29 @@ def main(argv):
             data = s.recv(65536)
             if not data:
                 return
-            if s is not main_sock:
-                continue
-            buf += data
+            buf = bufs[s] + data
             n = len(buf) // REC.size * REC.size
+            bufs[s] = buf[n:]
+            if s is not main_sock:
+                head = heads.index(s)
+                for off in range(0, n, REC.size):
+                    t, typ, unit, idx, val = REC.unpack_from(buf, off)
+                    if typ == EV_EXTRUDE:
+                        main_sock.sendall(REC.pack(0, IN_VALUE, 1, head, val))
+                continue
             for off in range(0, n, REC.size):
                 t, typ, unit, idx, val = REC.unpack_from(buf, off)
-                if typ == EV_TOOL and unit < len(heads):
+                if typ == EV_FILAMENT and unit < len(heads):
+                    analog(heads[unit], FILAMENT_SWITCH, val & 1)
+                    print("relay: lane %d %s the switch"
+                          % (unit, "at" if val & 1 else "clear of"), flush=True)
+                elif typ == EV_TOOL and unit < len(heads):
                     analog(heads[unit], ACTIVE, val & 1)
                     analog(heads[unit], GRAB_VALID, val & 2)
                     print("relay: head %d active %d grab_valid %d"
                           % (unit, val & 1, (val >> 1) & 1), flush=True)
                 elif typ == EV_GAP and unit < len(heads):
                     heads[unit].sendall(REC.pack(0, IN_VALUE, 0, 0, val))
-            buf = buf[n:]
 
 
 if __name__ == "__main__":

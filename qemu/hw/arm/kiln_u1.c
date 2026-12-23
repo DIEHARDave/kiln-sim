@@ -265,6 +265,7 @@ static int pin_level(int port, int pin)
 }
 
 static void heaters_advance(void);
+static void feeders_advance(void);
 static void motion_gpio(int port, uint32_t old_odr);
 
 /* Pins whose level changes don't go out as events (the step pins: the
@@ -297,6 +298,7 @@ static uint64_t gpio_read(void *opaque, hwaddr off, unsigned size)
         return g->cr[off / 4];
     case 0x08: {
         uint32_t v = 0;
+        feeders_advance(); /* the tachometers as of now */
         for (int pin = 0; pin < 16; pin++) {
             v |= (uint32_t)pin_level(port, pin) << pin;
         }
@@ -314,6 +316,7 @@ static void gpio_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
     GpioPort *g = &gpio[port];
     uint32_t old_odr = g->odr, old_cr[2] = { g->cr[0], g->cr[1] };
     heaters_advance(); /* the heaters up to now on the outputs as they were */
+    feeders_advance(); /* and the feeders' motors */
     switch (off) {
     case 0x00: case 0x04:
         g->cr[off / 4] = val;
@@ -1400,10 +1403,14 @@ static void coil_reset(void)
     }
 }
 
+static void feeder_host(int unit, int index, uint32_t value);
+
 static void host_value(int unit, int index, uint32_t value)
 {
     if (board == &board_head && unit == 0 && index == 0) {
         coil_gap = (int32_t)value / 1000.0;
+    } else if (board == &board_main) {
+        feeder_host(unit, index, value);
     }
 }
 
@@ -1429,7 +1436,11 @@ static void host_value(int unit, int index, uint32_t value)
 #define FIL_SW_PORT   0
 #define FIL_SW_PIN    1
 
+#define EV_FILAMENT   12        /* unit: the lane, value: bit 0 at the head's switch */
+#define EV_EXTRUDE    13        /* from a head: filament its extruder moved (um, int32) */
+
 static double filament_mm;      /* moved through the extruder */
+static double filament_unsent;  /* not yet in an EV_EXTRUDE */
 static uint64_t ext_steps;
 static long filament_logged;
 static bool filament_loaded = true;
@@ -1454,7 +1465,14 @@ static void head_steps(int port, uint32_t old_odr)
         return;
     }
     int dir = pin_level(EXT_DIR_PORT, EXT_DIR_PIN);
-    filament_mm += (dir ? 1 : -1) * EXT_MM_TURN / (200.0 * usteps);
+    double mm = (dir ? 1 : -1) * EXT_MM_TURN / (200.0 * usteps);
+    filament_mm += mm;
+    filament_unsent += mm;
+    if (fabs(filament_unsent) >= 0.05) {
+        long um = lround(filament_unsent * 1000);
+        kiln_event(EV_EXTRUDE, 0, 0, (uint32_t)(int32_t)um);
+        filament_unsent -= um / 1000.0;
+    }
     ext_steps++;
     tmcu.reg[0x6a] = (tmcu.reg[0x6a] + (dir ? 1 : -1) * (int)(256 / usteps)) & 1023;
     long tens = lround(floor(filament_mm / 10.0));
@@ -1463,6 +1481,181 @@ static void head_steps(int port, uint32_t old_odr)
         qemu_log("kiln-u1: filament %.1f mm (%" PRIu64 " steps, 1/%u, dir %d)\n",
                  filament_mm, ext_steps, usteps, dir);
     }
+}
+
+/****************************************************************
+ * The feeders (main board)
+ *
+ * Two feeders, left and right, each with two lanes. One DC motor per
+ * feeder drives a swing gear: turning one way (PWM on its A pin) it
+ * feeds lane 1, the other way (B pin) lane 2. A hall tachometer counts
+ * the motor's turns (one pulse a turn); two wheels on each lane count
+ * the filament going by (6 pulses a turn of 31.4 mm); an analog port
+ * sensor sees the filament in the lane's inlet, and reads high when the
+ * module is not there at all. Klipper's counter counts both edges.
+ *
+ * Each lane's filament is its tip, in mm from the port: the head's
+ * filament switch at PATH_SWITCH, the extruder's gears at PATH_GEARS.
+ * The motor pushes the tip up to the gears; past them, only the head's
+ * extruder moves it (its EV_EXTRUDE records, through the host). The tip
+ * at the switch goes to the head as EV_FILAMENT.
+ *
+ * The host loads lanes with IN_VALUE unit 2 (index the lane; value 0
+ * none, 1 put in at the port, 2 loaded to the nozzle) and moves them
+ * with unit 1 (index the head, value the um its extruder moved).
+ * Lanes are numbered by extruder: e0 is the left feeder's lane 2.
+ ****************************************************************/
+
+#define PATH_SWITCH   1000.0
+#define PATH_GEARS    1002.0
+#define PATH_NOZZLE   1075.0
+#define FEED_RPM_MAX  5000.0
+#define FEED_TAU      0.03      /* the motor's spin-up, s */
+#define FEED_RATIO    33.0      /* motor turns per wheel turn */
+#define WHEEL_MM      31.4159
+#define WHEEL_EDGES   12.0
+#define PORT_FILAMENT 205       /* 0.05 of full scale: filament there */
+#define PORT_EMPTY    2048      /* 0.5: the module, no filament */
+
+typedef struct {
+    uint8_t adc_pin;            /* on port A */
+    uint8_t wa_port, wa_pin, wb_port, wb_pin;
+    uint8_t feeder, dir;        /* dir 1: the A pin, 2: the B pin */
+    bool present;
+    double tip;
+    double wheel;               /* mm the wheels have turned, either way */
+    int sent;
+} Lane;
+
+static Lane lanes[4] = {
+    { 2, 3, 1, 3, 0, 0, 2 },    /* e0: left lane 2, PA2, wheels PD1 PD0 */
+    { 3, 4, 5, 4, 6, 0, 1 },    /* e1: left lane 1, PA3, wheels PE5 PE6 */
+    { 1, 3, 12, 3, 13, 1, 1 },  /* e2: right lane 1, PA1, wheels PD12 PD13 */
+    { 0, 3, 9, 3, 8, 1, 2 },    /* e3: right lane 2, PA0, wheels PD9 PD8 */
+};
+
+typedef struct {
+    uint8_t a_port, a_pin, b_port, b_pin, tach_port, tach_pin;
+    double rpm;                 /* + feeding lane 1 */
+    double turns;               /* either way, for the tachometer */
+} Feeder;
+
+static Feeder feeders[2] = {
+    { 3, 7, 3, 6, 3, 15 },      /* left: PD7 PD6, tachometer PD15 */
+    { 3, 5, 3, 4, 3, 14 },      /* right: PD5 PD4, tachometer PD14 */
+};
+
+static int64_t feed_t_last;
+
+static int out_level(int port, int pin)
+{
+    return pin_mode(port, pin) == 1 && ((gpio[port].odr >> pin) & 1);
+}
+
+static void lane_update(int l)
+{
+    Lane *ln = &lanes[l];
+    analog_level[0][ln->adc_pin] =
+        ln->present && ln->tip >= 0 ? PORT_FILAMENT : PORT_EMPTY;
+    int at = ln->present && ln->tip >= PATH_SWITCH;
+    if (at != ln->sent) {
+        ln->sent = at;
+        kiln_event(EV_FILAMENT, l, 0, at);
+        qemu_log("kiln-u1: lane %d %s the switch (tip %.1f mm)\n", l,
+                 at ? "at" : "clear of", ln->tip);
+    }
+}
+
+static void lane_move(int l, double mm)
+{
+    Lane *ln = &lanes[l];
+    if (mm == 0) {
+        return;
+    }
+    ln->tip += mm;
+    ln->wheel += fabs(mm);
+    double edges = ln->wheel * WHEEL_EDGES / WHEEL_MM;
+    gpio_set_input(ln->wa_port, ln->wa_pin, (long)floor(edges) & 1);
+    gpio_set_input(ln->wb_port, ln->wb_pin, (long)floor(edges + 0.5) & 1);
+    lane_update(l);
+}
+
+static void feeders_advance(void)
+{
+    if (board != &board_main) {
+        return;
+    }
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    double dt = (now - feed_t_last) / 1e9;
+    if (dt <= 0) {
+        return;
+    }
+    feed_t_last = now;
+    for (int f = 0; f < 2; f++) {
+        Feeder *m = &feeders[f];
+        int a = out_level(m->a_port, m->a_pin), b = out_level(m->b_port, m->b_pin);
+        double target = a && !b ? FEED_RPM_MAX : b && !a ? -FEED_RPM_MAX : 0;
+        if (target == 0 && fabs(m->rpm) < 1) {
+            m->rpm = 0;
+            continue;
+        }
+        double k = exp(-dt / FEED_TAU);
+        double turns = (target * dt + (m->rpm - target) * FEED_TAU * (1 - k)) / 60;
+        m->rpm = target + (m->rpm - target) * k;
+        m->turns += fabs(turns);
+        gpio_set_input(m->tach_port, m->tach_pin, (long)floor(m->turns * 2) & 1);
+        int dir = turns > 0 ? 1 : 2;
+        double mm = fabs(turns) / FEED_RATIO * WHEEL_MM;
+        for (int l = 0; l < 4; l++) {
+            Lane *ln = &lanes[l];
+            if (ln->feeder == f && ln->dir == dir && ln->present && ln->tip < PATH_GEARS) {
+                lane_move(l, MIN(mm, PATH_GEARS - ln->tip));
+            }
+        }
+    }
+}
+
+static void feeder_host(int unit, int index, uint32_t value)
+{
+    if (index < 0 || index >= 4) {
+        return;
+    }
+    Lane *ln = &lanes[index];
+    feeders_advance();
+    if (unit == 1) {            /* the head's extruder, on filament in its gears */
+        if (ln->present && ln->tip >= PATH_GEARS - 0.01) {
+            lane_move(index, (int32_t)value / 1000.0);
+        }
+    } else if (unit == 2) {
+        ln->present = value != 0;
+        ln->tip = value == 2 ? PATH_NOZZLE : value == 1 ? 0 : -1;
+        qemu_log("kiln-u1: lane %d %s\n", index,
+                 value == 2 ? "loaded" : value == 1 ? "put in at the port" : "empty");
+        lane_update(index);
+    }
+}
+
+static void feeders_reset(void)
+{
+    feed_t_last = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    for (int f = 0; f < 2; f++) {
+        feeders[f].rpm = 0;
+    }
+    for (int l = 0; l < 4; l++) {
+        lanes[l].sent = -1;     /* the heads hear it again */
+        lane_update(l);
+    }
+}
+
+static void feeders_init(void)
+{
+    for (int l = 0; l < 4; l++) {
+        lanes[l].present = true;
+        lanes[l].tip = PATH_NOZZLE;
+        lanes[l].sent = -1;
+    }
+    feed_t_last = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    /* the machine's reset at start sends the lanes */
 }
 
 /****************************************************************
@@ -1562,6 +1755,7 @@ static void kiln_u1_reset(void *opaque)
     tmc2209_reset(&tmcu);
     if (board == &board_main) {
         docks_reset();
+        feeders_reset();
         motion_inputs();
     }
     for (int i = 0; i < 2; i++) {
@@ -1639,6 +1833,9 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
         motion_init();
     }
     heaters_init(b == &board_main ? &bed_heater : &hotend_heater);
+    if (b == &board_main) {
+        feeders_init();
+    }
     if (b == &board_main) {         /* Z: PB4, address 0 */
         tmcu.port = 1, tmcu.pin = 4, tmcu.addr = 0;
     } else {                        /* the extruder: PA15, address 3 */
