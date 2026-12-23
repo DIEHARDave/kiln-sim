@@ -49,6 +49,7 @@ services:
         HELIX_FLSUN: ${KS_HELIX_KILN_FLSUN:-kiln-sim/helixscreen-homeserver:kiln-flsun}
         HELIX_C5: ${KS_HELIX_KILN_C5:-kiln-sim/helixscreen-homeserver:kiln-c5}
         HELIX_AD5X: ${KS_HELIX_KILN_AD5X:-kiln-sim/helixscreen-homeserver:kiln-ad5x}
+        HELIX_PAXX_U1: ${KS_HELIX_PAXX_U1:-ghcr.io/prestonbrown/helixscreen-homeserver:1.1.3}
     container_name: ${KS_PREFIX:-kiln-sim-}moonraker
     restart: unless-stopped
     ports:

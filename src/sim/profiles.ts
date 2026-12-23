@@ -75,6 +75,9 @@ export interface EmulatedBoard {
   // klippy's tree for this printer, a zip in public/klippy/ (default
   // klippy.zip, Kiln's): the U1's is Snapmaker's (py/u1/stage_u1.sh)
   bundle?: string;
+  // the same on PAXX's Extended Firmware (OS build "PAXX", the U1's
+  // default): Snapmaker's klippy with PAXX's patches (py/u1/stage_u1_paxx.sh)
+  paxxBundle?: string;
   // Pyodide packages its klippy imports beyond cffi and jinja2
   packages?: string[];
 }
@@ -175,7 +178,7 @@ export const PROFILES: PrinterProfile[] = [
     // toolhead boards (qemu/hw/arm/kiln_u1.c) under Snapmaker's klippy
     board: {
       machine: 'kiln-u1-main', image: '/fw/u1-main.bin', config: '/config/u1/printer.cfg', hostname: 'lava',
-      bundle: 'u1.zip', packages: ['numpy', 'cryptography'],
+      bundle: 'u1.zip', paxxBundle: 'u1-paxx.zip', packages: ['numpy', 'cryptography'],
       boards: [0, 1, 2, 3].map((i) => ({ machine: 'kiln-u1-head', image: '/fw/u1-head.bin', path: `/dev/kiln-u1-e${i}` })),
     },
     name: 'Snapmaker U1',

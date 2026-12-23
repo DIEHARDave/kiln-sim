@@ -13,9 +13,13 @@
 ARG HELIX_FLSUN=kiln-sim/helixscreen-homeserver:kiln-flsun
 ARG HELIX_C5=kiln-sim/helixscreen-homeserver:kiln-c5
 ARG HELIX_AD5X=kiln-sim/helixscreen-homeserver:kiln-ad5x
+# the U1 on PAXX's Extended Firmware: upstream HelixScreen, the release PAXX
+# pins (overlays/firmware-extended/69-app-helixscreen), upstream's image
+ARG HELIX_PAXX_U1=ghcr.io/prestonbrown/helixscreen-homeserver:1.1.3
 FROM ${HELIX_FLSUN} AS helix-flsun
 FROM ${HELIX_C5} AS helix-c5
 FROM ${HELIX_AD5X} AS helix-ad5x
+FROM ${HELIX_PAXX_U1} AS helix-paxx-u1
 
 FROM debian:bookworm-slim AS sleigh
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -50,6 +54,7 @@ COPY --from=sleigh /opt/sleigh /opt/plugins/sleigh
 COPY --from=helix-flsun /opt/helixscreen /opt/helix/kiln-flsun
 COPY --from=helix-c5 /opt/helixscreen /opt/helix/kiln-c5
 COPY --from=helix-ad5x /opt/helixscreen /opt/helix/kiln-ad5x
+COPY --from=helix-paxx-u1 /opt/helixscreen /opt/helix/paxx-u1
 
 COPY bridge.py entrypoint.sh moonraker.conf sleighd_sim.py screend.py /opt/kiln/
 RUN chmod 0755 /opt/kiln/entrypoint.sh

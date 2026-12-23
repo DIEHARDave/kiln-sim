@@ -13,6 +13,8 @@
 #    filament_protocol) in public/pyodide/, if they aren't there yet
 #
 # usage: py/u1/stage_u1.sh [<u1-klipper checkout>]
+#        U1_ZIP=<name> (default u1.zip), EXTRA_CONFIG=<folder> copied into
+#        config/u1/ (stage_u1_paxx.sh: PAXX's extended/)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SIM=$(cd "$HERE/../.." && pwd)
@@ -39,8 +41,11 @@ for d in kiln kiln-u1-e0 kiln-u1-e1 kiln-u1-e2 kiln-u1-e3; do
     grep -q "^serial: /dev/$d$" "$T/config/u1/printer.cfg" || { echo "no /dev/$d in printer.cfg" >&2; exit 1; }
 done
 cp "$U1/lava/fluidd.cfg" "$U1/lava/xyz_offset_calibration.cfg" "$T/config/u1/"
-(cd "$T" && rm -f "$SIM/public/klippy/u1.zip" && zip -qr "$SIM/public/klippy/u1.zip" .)
-ls -la "$SIM/public/klippy/u1.zip"
+[ -z "${EXTRA_CONFIG:-}" ] || cp -r "$EXTRA_CONFIG" "$T/config/u1/"
+U1_ZIP=${U1_ZIP:-u1.zip}
+(cd "$T" && zip -qr "$T.zip" .)
+mv -f "$T.zip" "$SIM/public/klippy/$U1_ZIP"
+ls -la "$SIM/public/klippy/$U1_ZIP"
 # Pyodide's own packages the U1's klippy imports, beside the others
 PY=$SIM/public/pyodide
 VER=$(jq -r .version "$SIM/node_modules/pyodide/package.json")
