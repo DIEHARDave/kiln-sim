@@ -31,6 +31,10 @@ KIND is "sticks", "cards" or "mcucards":
   POST   /power-cycle                    the printer's power switch, off and on:
                                          standin.py (SIGUSR1) stops the host board and
                                          starts the mainboard again from its flash
+  GET    /screen.png                     the board's own display as it is now (QEMU's
+                                         framebuffer: boot, FLSun's screen, the Kiln
+                                         installer, recovery), whatever runs on it;
+                                         503 while the board is off or starting
   POST   /power                          {"on": false}: the printer's power off (both
                                          boards stop, and stay off); {"on": true}: on
                                          again (standin.py boots it as at power on)
@@ -357,6 +361,97 @@ def power_cycle():
         os.kill(pid, signal.SIGUSR1)
     except (OSError, ValueError):
         raise Fail(409, "the stock host isn't running (no standin.pid)")
+
+
+def ppm_png(ppm):
+    '''A binary PPM (P6, 8-bit) as a PNG: rows of filter 0, deflated'''
+    parts, i = [], 0
+    while len(parts) < 4:
+        while ppm[i:i + 1].isspace():
+            i += 1
+        if ppm[i:i + 1] == b"#":
+            i = ppm.index(b"\n", i) + 1
+            continue
+        j = i
+        while not ppm[j:j + 1].isspace():
+            j += 1
+        parts.append(ppm[i:j])
+        i = j
+    if parts[0] != b"P6" or parts[3] != b"255":
+        raise Fail(500, "screendump: not an 8-bit P6")
+    w, h = int(parts[1]), int(parts[2])
+    px = ppm[i + 1:i + 1 + w * h * 3]
+    raw = b"".join(b"\0" + px[y * w * 3:(y + 1) * w * 3] for y in range(h))
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 3)) + chunk(b"IEND", b""))
+
+
+class BoardScreen:
+    """The board's display: QMP screendump on standin.py's screen-qmp.sock,
+    one connection kept while the board runs, a frame at most every 0.2 s
+    whoever asks"""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sock = None
+        self.buf = b""
+        self.png = None
+        self.at = 0.0
+
+    def _line(self):
+        while b"\n" not in self.buf:
+            d = self.sock.recv(65536)
+            if not d:
+                raise OSError("closed")
+            self.buf += d
+        line, self.buf = self.buf.split(b"\n", 1)
+        return json.loads(line)
+
+    def _cmd(self, name, **args):
+        self.sock.sendall(json.dumps({"execute": name, "arguments": args}).encode() + b"\n")
+        while True:
+            r = self._line()
+            if "return" in r:
+                return r["return"]
+            if "error" in r:
+                raise OSError(r["error"].get("desc", "QMP error"))
+            # an event: not ours
+
+    def _connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect(os.path.join(D, "screen-qmp.sock"))
+        self.sock, self.buf = s, b""
+        self._line()  # the greeting
+        self._cmd("qmp_capabilities")
+
+    def frame(self):
+        with self.lock:
+            if self.png and time.monotonic() - self.at < 0.2:
+                return self.png
+            out = os.path.join(D, "screen.png")
+            for attempt in (0, 1):
+                try:
+                    if not self.sock:
+                        self._connect()
+                    self._cmd("screendump", filename=out + ".ppm")
+                    break
+                except OSError:
+                    if self.sock:
+                        self.sock.close()
+                    self.sock = None
+                    if attempt:
+                        raise Fail(503, "the board is off or starting")
+            # PPM (this QEMU has no libpng) to PNG
+            with open(out + ".ppm", "rb") as f:
+                self.png = ppm_png(f.read())
+            self.at = time.monotonic()
+            return self.png
+
+
+SCREEN = BoardScreen()
 
 
 def set_power(on):
@@ -723,6 +818,18 @@ class Handler(BaseHTTPRequestHandler):
             raise Fail(400, "not JSON")
 
     def handle_any(self, method):
+        if method == "GET" and urllib.parse.urlsplit(self.path).path == "/screen.png":
+            try:
+                png = SCREEN.frame()
+            except Fail as e:
+                return self.reply(e.status, {"error": str(e)})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(png)
+            return
         try:
             u = urllib.parse.urlsplit(self.path)
             parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/") if p]

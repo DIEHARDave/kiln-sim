@@ -1020,7 +1020,10 @@ def qemu_args(boot, dtb, initrd_path):
          "-device", "i6300esb,addr=0x8",
          "-action", "reboot=shutdown,shutdown=pause",
          "-monitor", "unix:monitor.sock,server,nowait",
-         "-qmp", "unix:qmp.sock,server=on,wait=off"]
+         "-qmp", "unix:qmp.sock,server=on,wait=off",
+         # media.py's /screen.png: the board's own display (QMP takes one
+         # client a socket, and qmp.sock is this script's)
+         "-qmp", "unix:screen-qmp.sock,server=on,wait=off"]
     if initrd_path:
         a += ["-initrd", initrd_path]
     card = card_state()
@@ -1104,7 +1107,7 @@ def run_once(boot, dtb, mcu):
         initrd_path = os.path.join(D, "standin-initrd.img")
         with open(initrd_path, "wb") as f:
             f.write(boot.initrd)
-    for s in ("qmp.sock",):
+    for s in ("qmp.sock", "screen-qmp.sock"):
         try:
             os.unlink(s)
         except OSError:

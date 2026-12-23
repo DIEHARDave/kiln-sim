@@ -260,11 +260,16 @@ let screenView: 'sim' | 'helix' | 'stock' = 'sim';
 let helixUp = false;
 let panelSize = { w: 800, h: 480 };
 let helixFrame: HTMLIFrameElement | null = null;
-// The maker's own system (profile.stock) on its QEMU board (server/stock/),
-// shown through the DeltaKit Remote Screen; set once its host answers
+// The maker's own system (profile.stock) on its QEMU board (server/stock/):
+// seen and touched through the DeltaKit Remote Screen while its system
+// runs it, and otherwise (booting, off, the Kiln installer, recovery) the
+// board's own display, to watch (server/stock/media.py /screen.png)
 let stockFrame: HTMLIFrameElement | null = null;
+let boardFrame: HTMLImageElement | null = null;
 let stockReady = false;
+let remoteUp = false;
 const STOCK_SCREEN = '/stock-host/screen/';
+const BOARD_SCREEN = '/stock-media/screen.png';
 const screenNote = document.querySelector('.screen-note') as HTMLElement;
 const SIM_NOTE = screenNote.textContent ?? '';
 function showScreen(): void {
@@ -296,12 +301,17 @@ function showScreen(): void {
     return open;
   };
   if (helixFrame && !helix) helixFrame.style.display = 'none';
-  if (stockFrame && !stock) stockFrame.style.display = 'none';
+  if (stockFrame && !(stock && remoteUp)) stockFrame.style.display = 'none';
+  if (boardFrame && !(stock && !remoteUp)) boardFrame.style.display = 'none';
   if (helix) {
     const src = '/helixscreen/';
     helixFrame = frame(helixFrame, 'HelixScreen', src);
     screenNote.textContent = "The real HelixScreen, Kiln OS's, running on the printer's host beside a real Moonraker serving this printer's klippy (server/). ";
     screenNote.append(openLink(src), '.');
+  } else if (stock && !remoteUp) {
+    boardFrame = showBoard(bezel);
+    screenNote.textContent = "The board's own display (QEMU's framebuffer, server/stock/): booting, the Kiln OS installer, "
+      + `recovery, whatever runs on it. To watch only: touch comes with ${profile.stock}'s Remote Screen once its system is up.`;
   } else if (stock) {
     stockFrame = frame(stockFrame, `${profile.stock} screen`, STOCK_SCREEN);
     screenNote.textContent = `${profile.stock}, the printer's own system, running on a QEMU board (server/stock/) `
@@ -330,21 +340,59 @@ const screenSeg = (() => {
   screenCard.tools.appendChild(seg);
   return seg;
 })();
-// The stock system's screen, where this printer has one and its host
-// runs: with the stock firmware picked (OS build)
+// The board's display as an image, a new frame as soon as the last one is
+// in (a pause while the board is off or starting)
+function showBoard(bezel: HTMLElement): HTMLImageElement {
+  let img = boardFrame;
+  if (!img) {
+    img = document.createElement('img');
+    img.className = 'helix-frame board-frame';
+    img.alt = `${profile.stock}: the board's display`;
+    // fetched (a request cut off after 5 s: one can hang while the board restarts)
+    const el = img;
+    const next = async (): Promise<void> => {
+      let wait = 250;
+      if (el.style.display !== 'none') {
+        try {
+          const r = await fetch(BOARD_SCREEN, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+          if (!r.ok) throw new Error(String(r.status));
+          const old = el.src;
+          el.src = URL.createObjectURL(await r.blob());
+          if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+        } catch {
+          wait = 1500;
+        }
+      } else wait = 500;
+      setTimeout(() => void next(), wait);
+    };
+    bezel.appendChild(img);
+    void next();
+  }
+  img.width = panelSize.w;
+  img.height = panelSize.h;
+  img.style.display = '';
+  return img;
+}
+// The stock system's screen, with the stock firmware picked (OS build):
+// always there, the Remote Screen when its system answers, else the
+// board's display (checked every 3 s: it comes and goes as the board
+// reboots)
 if (profile.stock && osBuild === 'stock') {
-  void fetch(STOCK_SCREEN, { cache: 'no-store' }).then((r) => {
-    if (!r.ok) return;
-    stockReady = true;
-    (screenSeg.querySelector('[data-v="stock"]') as HTMLElement).hidden = false;
-    screenSeg.hidden = false;
-    if (localStorage.getItem('kiln-sim.screen') !== 'sim') {
-      screenView = 'stock';
-      paceListeners.forEach((f) => f());
+  stockReady = true;
+  (screenSeg.querySelector('[data-v="stock"]') as HTMLElement).hidden = false;
+  screenSeg.hidden = false;
+  if (localStorage.getItem('kiln-sim.screen') !== 'sim') screenView = 'stock';
+  const check = async () => {
+    let up = false;
+    try { up = (await fetch(STOCK_SCREEN, { cache: 'no-store' })).ok; } catch { /* down */ }
+    if (up !== remoteUp) {
+      remoteUp = up;
+      if (stockFrame && up) stockFrame.src = STOCK_SCREEN; // a fresh page for the new boot
       showScreen();
-      layout();
     }
-  }, () => { /* no stock host */ });
+  };
+  void check();
+  setInterval(() => void check(), 3000);
 }
 
 // A choice of a few, as a row of buttons (the cards' settings)
