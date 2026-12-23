@@ -402,6 +402,29 @@ Its **Printer host** setting puts Moonraker and HelixScreen under the CPU
 and memory of the T1's or the V400's host (measured on them), and the
 **Host load** card shows their load against it (`server/README.md`).
 
+### The Flashforge AD5X's two boards
+
+The AD5X's main board and toolhead board are the same N32G455 as the
+Creator 5's heater and toolhead boards: `kiln-ad5x-mainboard` and
+`kiln-ad5x-eboard` (`qemu/hw/arm/kiln_n32g455.c`) run Kiln OS's own
+builds for them (`klipper/mcu-firmware/`, staged as
+`public/fw/ad5x-mainboard.bin` and `ad5x-eboard.bin` by `py/stage.sh`).
+The main board steps the CoreXY motors and Z through TMC2209s on
+single-wire UARTs, heats the bed and reads the Y and Z switches and the
+bed weighing board's probe line; the toolhead board heats the hotend
+behind its 24 V switch and steps the extruder. The X switch is on the
+toolhead board: the page sets it from the head's place on the main
+board (`src/emu/ad5xworld.js`), which also answers for the weighing
+board on its host UART (tare, read: the nozzle's push on the bed).
+Klippy runs Kiln OS's AD5X config (`py/kiln_ad5x_config.py`); the IFS
+isn't emulated yet (its link answers nothing: no IFS).
+`?engine=emulated&printer=ad5x`.
+
+Natively: run each board with `KILN_VCLOCK=<file> -icount
+shift=0,align=off,sleep=on` on a pty, and klippy on the main board's
+clock (`KILN_VCLOCK=<main board's file>`); the X switch has no host
+there (home X in the page, or `SET_KINEMATIC_POSITION`).
+
 ### In the browser
 
 `qemu/wasm/build.sh <QEMU v11.1.4 checkout>` builds the same machine for

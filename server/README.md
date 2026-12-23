@@ -180,8 +180,8 @@ screen and a pipe for a touch panel, and tells the page (`/kiln-sleigh/`,
 shows the game's own screen stream over the Screen card and sends touches
 back (src/sleighscreen.ts). The game's page is on the LAN at :8495 (test
 :8595); the QR code gives `KS_LAN_ADDR` (10.0.1.169), not the container's
-address. The macros come from the Add-ons card (Creator 5 Pro on Kiln
-OS's config: **Sleigh the Demons**, Installed), which includes the
+address. The macros come from the Add-ons card (the AD5X, or the
+Creator 5 Pro on Kiln OS's config: **Sleigh the Demons**, Installed), which includes the
 plugin's `plugin.cfg` (py/stage.sh, `SLEIGH`). Kiln's speaker module runs
 without its player thread here (py/kiln_shims.py `NoSpeaker`): there is no
 speaker. Toolhead moves are not tried yet.

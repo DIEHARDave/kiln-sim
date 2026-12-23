@@ -15,7 +15,7 @@ import './panel/panel.css';
 import { Panel, fmtSpeed } from './panel/panel';
 import { SimMoonraker } from './sim/moonraker';
 import { SimPrinter } from './sim/printer';
-import { FLSUN_DELTAS, PROFILES, PrinterProfile } from './sim/profiles';
+import { BOARD_PROFILES, PROFILES, PrinterProfile } from './sim/profiles';
 import { calibrationCube, spiralVase } from './sim/samples';
 import { MotorLab, plannedMotion, type MotionSource } from './motor/motorlab';
 import { pointAt } from './emu/headpath.js';
@@ -89,20 +89,21 @@ if (SITE) {
   home.textContent = 'kilnos.org';
   document.querySelector('header.top')?.prepend(home);
 }
-// ?engine=emulated&printer=flsunt1 or flsunv400: an FLSun delta on its
-// emulated board (kiln-flsun-t1, kiln-flsun-v400)
-const deltaProfile = !SITE && engineParam === 'emulated'
-  ? FLSUN_DELTAS.find((p) => p.id === params.get('printer')) : undefined;
+// ?engine=emulated&printer=flsunt1, flsunv400 or ad5x: an FLSun delta on
+// its emulated board (kiln-flsun-t1, kiln-flsun-v400), the AD5X on its two
+// (kiln-ad5x-mainboard, kiln-ad5x-eboard)
+const boardProfile = !SITE && engineParam === 'emulated'
+  ? BOARD_PROFILES.find((p) => p.id === params.get('printer')) : undefined;
 let profile = emulated
-  ? (deltaProfile ?? PROFILES.find((p) => p.id === 'creator5pro')!)
+  ? (boardProfile ?? PROFILES.find((p) => p.id === 'creator5pro')!)
   : PROFILES.find((p) => p.id === params.get('printer')) ?? PROFILES[0];
 // the printers the emulated page can boot: the Creator 5 Pro, the deltas
-const EMULATED_PROFILES = [PROFILES.find((p) => p.id === 'creator5pro')!, ...FLSUN_DELTAS];
+const EMULATED_PROFILES = [PROFILES.find((p) => p.id === 'creator5pro')!, ...BOARD_PROFILES];
 let speed = Number(params.get('speed')) || (emulated ? 1 : 5);
 let printer = makePrinter(profile);
 const moon = new SimMoonraker(printer);
-const emu = emulated && !deltaProfile ? new EmulatedPrinter(profile) : null;
-const delta = deltaProfile ? new EmulatedDelta(profile) : null;
+const emu = emulated && !boardProfile ? new EmulatedPrinter(profile) : null;
+const delta = boardProfile ? new EmulatedDelta(profile) : null;
 const klippy = emulated ? new KlippyTransport() : null;
 const transport: Transport = klippy ?? moon;
 // the simulation held (the Simulator Settings card): every engine's clock
@@ -227,7 +228,7 @@ screenCard.body.append(document.getElementById('device') as HTMLElement,
 consoleCard(cards.add('console', 'Console', ICONS.console), transport);
 const settingsCard = cards.add('settings', 'Simulator Settings', ICONS.settings);
 // Kiln's motor control (the Creator 5's): not on the deltas' stepper drivers
-if (!deltaProfile) new MotorLab(cards.add('motor', 'Motor model', ICONS.motor).body, klipperEngine ? recordedMotion : plannedMotion(() => printer));
+if (!boardProfile) new MotorLab(cards.add('motor', 'Motor model', ICONS.motor).body, klipperEngine ? recordedMotion : plannedMotion(() => printer));
 
 // The real HelixScreen (server/) on an emulated printer: always on the
 // printer (Moonraker on its klippy, each version's screen on Moonraker),
@@ -447,14 +448,14 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
 // Kiln OS's own config: the deltas' default (their PRINT_START, macros
 // and extras; ?config=stock for the bare hardware config), the Creator 5's
 // with ?config=kiln (its tool changer)
-const kilnConfig = deltaProfile
-  ? !!deltaProfile.board?.kilnConfig && params.get('config') !== 'stock'
+const kilnConfig = boardProfile
+  ? !!boardProfile.board?.kilnConfig && params.get('config') !== 'stock'
   : params.get('config') === 'kiln';
 // Kiln OS's build for that config: its latest release or a development
 // branch (?build=; py/stage.sh). The deltas are on no release yet
 type KilnBuild = 'release' | 'dev';
-const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'] };
-const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev' };
+const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'], ad5x: ['dev'] };
+const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev', ad5x: 'dev' };
 const kilnBuild: KilnBuild = (() => {
   const want = params.get('build') as KilnBuild | null;
   const has = BUILDS_OF[profile.id] ?? ['release'];
@@ -492,14 +493,16 @@ const kilnBuild: KilnBuild = (() => {
       }).catch(() => undefined);
     });
   }
-  if (emulated && !klipperEngine && (!deltaProfile || deltaProfile.board?.kilnConfig)) {
+  // (the AD5X has Kiln OS's config only)
+  if (emulated && !klipperEngine && (!boardProfile
+      || (boardProfile.board?.kilnConfig && boardProfile.board.kilnConfig !== boardProfile.board.config))) {
     settingRow('Printer config', segment([['kiln', 'Kiln OS'], ['stock', 'Bare hardware']] as const,
       () => (kilnConfig ? 'kiln' : 'stock'), (v) => {
         if ((v === 'kiln') === kilnConfig) return;
         const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
         if ((state === 'printing' || state === 'paused')
             && !confirm('A print is running. Changing the config restarts the printer and ends it. Change it?')) return;
-        if (deltaProfile) {
+        if (boardProfile) {
           if (v === 'stock') params.set('config', 'stock'); else params.delete('config');
         } else if (v === 'kiln') params.set('config', 'kiln'); else params.delete('config');
         location.search = params.toString();
@@ -776,6 +779,15 @@ function updateDeltaReadout(d: EmulatedDelta): void {
   const state = emuStage || String(st?.state ?? 'starting');
   const p = d.livePosition();
   const [a, b, c] = d.carriages;
+  if (profile.kinematics === 'corexy') {
+    readout.innerHTML = `
+    <div><span>Firmware</span><b>${1 + (profile.board?.boards?.length ?? 0)} MCUs, emulated</b><small>${state}</small></div>
+    <div><span>Head</span><b>X ${p[0].toFixed(1)} Y ${p[1].toFixed(1)}</b></div>
+    <div><span>Bed Z</span><b>${p[2].toFixed(2)} mm</b></div>
+    <div><span>Filament</span><b>${d.filament.toFixed(1)} mm</b></div>
+    <div><span>Printer time</span><b>${d.time.toFixed(1)} s</b><small>${speedText()}</small></div>`;
+    return;
+  }
   readout.innerHTML = `
     <div><span>Firmware</span><b>1 MCU</b><small>${state}</small></div>
     <div><span>Carriage A</span><b>${a.toFixed(1)} mm</b></div>
@@ -841,7 +853,7 @@ function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   let simDt = emu || delta || paused ? 0 : dt * speed;
-  if (delta && session) delta.poll(session.board);
+  if (delta && session) delta.poll(session.board, session.boards['kiln-ad5x-eboard']);
   if (emu && session) {
     emu.ingest(session.board.readEvents());
     // the toolhead board's events come from the world (onWorld below)
@@ -869,7 +881,7 @@ Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer
 // reader's plugin is Kiln's lanetag_klipper, the hub's AFC is set up as on
 // a real T1)
 // the deltas' (Kiln config), and the Creator 5's on Kiln OS's config (its VDS)
-const periph = (delta && kilnConfig && deltaProfile?.board) || (!delta && emulated && !klipperEngine && kilnConfig && VDS_PRINTERS.includes(profile.id))
+const periph = (delta && kilnConfig && boardProfile?.board) || (!delta && emulated && !klipperEngine && kilnConfig && VDS_PRINTERS.includes(profile.id))
   ? loadPeripherals(profile.id) : null;
 let periphView: PeripheralsView | null = null;
 let periphCard: Card | null = null;
@@ -955,8 +967,8 @@ function cameraFeed(on: boolean): void {
 }
 
 // An emulated FLSun delta: its one board and klippy
-if (delta && klippy && deltaProfile?.board && !powerOff) {
-  const board = deltaProfile.board;
+if (delta && klippy && boardProfile?.board && !powerOff) {
+  const board = boardProfile.board;
   void (async () => {
     const [disk, bridge] = await Promise.all([diskReady, serverReady]);
     startSession({
@@ -966,7 +978,7 @@ if (delta && klippy && deltaProfile?.board && !powerOff) {
       speed,
       disk,
       bridge, // a real Moonraker and HelixScreen on this klippy (server/)
-      printerName: `${deltaProfile.name} (sim)`,
+      printerName: `${boardProfile.name} (sim)`,
       peripherals: periph ? {
         cfg: peripheralsConfig(periph, profile.id),
         reader: periph.reader ? { path: readerPath(periph), plugged: periph.plugged, tag: tagImage(periph.tag),

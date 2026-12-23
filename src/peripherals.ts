@@ -93,7 +93,7 @@ const PROBE_UNPLUGGED = ['flsunv400'];
 export const BLE_PRINTERS = ['flsunv400'];
 // Sleigh the Demons: an 800x480 game (the AD5X's screen; the Creator 5's is
 // the same size). The AD5X here has no klippy to run its macros
-export const SLEIGH_PRINTERS = ['creator5pro'];
+export const SLEIGH_PRINTERS = ['creator5pro', 'ad5x'];
 const KERNELS: Record<string, string> = { mainline: '7.3.0-kiln-v400', flsun: '4.9.191' };
 
 // Spools' tags as their makers' writers leave them (OpenSpool), and a

@@ -61,6 +61,9 @@ export interface EmulatedBoard {
   kilnConfig?: string;
   // klippy's host name: the stock one, which HelixScreen knows the printer by
   hostname?: string;
+  // the printer's other MCUs (the AD5X's toolhead board), each on its own
+  // emulated board, klippy's serial for it at path
+  boards?: { machine: string; image: string; path: string }[];
 }
 
 const nozzle = (maxTemp: number, pid: HeaterModel['pid']): HeaterModel => ({
@@ -114,6 +117,14 @@ export const PROFILES: PrinterProfile[] = [
     id: 'ad5x',
     name: 'Flashforge AD5X',
     kinematics: 'corexy',
+    // emulated: Kiln OS's own firmware on both boards (kiln-ad5x-mainboard,
+    // kiln-ad5x-eboard) under its own config (py/kiln_ad5x_config.py); no
+    // bare-hardware config. Kiln OS's host name for it
+    board: {
+      machine: 'kiln-ad5x-mainboard', image: '/fw/ad5x-mainboard.bin',
+      config: '/config/ad5x-kiln.cfg', kilnConfig: '/config/ad5x-kiln.cfg', hostname: 'ad5x',
+      boards: [{ machine: 'kiln-ad5x-eboard', image: '/fw/ad5x-eboard.bin', path: '/dev/kiln-ad5x-eboard' }],
+    },
     min: [-20, -20, -10],
     max: [225, 232, 220],
     // klipper/ad5x/ad5x.cfg
@@ -229,3 +240,5 @@ export const FLSUN_V400: PrinterProfile = {
 
 // The emulated deltas, by ?printer=
 export const FLSUN_DELTAS = [FLSUN_T1, FLSUN_V400];
+// the printers the emulated page boots on boards of their own (profile.board)
+export const BOARD_PROFILES: PrinterProfile[] = [...FLSUN_DELTAS, PROFILES.find((p) => p.id === 'ad5x')!];

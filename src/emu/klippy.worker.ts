@@ -9,6 +9,7 @@
 import { KilnBoard } from './kilnboard.js';
 import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
+import { Ad5xWorld, addAd5xWeight } from './ad5xworld.js';
 import { readDisk, writeDisk, type DiskFiles } from './disk';
 import { addPn532 } from './pn532.js';
 import { addBleScale } from './blescale.js';
@@ -205,6 +206,10 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const eboard = boards.find((x) => x.path === '/dev/kiln-eboard')?.board;
   const heater = boards.find((x) => x.path === '/dev/kiln-heater')?.board;
   const world = eboard ? new C5World({ main: b, eboard, heater, forward: true }) : undefined;
+  // the AD5X: its X switch on the toolhead board, its bed weighing board
+  const ad5xEboard = boards.find((x) => x.path === '/dev/kiln-ad5x-eboard')?.board;
+  const ad5x = ad5xEboard ? new Ad5xWorld({ main: b, eboard: ad5xEboard }) : undefined;
+  if (ad5x) addAd5xWeight(py.FS, '/dev/ad5x-weight', 43, () => ad5x.load());
   if (world) {
     setInterval(() => post({ kind: 'world', events: world.takeEboardEvents(), tool: world.heldTool(),
                              log: world.log.splice(0) }), 50);
@@ -216,7 +221,7 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     for (const f of pendingFiles) upload(f.name, f.text);
   }
   host = await setupKlippyHost({
-    py, boards, files: {}, pace, world,
+    py, boards, files: {}, pace, world: world ?? ad5x,
     ...(bridge ? { onApi: bridge.send, onKlippyStart: bridge.reset, fetchGcode } : {}),
     onResponse: (text: string) => post({ kind: 'response', text }),
     onStatus: (status: Record<string, Record<string, unknown>>) => {

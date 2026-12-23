@@ -45,15 +45,25 @@ export class EmulatedDelta {
 
   /** Read the board: its positions and clock (its events are drained: klippy
    * reports the temperatures) */
-  poll(board: DeltaBoard): void {
+  poll(board: DeltaBoard, eboard?: DeltaBoard): void {
     board.readEvents();
     const [a, b, c, e] = board.motorAngles(4);
     if (!a && !b && !c) return; // not published yet
     this.carriages = [a, b, c];
-    this.filament = e;
     this.time = Math.max(this.time, board.parkTime() / 1e9);
-    const p = effector(this.profile.delta!, this.carriages);
-    if (p) this.pos = [p[0], p[1], p[2], 0];
+    if (this.profile.kinematics === 'corexy') {
+      // the AD5X: the main board publishes the head's x, y and the bed's
+      // z (mm), the toolhead board the filament pushed
+      if (eboard) {
+        eboard.readEvents();
+        this.filament = eboard.motorAngles(1)[0];
+      }
+      this.pos = [a, b, c, 0];
+    } else {
+      this.filament = e;
+      const p = effector(this.profile.delta!, this.carriages);
+      if (p) this.pos = [p[0], p[1], p[2], 0];
+    }
     this.lay();
     const dt = this.time - this.prev.t;
     if (dt >= 0.02) {
