@@ -128,6 +128,9 @@ let u1TagSeq = 0;
 function setU1Tag(lane: number, tag: U1Tag | null): void {
   u1Tags[lane] = tag ? { ...tag, id: `${tag.id}#${++u1TagSeq}`, memory: Uint8Array.from(tag.memory) } : null;
 }
+// lava_io (py/u1/pyodide/kiln_bundle.py: klippy's os.system("lava_io set ...")): the U1's supplies
+(globalThis as unknown as { kilnU1LavaIo: unknown }).kilnU1LavaIo = (name: string, value: string) =>
+  u1World?.lavaIo(String(name), String(value));
 (globalThis as unknown as { kilnU1Rfid: unknown }).kilnU1Rfid = {
   tag: (ch: number) => u1Tags[ch] ?? undefined, // undefined: None in Python
   write: (ch: number, block: number, bytes: ArrayLike<number>) => {

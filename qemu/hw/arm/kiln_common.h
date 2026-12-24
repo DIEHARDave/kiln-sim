@@ -84,7 +84,7 @@ enum {
     EV_RESET = 4,       /* value: RCU_RSTSCK flags after the reset */
     EV_PC = 9,          /* KB_PROFILE: value the PC, index the IPSR */
     IN_GPIO_LEVEL = 0x81, /* unit port, index pin, value level */
-    IN_RESET = 0x83,      /* reset the board (its NRST) */
+    IN_RESET = 0x83,      /* reset the board (its NRST); unit 1: its supply, value 0 off / 1 on */
     IN_VALUE = 0x84,      /* a machine's own input: unit, index, value */
 };
 
@@ -114,6 +114,12 @@ void kiln_common_init(const KilnHostHooks *hooks);
 bool kiln_serial_tx(uint8_t ch);
 void kiln_serial_attach(int (*can_receive)(void), void (*receive)(uint8_t ch),
                         uint32_t baud);
+/* Hold the board while its supply is off (IN_RESET unit 1): the core in
+ * off_loop ("cpsie i; wfi; cpsid i; b" the machine put in memory). Call after the
+ * core's reset is registered (armv7m_load_kernel) */
+void kiln_power_register(uint32_t off_loop);
+bool kiln_powered(void);
+
 /* Up to max of the page's waiting bytes at once (0 natively) */
 int kiln_serial_rx_take(uint8_t *buf, int max);
 

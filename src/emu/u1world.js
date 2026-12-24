@@ -37,6 +37,7 @@ export class U1World {
     this.tool = -1;          // the head on the carriage (EV_TOOL active), -1 none
     this.active = heads.map(() => false);
     this.lanes = heads.map(() => false); // filament at each head's switch
+    this.lines = { MAIN_MCU_POWER: true, HEAD_MCU_POWER: true }; // lava_io's: the supplies on from the plug
     this.log = [];
     this.fans = [0, 0];      // the top cover's fans (rpm): exhaust, inner
   }
@@ -83,9 +84,17 @@ export class U1World {
     this.main.setValue(3, 0, on ? 1 : 0);
   }
 
-  /** The SoC's power rails (lava_io): a board is reset when its rail comes back */
-  powerOn(which) {
-    for (const b of which === 'main' ? [this.main] : this.heads) b.reset();
+  /** lava_io, the SoC's GPIO tool, as Snapmaker's klippy runs it (at every
+   *  start: MAIN_MCU_POWER 0 then 1, HEAD_MCU_POWER 0 then 1 with the heads'
+   *  BOOT lines set; HEAD_MCU_POWER 0 on a heater or MCU fault). The supplies
+   *  switch the boards off and on; the BOOT lines are kept, not modeled */
+  lavaIo(name, value) {
+    const on = Number(value) !== 0;
+    if (this.lines[name] === on) return;
+    this.lines[name] = on;
+    if (name === 'MAIN_MCU_POWER') this.main.power(on);
+    else if (name === 'HEAD_MCU_POWER') for (const h of this.heads) h.power(on);
+    this.log.push(`lava_io ${name}=${on ? 1 : 0}`);
   }
 
   heldTool() { return this.tool; }

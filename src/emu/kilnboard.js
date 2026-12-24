@@ -173,6 +173,12 @@ export class KilnBoard {
     return this._input(IN_RESET, 0, 0, 0);
   }
 
+  /** Switch the board's supply: off holds it powered down, on boots it (machines
+   *  that call kiln_power_register(); others only reset) */
+  power(on) {
+    return this._input(IN_RESET, 1, 0, on ? 1 : 0);
+  }
+
   /** The main board's motor angles (rad), as its motor model has them; on
    * the FLSun T1 board (kiln-flsun-t1), n = 4: the carriages' heights and
    * the filament moved (mm) */

@@ -400,9 +400,15 @@ def _disconnect(self):
         self.serial_dev.close()
         self.serial_dev = None
     # Abort any waiting commands and then restore ability to wait
-    self.abort_wait_acks()
-    self.pending_notifications.clear()
-    self.can_wait_acks = True
+    # (older klippys, as Snapmaker's 2.1.0, only complete the notifications)
+    if hasattr(self, 'abort_wait_acks'):
+        self.abort_wait_acks()
+        self.pending_notifications.clear()
+        self.can_wait_acks = True
+    else:
+        for pn in self.pending_notifications.values():
+            pn.complete(None)
+        self.pending_notifications.clear()
 
 serialhdl.SerialReader._start_session = _start_session
 serialhdl.SerialReader.kiln_pump = kiln_pump

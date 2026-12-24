@@ -14,6 +14,7 @@
 #include "chardev/char.h"
 #include "target/arm/cpu.h"
 #include "system/runstate.h"
+#include "system/reset.h"
 #include <sys/mman.h>
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -65,6 +66,40 @@ void kiln_event(uint8_t type, uint8_t unit, uint16_t index, uint32_t value)
     qemu_chr_fe_write_all(&kiln_chr, (const uint8_t *)&r, sizeof(r));
 }
 
+/*
+ * The board's supply (IN_RESET unit 1, value 0 off / 1 on): off resets the
+ * board and holds it there until the supply comes back, which boots it
+ * afresh. Held, the core runs no firmware: it sits in an idle loop the
+ * machine provides ("cpsie i; wfi; cpsid i; b", the idiom
+ * helper_kiln_idle knows), its peripherals in their reset state. (Not a
+ * halted core: lockstep parks at the core's idle points, so a board that
+ * never runs would hold klippy up.) kiln_power_register()
+ * puts the hold after the core's own reset; a machine without it only
+ * resets.
+ */
+static bool kiln_supply = true;
+static uint32_t kiln_off_loop;
+
+static void kiln_power_apply(void *opaque)
+{
+    if (!kiln_supply && first_cpu) {
+        CPUARMState *env = &ARM_CPU(first_cpu)->env;
+        env->regs[15] = kiln_off_loop & ~1u;
+        env->thumb = 1;
+    }
+}
+
+void kiln_power_register(uint32_t off_loop)
+{
+    kiln_off_loop = off_loop;
+    qemu_register_reset(kiln_power_apply, NULL);
+}
+
+bool kiln_powered(void)
+{
+    return kiln_supply;
+}
+
 /* A host input record: a pin's level, or an analog input's level */
 static void kiln_apply_input(const KilnRecord *r)
 {
@@ -74,6 +109,14 @@ static void kiln_apply_input(const KilnRecord *r)
         hooks->analog(r->unit, le16_to_cpu(r->index), le32_to_cpu(r->value));
     } else if (r->type == IN_VALUE && hooks && hooks->value) {
         hooks->value(r->unit, le16_to_cpu(r->index), le32_to_cpu(r->value));
+    } else if (r->type == IN_RESET && r->unit == 1) {
+        /* the board's supply switched */
+        bool on = le32_to_cpu(r->value) != 0;
+        if (on != kiln_supply) {
+            kiln_supply = on;
+            qemu_log("kiln: supply %s\n", on ? "on" : "off");
+            qemu_system_reset_request(SHUTDOWN_CAUSE_HOST_UI);
+        }
     } else if (r->type == IN_RESET) {
         /* the board's reset line, as a brown-out or a reset button */
         qemu_system_reset_request(SHUTDOWN_CAUSE_HOST_UI);

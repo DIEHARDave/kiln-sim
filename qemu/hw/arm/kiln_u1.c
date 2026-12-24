@@ -20,7 +20,10 @@
  * A-G, ADC1/ADC2, SPI with the X/Y TMC2240s, the TMC2209s on UART (Z, the
  * extruders), the host link USART, the toolhead's USB OTG FS with its
  * host, a bxCAN stub and the watchdog; other peripherals are a
- * sparse register store whose first use is logged (-d unimp).
+ * sparse register store whose first use is logged (-d unimp). The
+ * board's supply (lava_io MAIN_MCU_POWER / HEAD_MCU_POWER) switches
+ * through kiln_common's supply record: off holds the core in an idle
+ * loop in system memory.
  *
  * The world (heaters, motion, the drivers, the docks) comes next
  * (docs/u1-plan.md).
@@ -2628,6 +2631,11 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
     memory_region_add_subregion(sys, SYSMEM_BASE, &sysmem);
     uint8_t *sm = memory_region_get_ram_ptr(&sysmem);
     memset(sm, 0xff, SYSMEM_SIZE);
+    /* unpowered (kiln_power_register): Klipper's idle idiom in a loop,
+     * "cpsie i; wfi; cpsid i; b", so lockstep's idle point sees it; with
+     * every interrupt source in its reset state nothing wakes it */
+    stl_le_p(sm, 0xbf30b662);
+    stl_le_p(sm + 4, 0xe7fbb672);
     stw_le_p(sm + 0x7e0, b->flash / KiB);
     const uint8_t uid[12] = { 'K', 'i', 'l', 'n', 'S', 'i', 'm', 0, 'U', '1', b->uid,
                               b == &board_head ? (uint8_t)u1_unit() : 0 };
@@ -2721,6 +2729,10 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
 
     /* -kernel: a klipper.bin, linked at 0x08000000 */
     armv7m_load_kernel(armv7m.cpu, machine->kernel_filename, FLASH_BASE, b->flash);
+    /* the SoC switches the boards' supplies (lava_io MAIN_MCU_POWER,
+     * HEAD_MCU_POWER): unpowered, the core idles in a loop at the start
+     * of system memory (unused there) */
+    kiln_power_register(SYSMEM_BASE);
 }
 
 static void kiln_u1_main_init(MachineState *machine)

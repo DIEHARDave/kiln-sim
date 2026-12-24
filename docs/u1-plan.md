@@ -114,8 +114,20 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      read as an analog button);
    - the power rails: `py/u1/host/bin/lava_io` and the relay's control
      socket (klippy power-cycles all five MCUs every time it starts).
-   Still to do: fan tachometers, the accelerometers, a rail that is off
-   holding its board off, the heads' clock jitter.
+   - **Power rails in the browser:** DONE 2026-12-23. klippy's
+     `lava_io set MAIN_MCU_POWER=0/1` and `HEAD_MCU_POWER=0/1` (os.system,
+     replaced in py/u1/pyodide/kiln_bundle.py) reach u1world.js `lavaIo`,
+     which sends each board a supply record (IN_RESET, unit 1). A board
+     whose supply is off resets and sits in an idle loop in system memory
+     (the cpsie/wfi/cpsid idiom, so lockstep still parks it) until the
+     supply comes back, then boots again. So klippy start power-cycles all
+     five boards and the heads re-enumerate over USB; a heater fault
+     (verify_heater/error_mcu: `set_extruder_power('off')`) drops all four
+     heads and klippy shuts down with "All extruder MCUs lost", as a real
+     U1 does; FIRMWARE_RESTART powers them back up. The HEAD_MCUn_BOOT
+     lines are accepted but not modeled.
+   Still to do: fan tachometers, the accelerometers, the heads' clock
+   jitter.
    - **Toolhead link:** USB, DONE 2026-12-23 (serial came first,
      2026-12-22). kiln_u1.c models the AT32F415's OTG FS core (DWC2,
      device mode, 0x50000000, IRQ 67) as Klipper's usbotg.c drives it, and

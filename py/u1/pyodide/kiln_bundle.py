@@ -114,3 +114,29 @@ _orig_alive = _threading.Thread.is_alive
 _threading.Thread.start = _thread_start
 _threading.Thread.join = _thread_join
 _threading.Thread.is_alive = _thread_alive
+
+
+# lava_io, the SoC's GPIO tool: klippy switches the MCUs' supplies with it
+# (os.system("lava_io set MAIN_MCU_POWER=0"), at every start and on heater
+# faults). Here "lava_io set NAME=VALUE ..." goes to the page's world
+# (src/emu/u1world.js lavaIo); there are no other programs to run.
+import os as _os
+
+
+def _kiln_system(cmd):
+    parts = str(cmd).split()
+    if parts[:2] == ['lava_io', 'set']:
+        try:
+            import js
+            for kv in parts[2:]:
+                name, _, value = kv.partition('=')
+                js.kilnU1LavaIo(name, value)
+            return 0
+        except Exception:
+            _logging.exception("kiln: lava_io")
+            return 1 << 8
+    _logging.info("kiln: no programs here: %s", cmd)
+    return 127 << 8
+
+
+_os.system = _kiln_system
