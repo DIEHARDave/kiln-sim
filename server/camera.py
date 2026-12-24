@@ -8,7 +8,9 @@
 #
 # The picture is the page's: the Peripherals card's camera renders the
 # printer's chamber from the 3D view and POSTs each frame here (/frame,
-# a JPEG). POST /plug {"on": true|false}: the camera plugged in or out;
+# a JPEG; the answer, {"watched": bool}, says whether anyone is looking:
+# a stream open or a snapshot in the last WATCH_S seconds, so the page
+# renders often only then). POST /plug {"on": true|false}: the camera plugged in or out;
 # Kiln's webcam "Chamber/Bed" enabled or disabled in Moonraker's list.
 # {"webcam": {...}} with it registers another printer's entry instead
 # (the Snapmaker U1 on PAXX: its case camera, "case").
@@ -16,7 +18,7 @@
 #   GET /webcam/stream, /webcam/?action=stream     MJPEG (multipart)
 #   GET /webcam/snapshot, /webcam/snapshot.jpg,
 #       /webcam/?action=snapshot                    the last frame
-#   GET /state                                     {"on", "frames", "age"}
+#   GET /state                      {"on", "frames", "age", "watched"}
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import json, os, threading, time, urllib.parse, urllib.request
@@ -26,6 +28,7 @@ PORT = int(os.environ.get('CAMERA_PORT', '80'))
 MOONRAKER = os.environ.get('MOONRAKER', 'http://127.0.0.1:7125')
 NAME = 'Chamber/Bed'   # Kiln's name for camera 1
 BOUNDARY = 'kilnsimframe'
+WATCH_S = 10.  # a snapshot keeps the camera "watched" this long
 
 
 class Camera:
@@ -36,6 +39,11 @@ class Camera:
         self.count = 0
         self.on = False     # plugged in
         self.webcam = None  # the page's Moonraker entry (None: Kiln's)
+        self.streams = 0    # streams open
+        self.asked = 0.     # the last snapshot asked for
+
+    def watched(self):
+        return self.streams > 0 or time.time() - self.asked < WATCH_S
 
 
 cam = Camera()
@@ -96,7 +104,8 @@ class Handler(BaseHTTPRequestHandler):
         if what == '/state':
             return self._send(200, json.dumps({
                 'on': cam.on, 'frames': cam.count,
-                'age': round(time.time() - cam.at, 2) if cam.at else None}).encode(),
+                'age': round(time.time() - cam.at, 2) if cam.at else None,
+                'watched': cam.watched(), 'streams': cam.streams}).encode(),
                 'application/json')
         if what not in ('stream', 'snapshot'):
             return self._send(404, b'not found')
@@ -104,6 +113,7 @@ class Handler(BaseHTTPRequestHandler):
             # ustreamer isn't running without a camera: nginx answers 502
             return self._send(502, b'no camera')
         if what == 'snapshot':
+            cam.asked = time.time()
             return self._send(200, cam.frame, 'image/jpeg')
         self.send_response(200)
         self.send_header('Content-Type', 'multipart/x-mixed-replace;boundary=' + BOUNDARY)
@@ -112,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Connection', 'close')
         self.end_headers()
         seen = -1
+        with cam.cond:
+            cam.streams += 1
         try:
             while cam.on:
                 with cam.cond:
@@ -124,6 +136,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
+        finally:
+            with cam.cond:
+                cam.streams -= 1
         self.close_connection = True
 
     def do_POST(self):
@@ -137,7 +152,8 @@ class Handler(BaseHTTPRequestHandler):
                 cam.frame, cam.at = data, time.time()
                 cam.count += 1
                 cam.cond.notify_all()
-            return self._send(204)
+            return self._send(200, json.dumps({'watched': cam.watched()}).encode(),
+                              'application/json')
         if what == '/plug':
             try:
                 msg = json.loads(data or b'{}')

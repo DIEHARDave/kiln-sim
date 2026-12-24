@@ -74,6 +74,25 @@ export function readerPath(s: PeripheralState): string {
   return !s.bridge ? READER_PATH : s.hub ? '/dev/ttyACM1' : '/dev/ttyACM0';
 }
 export const HUB_PATH = '/dev/ttyACM0';
+/**
+ * The camera's stream in `img` only while it is on screen: an open stream
+ * keeps server/'s camera "watched", and the page renders the chamber
+ * often only then (main.ts cameraFeed). Returns a refresh, for when `on`
+ * changes; no picture yet (the first frames, or server/'s camera
+ * restarting): tried again in 2 s.
+ */
+function whileShown(img: HTMLImageElement, on: () => boolean): () => void {
+  let shown = false;
+  const refresh = () => {
+    const want = on() && shown;
+    if (want && !img.getAttribute('src')) img.src = `/kiln-camera/webcam/stream?t=${Date.now()}`;
+    else if (!want && img.getAttribute('src')) img.removeAttribute('src');
+  };
+  new IntersectionObserver((es) => { shown = es[es.length - 1].isIntersecting; refresh(); }).observe(img);
+  img.addEventListener('error', () => { img.removeAttribute('src'); setTimeout(refresh, 2000); });
+  return refresh;
+}
+
 // the printers with a USB camera row (Kiln's camera feature as the FLSun
 // images run it); the LaneTag card reader and Bridge are on every printer's
 // card (lanetag_klipper runs on all of them)
@@ -520,13 +539,12 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   const view = document.createElement('img');
   view.className = 'periph-cam';
   view.alt = 'The camera\'s stream, as Moonraker\'s clients get it';
+  // the stream itself, through server/'s camera: what HelixScreen gets
+  const previewSrc = whileShown(view, () => state.camera);
   const preview = () => {
     view.hidden = !state.camera;
-    // the stream itself, through server/'s camera: what HelixScreen gets
-    view.src = state.camera ? `/kiln-camera/webcam/stream?t=${Date.now()}` : '';
+    previewSrc();
   };
-  // no picture yet (the first frames, or server/'s camera restarting): again
-  view.addEventListener('error', () => { if (state.camera) setTimeout(preview, 2000); });
   if (camRow) {
   camRow.appendChild(view);
   camRow.hidden = true;
@@ -747,11 +765,11 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     const img = document.createElement('img');
     img.className = 'periph-cam';
     img.alt = 'The case camera\'s stream, as Moonraker\'s clients get it';
+    const stream = whileShown(img, () => state.camera);
     const paint = () => {
       img.hidden = !state.camera;
-      img.src = state.camera ? `/kiln-camera/webcam/stream?t=${Date.now()}` : '';
+      stream();
     };
-    img.addEventListener('error', () => { if (state.camera) setTimeout(paint, 2000); });
     camLine.appendChild(img);
     paint();
   }

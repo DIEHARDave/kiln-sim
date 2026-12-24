@@ -1087,6 +1087,7 @@ if (profile.stock) {
 // frames to server/'s camera (camera.py: ustreamer's /webcam/ in
 // Moonraker's network), at 5 a second while it is plugged in
 let cameraTimer = 0;
+let cameraGen = 0; // a frame in flight from an older feed starts no timer
 // the U1's camera is its case camera, on PAXX only: PAXX's [webcam case]
 // (its MJPEG choice; PAXX streams WebRTC), 16:9
 const caseCam = HAT_PRINTERS.includes(profile.id);
@@ -1096,26 +1097,32 @@ const CASE_WEBCAM = { name: 'case', service: 'mjpegstreamer-adaptive', stream_ur
 function cameraFeed(on: boolean): void {
   void fetch('/kiln-camera/plug', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(caseCam ? { on, webcam: CASE_WEBCAM } : { on }) }).catch(() => undefined);
-  clearInterval(cameraTimer);
+  clearTimeout(cameraTimer);
+  const gen = ++cameraGen;
   if (!on) return;
   const [W, H] = caseCam ? [960, 540] : [640, 480];
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d')!;
-  let busy = false;
-  cameraTimer = window.setInterval(() => {
-    if (busy || document.hidden) return;
-    busy = true;
+  // 5 frames a second while someone watches (camera.py's answer), else
+  // one every 5 s: the chamber's render is the page's dearest work after
+  // the boards
+  let watched = true;
+  const next = () => { if (gen === cameraGen) cameraTimer = window.setTimeout(shoot, watched ? 200 : 5000); };
+  const shoot = () => {
+    if (document.hidden) return next();
     const px = scene.chamberFrame(W, H);
     // the case camera exposes for the dark chamber (the model's black walls)
     if (caseCam) for (let i = 0; i < px.length; i += 4) { px[i] *= 1.8; px[i + 1] *= 1.8; px[i + 2] *= 1.8; }
     ctx.putImageData(new ImageData(px, W, H), 0, 0);
     canvas.toBlob((jpeg) => {
-      if (!jpeg) { busy = false; return; }
+      if (!jpeg) return next();
       fetch('/kiln-camera/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg })
-        .catch(() => undefined).finally(() => { busy = false; });
+        .then(async (r) => { watched = r.status !== 200 || (await r.json()).watched !== false; })
+        .catch(() => undefined).finally(next);
     }, 'image/jpeg', 0.75);
-  }, 200);
+  };
+  shoot();
 }
 
 // An emulated FLSun delta: its one board and klippy
