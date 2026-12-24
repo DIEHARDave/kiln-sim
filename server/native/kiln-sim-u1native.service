@@ -4,9 +4,10 @@ After=network-online.target
 
 [Service]
 Type=forking
-# the main stack's bridge and Moonraker (the tests': 7227, 7225, RUN_DIR /tmp/kiln-u1native-test)
+# the main stack's bridge, Moonraker and controls port (the tests': 7227, 7225, 7283, RUN_DIR /tmp/kiln-u1native-test)
 Environment=BRIDGE=ws://127.0.0.1:7127/kiln-bridge/
 Environment=MOONRAKER=http://127.0.0.1:7125
+Environment=CONTROL_PORT=7183
 Environment=ROOT=/data/dev/kiln/u1native/root-u1-paxx
 ExecStart=%h/src/kiln-sim-dev/server/native/u1run.sh /tmp/kiln-u1native
 ExecStop=%h/src/kiln-sim-dev/server/native/u1stop.sh /tmp/kiln-u1native

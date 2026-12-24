@@ -32,8 +32,9 @@
 #                [--lava-io SOCKET]
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, ctypes, logging, mmap, os, select, socket, struct, sys
-import time, types
+import argparse, ctypes, json, logging, mmap, os, select, socket, struct
+import sys, threading, time, types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # KilnBridge (qemu/hw/arm/kiln_common.h; src/emu/kilnboard.js)
 TX_HEAD, TX_TAIL, RX_HEAD, RX_TAIL = 40, 44, 48, 52
@@ -43,7 +44,12 @@ TX, TX_SIZE = 96, 64 * 1024
 RX, RX_SIZE = TX + TX_SIZE, 16 * 1024
 EV, EV_COUNT, REC = RX + RX_SIZE, 65536, 16
 IN_HEAD = EV + EV_COUNT * REC
-SIZE = IN_HEAD + 8 + 4 * 8 + 1024 * REC
+IN_TAIL = IN_HEAD + 4
+IN, IN_COUNT = IN_HEAD + 8 + 4 * 8, 1024
+SIZE = IN + IN_COUNT * REC
+RECORD = struct.Struct('<QBBHI')
+IN_RESET, IN_VALUE = 0x83, 0x84
+EV_FILAMENT, EV_FAN = 12, 14
 MAGIC = 0x4e4c494b
 LOCKSTEP = 2
 T0 = 1000.
@@ -129,6 +135,34 @@ class Board:
         # sockets; a full ring only counts what it loses, but keep it empty
         self.words[EV_TAIL // 4] = self.words[EV_HEAD // 4]
 
+    def read_events(self):
+        # the event records since the last call: (t, type, unit, index, value)
+        w = self.words
+        tail, head = w[EV_TAIL // 4], w[EV_HEAD // 4]
+        out = []
+        while tail != head:
+            out.append(RECORD.unpack_from(self.mm, EV + (tail % EV_COUNT) * REC))
+            tail = (tail + 1) & 0xffffffff
+        w[EV_TAIL // 4] = head
+        return out
+
+    def input(self, typ, unit, index, value):
+        # an input record for the board (kilnboard.js _input): a machine's
+        # value, a pin, its reset or supply; the board takes it as it runs.
+        # One writer: the host's lock
+        ring = (ctypes.c_uint32 * 2).from_buffer(self.mm, IN_HEAD)
+        head = ring[0]
+        if (head - ring[1]) & 0xffffffff >= IN_COUNT:
+            return False
+        RECORD.pack_into(self.mm, IN + (head % IN_COUNT) * REC, 0, typ, unit,
+                         index, value & 0xffffffff)
+        ring[0] = (head + 1) & 0xffffffff
+        return True
+
+    def power(self, on):
+        # the board's supply (kilnboard.js power)
+        return self.input(IN_RESET, 1, 0, 1 if on else 0)
+
 
 class Port:
     """A board's UART as klippy has it open: one end of a socket pair"""
@@ -188,6 +222,7 @@ class Host:
         self.pace = pace               # wall-time cap (speed), or None
         self.chargeHost = None
         self.watch = lambda: []        # fds that end a run early
+        self.world = None              # the U1's controls (U1Controls)
         self.prof = os.environ.get('KILN_PROF') == '1'
         self._prof_reset()
 
@@ -256,6 +291,8 @@ class Host:
                 t = u
                 self.p_runs += 1
             sent = False
+            if self.world is not None:
+                self.world.update()
             for b, p in self.boards:
                 b.drop_events()
                 if b.tx_pending():
@@ -295,6 +332,201 @@ def _lava_io(path):
     return lava_io
 
 
+class _JsList(list):
+    """A list as the page's JS arrays reach Python (spidev.py: .to_py())"""
+
+    def to_py(self):
+        return list(self)
+
+
+class _Tag:
+    def __init__(self, tag, seq):
+        # a tag laid again is a new card to the chip model: a new id
+        self.id = '%s#%d' % (tag['id'], seq)
+        self.kind = tag['kind']
+        self.uid = _JsList(tag['uid'])
+        self.memory = _JsList(tag['memory'])
+
+
+class U1Controls:
+    """The U1 around its boards that the page's Peripherals card changes
+    (src/emu/u1world.js, klippy.worker.ts): the lanes, the top cover, the
+    build plate, the spools' tags, the supplies (lava_io's and the plug).
+    The relay (server/u1/relay.py) carries the rest: docks, gap, filament
+    switches, extrusion."""
+
+    LANE_STATES = {'out': 0, 'in': 1, 'loaded': 2, 'end': 3}
+
+    def __init__(self, main, heads, keep=None):
+        self.main, self.heads = main, heads
+        self.keep = keep                   # a file: the page's state kept
+        self.lock = threading.Lock()
+        self.lines = {'MAIN_MCU_POWER': True, 'HEAD_MCU_POWER': True}
+        self.lanes = [None] * len(heads)   # as the page last set them
+        self.hat = self.plate = None
+        self.tags = [None] * len(heads)
+        self.tag_src = [None] * len(heads)  # the page's, to see a change
+        self.tag_seq = 0
+        self.at_switch = [False] * len(heads)
+        self.fans = [0, 0]
+        self.plugged = True
+        self.unplug = None                 # set by main(): ends klippy
+        self.plugged_in = threading.Event()
+        self.plugged_in.set()
+
+    # the page's world (klippy.worker.ts) ------------------------------
+    def update(self):
+        # the main board's events the page shows (u1world.js update): the
+        # relay reads the same ones on the board's socket
+        for _, typ, unit, _, value in self.main.read_events():
+            if typ == EV_FAN and unit < 2:
+                self.fans[unit] = value
+            elif typ == EV_FILAMENT and unit < len(self.at_switch):
+                self.at_switch[unit] = bool(value & 1)
+
+    def lava_io(self, name, value):
+        # klippy's "lava_io set" (kiln_bundle.py): the supplies, as
+        # u1world.js lavaIo
+        on = str(value).strip() not in ('0', '')
+        with self.lock:
+            if self.lines.get(name) == on:
+                return
+            self.lines[name] = on
+            if name == 'MAIN_MCU_POWER':
+                self.main.power(on)
+            elif name == 'HEAD_MCU_POWER':
+                for h in self.heads:
+                    h.power(on)
+        logging.info("kiln: lava_io %s=%d", name, on)
+
+    # js.kilnU1Rfid (spidev.py's reader chips)
+    def tag(self, ch):
+        return self.tags[ch] if 0 <= ch < len(self.tags) else None
+
+    def write(self, ch, block, data):
+        t = self.tag(ch)
+        if t is None:
+            return
+        at = (16 if t.kind == 'm1' else 4) * block
+        t.memory[at:at + len(data)] = list(data)
+
+    # the page's Peripherals card --------------------------------------
+    def load(self):
+        # the state the page last gave (kept in self.keep), before the
+        # boards first run: a printer that starts with its spools and tags
+        # where the card left them, read at boot as in the page
+        try:
+            with open(self.keep) as f:
+                kept = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return
+        self.set(kept, keep=False)
+        logging.info("kiln: the Peripherals card's state from %s", self.keep)
+
+    def _save(self):
+        if not self.keep:
+            return
+        kept = {'lanes': self.lanes, 'hat': self.hat, 'plate': self.plate,
+                'tags': self.tag_src}
+        tmp = self.keep + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(kept, f)
+        os.replace(tmp, self.keep)
+
+    def set(self, state, keep=True):
+        # the card's whole state (lanes, tags, hat, plate: the page's on
+        # connect), or one change as the worker gets it: {"lane": i,
+        # "state": s} ('end' too: a run-out), {"tagLane": i, "tag": t|null}
+        with self.lock:
+            if 'lane' in state:
+                i, st = int(state['lane']), state['state']
+                if 0 <= i < len(self.lanes) and st in self.LANE_STATES:
+                    self.lanes[i] = st
+                    self.main.input(IN_VALUE, 2, i, self.LANE_STATES[st])
+            if 'tagLane' in state:
+                i, t = int(state['tagLane']), state.get('tag') or None
+                if 0 <= i < len(self.tags):
+                    self.tag_seq += 1
+                    self.tags[i] = _Tag(t, self.tag_seq) if t else None
+                    self.tag_src[i] = t
+            for i, st in enumerate(state.get('lanes') or []):
+                if i < len(self.lanes) and st in self.LANE_STATES and st != self.lanes[i]:
+                    self.lanes[i] = st
+                    self.main.input(IN_VALUE, 2, i, self.LANE_STATES[st])
+            for key, index in (('hat', 0), ('plate', 1)):
+                if key in state and state[key] is not None and bool(state[key]) != getattr(self, key):
+                    setattr(self, key, bool(state[key]))
+                    self.main.input(IN_VALUE, 3, index, 1 if state[key] else 0)
+            for i, t in enumerate(state.get('tags') or []):
+                if i >= len(self.tags) or (t or None) == self.tag_src[i]:
+                    continue
+                self.tag_seq += 1
+                self.tags[i] = _Tag(t, self.tag_seq) if t else None
+                self.tag_src[i] = t or None
+            if keep:
+                self._save()
+
+    def power(self, on):
+        # the plug: off cuts every board's supply and stops klippy (the
+        # SoC goes too); on boots them all, and klippy starts afresh
+        with self.lock:
+            if on == self.plugged:
+                return
+            self.plugged = on
+            for b in [self.main] + self.heads:
+                b.power(on)
+            if on:
+                self.lines = {'MAIN_MCU_POWER': True, 'HEAD_MCU_POWER': True}
+                self.plugged_in.set()
+            else:
+                self.plugged_in.clear()
+        logging.info("kiln: the plug %s", "in" if on else "pulled")
+        if not on and self.unplug is not None:
+            self.unplug()
+
+    def state(self):
+        return {'power': self.plugged, 'lanes': self.lanes, 'hat': self.hat,
+                'plate': self.plate, 'tags': [t and t.id.split('#')[0] for t in self.tags],
+                'atSwitch': self.at_switch, 'fans': self.fans, 'lines': self.lines}
+
+
+def _control_server(port, controls):
+    # the page's Peripherals card on the server (/u1-native/, vite.config.ts)
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path.rstrip('/') in ('', '/state'):
+                return self._reply(200, controls.state())
+            self._reply(404, {'error': 'GET /state'})
+
+        def do_POST(self):
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+                msg = json.loads(self.rfile.read(n) or b'{}')
+                if self.path == '/peripherals':
+                    controls.set(msg)
+                elif self.path == '/power':
+                    controls.power(bool(msg.get('on')))
+                else:
+                    return self._reply(404, {'error': 'POST /peripherals or /power'})
+            except (ValueError, KeyError, TypeError) as e:
+                return self._reply(400, {'error': str(e)})
+            self._reply(200, controls.state())
+
+        def log_message(self, fmt, *args):
+            pass
+    srv = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    logging.info("kiln: controls on 127.0.0.1:%d", port)
+
+
 def _fetch_gcode(base):
     # Moonraker's copy of a G-code file into klippy's gcodes folder, as
     # the page does it (kiln_lockstep.py _files_from_moonraker)
@@ -321,7 +553,11 @@ def _js_modules(host, args):
     js = types.ModuleType('js')
     js.kilnHost = host
     js.Object = types.SimpleNamespace(fromEntries=dict)
-    if args.lava_io:
+    if host.world is not None:
+        # the U1's supplies and tags, as the page's world has them
+        js.kilnU1LavaIo = host.world.lava_io
+        js.kilnU1Rfid = host.world
+    elif args.lava_io:
         js.kilnU1LavaIo = _lava_io(args.lava_io)
     sys.modules['js'] = js
     pyodide = types.ModuleType('pyodide')
@@ -346,6 +582,12 @@ def main():
     ap.add_argument('--pace', nargs='?', type=float, const=1.0)
     ap.add_argument('--lava-io')
     ap.add_argument('--hostname')
+    ap.add_argument('--u1', action='store_true', help="the U1's world:"
+                    " the first board the main, the rest its heads")
+    ap.add_argument('--control-port', type=int, help="the Peripherals"
+                    " card's controls (U1Controls) on 127.0.0.1:PORT")
+    ap.add_argument('--keep', help="a file for the card's state, kept"
+                    " across starts")
     ap.add_argument('--moonraker', help="http://host:port: print files from"
                     " its gcodes folder (the page's fetchGcode)")
     args = ap.parse_args()
@@ -373,6 +615,12 @@ def main():
     host = Host(boards, args.pace)
     if args.moonraker:
         host.fetchGcode = _fetch_gcode(args.moonraker)
+    if args.u1:
+        host.world = U1Controls(boards[0][0], [b for b, _ in boards[1:]], args.keep)
+        if args.keep:
+            host.world.load()
+        if args.control_port:
+            _control_server(args.control_port, host.world)
     _js_modules(host, args)
 
     # klippy and the page's glue from the bundle
@@ -451,17 +699,31 @@ def main():
         start_args['log_file'] = args.logfile
     logging.info("kiln: %d boards in lockstep, klippy from %s, pace %s",
                  len(boards), kl_klippy, args.pace)
+    world = host.world
     while True:
         r = kl.LockstepReactor()
         kiln_shims.attach(r)
         printer = klippy.Printer(r, None, start_args)
         if hasattr(host, 'fetchGcode'):
             kl._files_from_moonraker(printer)
+        if world is not None:
+            # the plug pulled: klippy stops where it is (the SoC loses power)
+            world.unplug = lambda p=printer, r=r: r.register_async_callback(
+                lambda e: p.request_exit('kiln_unplugged'))
         res = printer.run()
         if res in ['exit', 'error_exit']:
             return res
         r.finalize()
         start_args['start_reason'] = res
+        if res == 'kiln_unplugged':
+            # its socket goes with it (Moonraker sees klippy gone)
+            for path in (args.apiserver,):
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+            world.plugged_in.wait()
+            start_args['start_reason'] = 'startup'
 
 
 if __name__ == '__main__':

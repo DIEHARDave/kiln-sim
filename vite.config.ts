@@ -74,6 +74,9 @@ const server = {
   '/stock-moonraker/': { target: `http://127.0.0.1:${port('KS_STOCK_MOONRAKER', 7325)}`, ws: true, rewrite: (p: string) => p.replace(/^\/stock-moonraker/, '') },
   // its removable media (server/stock/media.py): the Peripherals card's USB stick
   '/stock-media/': { target: `http://127.0.0.1:${port('KS_STOCK_MEDIA', 7381)}`, rewrite: (p: string) => p.replace(/^\/stock-media/, '') },
+  // the U1's controls on the server's boards (server/native/: kiln_native.py
+  // --control-port): the Peripherals card and the power button, ?boards=server
+  '/u1-native/': { target: `http://127.0.0.1:${port('KS_U1_NATIVE', 7183)}`, rewrite: (p: string) => p.replace(/^\/u1-native/, '') },
   // the stack's Moonraker (server/); its websocket for a page that follows
   // it (?boards=server: the boards and klippy on the server, server/native/)
   '/moonraker/': { target: `http://127.0.0.1:${port('KS_MOONRAKER', 7125)}`, ws: true, rewrite: (p: string) => p.replace(/^\/moonraker/, '') },

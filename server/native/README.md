@@ -23,9 +23,26 @@ replaces `src/emu/klippyhost.js`: the boards run to klippy's next wake in
 QEMU kiln-u1-main ─┐  KILN_BRIDGE=<run>/main.kb (the lockstep page in a file,
 QEMU kiln-u1-head ×4┤   qemu/hw/arm/kiln_common.c; futex waits across processes)
                    ├─ kiln_native.py: klippy in lockstep, -a klippy.sock, -I printer
-                   └─ relay.py (kiln chardevs): docks, gap, filament, lava_io rails
+                   └─ relay.py (kiln chardevs): docks, gap, filament switches, extrusion
 klippy.sock ── moonbridge.py ── ws://127.0.0.1:7127/kiln-bridge/ ── bridge.py ── Moonraker
 ```
+
+The Peripherals card and the power button reach the server's boards
+through `/u1-native/` (`kiln_native.py --control-port`: `U1Controls`, the
+part of the page's `u1world.js` the card changes):
+
+- lanes, top cover and build plate become the main board's inputs;
+- tags go to the reader chips' model (`js.kilnU1Rfid`);
+- the plug cuts every board's supply and stops klippy, and klippy starts
+  afresh when power comes back;
+- klippy's `lava_io set` switches the supplies, as in the page.
+
+The card shows the filament at the switches and the top cover's fans
+(`GET /u1-native/state`). The page sends its card's whole state on
+connect, and again when it finds a server that started since. The server
+keeps the last state in `<run dir>/peripherals.json`. A restart applies it
+before the boards first run, so the printer boots with its spools and tags
+where the card left them, as in the page.
 
 `moonbridge.py` holds `bridge.py`'s one tab place, so Moonraker needs no
 change. A tab that runs its own klippy takes the place over. moonbridge then
@@ -56,7 +73,7 @@ systemctl --user daemon-reload && systemctl --user start kiln-sim-u1native
 On the tests' stack (bridge :7227, Moonraker :7225):
 
 ```
-BRIDGE=ws://127.0.0.1:7227/kiln-bridge/ MOONRAKER=http://127.0.0.1:7225 \
+BRIDGE=ws://127.0.0.1:7227/kiln-bridge/ MOONRAKER=http://127.0.0.1:7225 CONTROL_PORT=7283 \
     server/native/u1run.sh /tmp/kiln-u1native-test
 server/native/u1stop.sh /tmp/kiln-u1native-test
 ```
@@ -66,9 +83,6 @@ of PAXX's. The page shows whichever one the server runs.
 
 ## Known
 
-- The page's Peripherals controls for the U1 do nothing in this mode yet:
-  tags, lanes, plate, cover and power. The relay's lava_io socket takes
-  `filament LANE out|in|loaded|end` meanwhile.
 - In this mode the 3D view follows the head, but it doesn't draw the
   printed path.
 - A board parked in lockstep ignores SIGTERM. `u1stop.sh` kills the boards

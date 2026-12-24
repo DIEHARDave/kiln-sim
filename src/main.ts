@@ -32,7 +32,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, type PeripheralsView } from './peripherals';
+import { addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
@@ -249,6 +249,31 @@ const makerKlippy = !!boardProfile?.board?.bundle;
 // klippy on the server (server/native/: native QEMU in lockstep with
 // klippy, the stack's Moonraker on it); the tab follows that Moonraker
 const serverBoards = makerKlippy && params.get('boards') === 'server';
+// the server's U1 controls (server/native/: kiln_native.py --control-port,
+// /u1-native/): GET state, POST peripherals and power; null when not there
+async function nativeControl(path: string, body?: unknown): Promise<Record<string, unknown> | null> {
+  try {
+    const r = await fetch(`${import.meta.env.BASE_URL}u1-native/${path}`, body === undefined ? { cache: 'no-store' }
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+// a tag as JSON (its memory an array)
+const nativeTag = (t: U1Tag | null) => t && { ...t, memory: Array.from(t.memory) };
+// one change of the Peripherals card to the server's world, as the
+// worker gets it (lane, tagLane, hat, plate)
+function nativeSet(change: Record<string, unknown>): Promise<unknown> {
+  return serverBoards ? nativeControl('peripherals', change) : Promise.resolve(null);
+}
+// the card's whole U1 state (lanes, tags, plate, top cover): on connect,
+// and to a server that started since
+function nativeSync(): void {
+  const u1 = serverBoards && periph ? u1Setup(periph, profile.id) : undefined;
+  if (!u1) return;
+  void nativeSet({ lanes: u1.lanes, plate: u1.plate, hat: periph!.hat, tags: u1.tags.map(nativeTag) });
+}
 const hasStock = !!profile.stock || makerKlippy;
 // the maker's system, by name (its screen's, where only that runs here)
 const stockName = profile.stock ?? profile.stockScreen?.name ?? 'stock';
@@ -800,6 +825,20 @@ async function hostPower(on: boolean): Promise<boolean> {
       location.reload();
       return;
     }
+    if (serverBoards) {
+      // the server's plug (kiln_native.py: the boards' supplies, klippy)
+      if (!powerOff && !confirm('Pull the plug? The printer stops dead, as in a power cut. It boots from its disk when it comes back on.')) return;
+      btn.disabled = true;
+      if (!(await nativeControl('power', { on: powerOff }))) {
+        btn.disabled = false;
+        panel.notify("The boards on the server didn't answer (server/native/).");
+        return;
+      }
+      if (powerOff) power.plugIn(powerKey);
+      else await power.pullPlug(powerKey, []);
+      location.reload();
+      return;
+    }
     if (powerOff) {
       btn.disabled = true;
       void plugBackIn();
@@ -1066,10 +1105,10 @@ if (periph) {
     setVdsFault: (chamber, fault) => session?.setVdsFault(chamber, fault),
     setVdsRoom: (rh) => session?.setVdsRoom(rh),
     setVdsRate: (rate) => session?.setVdsRate(rate),
-    setHat: (on) => { session?.setHat(on); scene.setHat(on); if (!on) scene.setFans([0, 0]); },
-    setPlate: (on) => { session?.setU1Plate(on); scene.setPlate(on); },
-    setU1Lane: (lane, st) => session?.setU1Lane(lane, st),
-    setU1Tag: (lane, tag) => session?.setU1Tag(lane, tag),
+    setHat: (on) => { session?.setHat(on); void nativeSet({ hat: on }); scene.setHat(on); if (!on) scene.setFans([0, 0]); },
+    setPlate: (on) => { session?.setU1Plate(on); void nativeSet({ plate: on }); scene.setPlate(on); },
+    setU1Lane: (lane, st) => { session?.setU1Lane(lane, st); void nativeSet({ lane, state: st }); },
+    setU1Tag: (lane, tag) => { session?.setU1Tag(lane, tag); void nativeSet({ tagLane: lane, tag: nativeTag(tag) }); },
     u1Spools: (colors) => scene.setSpools(colors),
     // the PAXX bundle stages lanetag-klipper (py/u1/stage_u1_paxx.sh)
     u1Lanetag: osBuild === 'paxx',
@@ -1079,6 +1118,21 @@ if (periph) {
     server: serverReady,
   });
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera && cameraHere); });
+  // the boards on the server: its world follows this card (kiln_native.py
+  // U1Controls), and the card the world (the filament at the switches,
+  // the top cover's fans)
+  if (serverBoards && !powerOff) {
+    nativeSync();
+    setInterval(() => {
+      void nativeControl('state').then((s) => {
+        if (!s) return;
+        // a server started since (its lanes not set yet): this card's state again
+        if (s.power && (s.lanes as unknown[]).every((l) => l === null)) nativeSync();
+        periphView?.u1Lanes(s.atSwitch as boolean[]);
+        if (periph.hat) { periphView?.hatFans(s.fans as number[]); scene.setFans(s.fans as number[]); }
+      });
+    }, 1000);
+  }
   // Kiln OS plugins (add-ons) the printer can run here
   if (SLEIGH_PRINTERS.includes(profile.id))
     addonsCard(cards.add('addons', 'Add-ons', ICONS.addons), periph, { printer: profile.id, canRestart: periphCanRestart });

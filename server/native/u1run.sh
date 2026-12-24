@@ -8,7 +8,9 @@
 #        root-u1 or root-u1-paxx), PYTHON (setup.sh's venv), PACE (1.0;
 #        "" = as fast as it goes), BRIDGE (bridge.py's ws://.../kiln-bridge/:
 #        the stack's Moonraker gets this klippy, moonbridge.py), MOONRAKER
-#        (its http://host:port: a print's file comes from its gcodes)
+#        (its http://host:port: a print's file comes from its gcodes),
+#        CONTROL_PORT (7183, the tests' 7283: the page's Peripherals card
+#        and power button, /u1-native/)
 set -euo pipefail
 SIM=$(cd "$(dirname "$0")/../.." && pwd)
 R=${1:-/tmp/kiln-u1native}
@@ -29,6 +31,7 @@ KILN_LAVA_IO_SOCKET=$R/lava_io.sock PATH=$SIM/py/u1/host/bin:$PATH \
     setsid "$PY" "$SIM/py/native/kiln_native.py" --root "$ROOT" --bridge-dir "$R" "${B[@]}" \
     --config "$ROOT/config/u1/printer.cfg" -a "$R/klippy.sock" -I "$R/printer" \
     -l "$R/klippy.log" --lava-io "$R/lava_io.sock" "${PACEARG[@]}" --hostname lava \
+    --u1 --control-port "${CONTROL_PORT:-7183}" --keep "$R/peripherals.json" \
     ${MOONRAKER:+--moonraker "$MOONRAKER"} \
     </dev/null >"$R/host.out" 2>&1 &
 echo $! > "$R/host.pid"
