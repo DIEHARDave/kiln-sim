@@ -1118,8 +1118,12 @@ function cameraFeed(on: boolean): void {
     canvas.toBlob((jpeg) => {
       if (!jpeg) return next();
       fetch('/kiln-camera/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg })
-        .then(async (r) => { watched = r.status !== 200 || (await r.json()).watched !== false; })
-        .catch(() => undefined).finally(next);
+        // 200: camera.py says; 204: an older camera.py (no word: watched);
+        // anything else, or no answer, means no camera server (it goes
+        // when Moonraker's container restarts): no one can be watching,
+        // so the slow rate until it answers again
+        .then(async (r) => { watched = r.status === 204 || (r.status === 200 && (await r.json()).watched !== false); })
+        .catch(() => { watched = false; }).finally(next);
     }, 'image/jpeg', 0.75);
   };
   shoot();
