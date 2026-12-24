@@ -307,7 +307,7 @@ let helixUp = false;
 let panelSize = { w: 800, h: 480 };
 let helixFrame: HTMLIFrameElement | null = null;
 // The maker's own system (profile.stock) on its QEMU board (server/stock/):
-// seen and touched through the DeltaKit Remote Screen while its system
+// seen and touched through the Remote Screen while its system
 // runs it, and otherwise (booting, off, the Kiln installer, recovery) the
 // board's own display, to watch (server/stock/media.py /screen.png)
 let stockFrame: HTMLIFrameElement | null = null;
@@ -367,7 +367,7 @@ function showScreen(): void {
       ? `${stockName}'s own screen program (gui), on the maker's stock system on a QEMU board (server/u1stock/), `
         + "talking to this printer's Moonraker and klippy, seen and touched from here. "
       : `${stockName}, the printer's own system, running on a QEMU board (server/stock/) `
-        + "with the maker's firmware on the emulated mainboard, seen and touched through the DeltaKit Remote Screen. ";
+        + "with the maker's firmware on the emulated mainboard, seen and touched through the Remote Screen. ";
     screenNote.append(openLink(STOCK_SCREEN), '.');
   } else {
     screenNote.textContent = SIM_NOTE;
