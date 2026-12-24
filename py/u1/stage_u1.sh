@@ -41,6 +41,19 @@ for d in kiln serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.3:1.0 serial/by-pa
     grep -q "^serial: /dev/$d$" "$T/config/u1/printer.cfg" || { echo "no /dev/$d in printer.cfg" >&2; exit 1; }
 done
 cp "$U1/lava/fluidd.cfg" "$U1/lava/xyz_offset_calibration.cfg" "$T/config/u1/"
+# the factory's bed mesh, where Snapmaker's bed_mesh keeps it
+# (snapmaker/bed_mesh_default.json; without it klippy says "Failed to
+# decode JSON from profile [default]" and takes printer.cfg's placeholder,
+# 12 mm all over): the simulator's bed is flat, so a flat mesh on
+# printer.cfg's grid
+mkdir -p "$T/config/u1/snapmaker"
+python3 - "$T/config/u1/snapmaker/bed_mesh_default.json" <<'PY'
+import json, sys
+mesh = {"version": 1, "profile": {"points": [[0.0] * 5 for _ in range(5)], "mesh_params": {
+    "min_x": 20.0, "max_x": 240.0, "min_y": 20.0, "max_y": 240.0, "x_count": 5, "y_count": 5,
+    "mesh_x_pps": 2, "mesh_y_pps": 2, "algo": "lagrange", "tension": 0.2}}}
+json.dump(mesh, open(sys.argv[1], "w"))
+PY
 [ -z "${EXTRA_CONFIG:-}" ] || cp -r "$EXTRA_CONFIG" "$T/config/u1/"
 [ -z "${EXTRA_ROOT:-}" ] || cp -r "$EXTRA_ROOT/." "$T/"
 U1_ZIP=${U1_ZIP:-u1.zip}
