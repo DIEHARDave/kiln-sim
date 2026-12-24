@@ -101,3 +101,54 @@ U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-kl
 - Known: the VM's lava_io doesn't switch the boards'
   supplies yet; no RFID cards in the readers; the Peripherals card isn't
   wired (u1link.py has its controls; CONTROL_PORT).
+
+## The eMMC and the boot chain (u1boot.py)
+
+`U1S_EMMC=<unpacked update.img>` (run.sh, run-klippy.sh) gives the VM the
+printer's whole eMMC instead of the rootfs image and the data disk, and
+puts `u1boot.py` where the printer has its loader and U-Boot:
+
+```
+emmc.img  GPT, the sectors of Snapmaker's parameter.txt (read back from a U1)
+  uboot_a uboot_b   4 MiB each   uboot.img (kept, not run)
+  misc              4 MiB        the A/B data, 2048 bytes in
+  boot_a boot_b     32 MiB each  boot.img: a FIT, SHA-256 per image, unsigned
+  system_a system_b 300 MiB each rootfs.img: squashfs (zstd)
+  oem               1 GiB        ext4: the overlay's upper layer, the sim's files
+  userdata          the rest     ext4 (29 GiB on the printer, 3 GiB here)
+```
+
+Unpack a Snapmaker .bin with PAXX's `scripts/helpers/unpack_firmware.sh`;
+`rk-unpacked/` is the directory to name. Snapmaker's firmware stays out of
+the repo.
+
+One QEMU run per boot of the printer. Before each, `u1boot.py` does what
+Rockchip's U-Boot does with the A/B data (Android's AvbABData:
+rk_ab_ops_user.c, android_ab.c): no valid data makes new (a priority 15,
+b 14, 7 tries each); the slot with the higher priority that is successful
+or has tries left starts (with none, last_boot's); a slot not yet
+successful loses a try. Then the slot's boot FIT has to check, and the VM
+starts on the slot's system partition (`root=PARTUUID=`,
+`android_slotsufix=`). Snapmaker's S99_bootcontrol commits the slot at
+every boot (`updateEngine --misc=now`): successful, no tries, last_boot.
+A reboot in the guest or a killed QEMU (a power cycle) is the next boot;
+a shutdown ends the run. `u1boot.py show|set emmc.img` reads and writes
+the A/B data (set: what an update does to the slot it wrote).
+
+The kernel: the stock system partitions are zstd squashfs, which PAXX's
+virt kernel can't read. `build-kernel.sh` builds one from the same source
+(Rockchip develop-6.1) and PAXX's config, plus zstd squashfs, a PCI host
+and SDHCI on PCI; `U1S_KERNEL=<Image>` uses it.
+
+Tested (ai-apps2, stock 2.2.0): a blank misc boots slot a and the guest
+commits it; a guest reboot comes back on the same slot; with slot b set
+as an update leaves it (priority 15, 7 tries), b boots and commits, and
+misc then holds byte for byte what the real U1's does (a 14/0/1, b 15/0/1,
+last_boot 1); a boot_b that doesn't check, or a slot b that never commits,
+is tried 7 times and slot a starts again; klippy in the VM reaches
+"Printer is ready" from the eMMC.
+
+Not modelled: the loader's and U-Boot's own slots, whether Snapmaker's SPL
+takes a try of its own, what U-Boot does after a FIT that doesn't check
+(a reset here), a watchdog for a boot that hangs (pull the plug: kill
+QEMU). The eMMC is a virtio disk (vda), not mmcblk0.

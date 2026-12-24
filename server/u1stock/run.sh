@@ -7,6 +7,7 @@
 # for anything else).
 # Env: U1S_DIR (rootfs.img, kernel, disk.img; default /data/dev/u1-stock-sim),
 # U1S_MOONRAKER (host:port seen from the guest, default 10.0.2.2:7125),
+# U1S_EMMC, U1S_KERNEL: the whole eMMC and its boot chain (README, "The eMMC").
 # RESET=1 remakes the data disk (Snapmaker's first-boot wizard again).
 # U1S_KLIPPY=1 (run-klippy.sh): Snapmaker's own klippy and Moonraker run in
 # the VM, on the emulated boards: their serial lines are virtio console
@@ -16,7 +17,9 @@
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIR="${U1S_DIR:-/data/dev/u1-stock-sim}"
-KERNEL="$DIR/kernel-open-6.1-20260112-d688db2-vmlinuz"
+# U1S_KERNEL: another kernel (the eMMC's stock system partitions are zstd
+# squashfs, which PAXX's build can't read: see README, "The eMMC").
+KERNEL="${U1S_KERNEL:-$DIR/kernel-open-6.1-20260112-d688db2-vmlinuz}"
 KERNEL_URL=https://github.com/Snapmaker-U1-Extended-Firmware/base-kernel/releases/download/20260112-d688db2/kernel-open-6.1-20260112-d688db2-vmlinuz
 KERNEL_SHA256=2ebcebbc4b524e76e3a3ff9fef704478853f2d90e4d273221dfc4a5e0dfe5498
 cd "$DIR"
@@ -25,14 +28,23 @@ if [ ! -f "$KERNEL" ]; then
     echo "$KERNEL_SHA256  $KERNEL.tmp" | sha256sum -c --quiet
     mv "$KERNEL.tmp" "$KERNEL"
 fi
-[ -f rootfs.img ] || { echo "no $DIR/rootfs.img (stock rootfs squashfs)"; exit 1; }
+[ -n "$U1S_EMMC" ] || [ -f rootfs.img ] || { echo "no $DIR/rootfs.img (stock rootfs squashfs)"; exit 1; }
 MR="${U1S_MOONRAKER:-10.0.2.2:7125}"
-if [ ! -f disk.img ] || [ -n "$RESET" ]; then
-    "$HERE/make-disk.sh" disk.img "$MR"
+# U1S_EMMC=<unpacked update.img>: the printer's whole eMMC (emmc.img: both
+# slots, misc, oem, userdata) and its boot chain's stand-in (u1boot.py)
+# instead of the rootfs image and the data disk.
+DISK=disk.img
+OEMOFF=$((128 << 20))
+if [ -n "$U1S_EMMC" ]; then
+    DISK=emmc.img
+    OEMOFF=$((0x156000 * 512))
+fi
+if [ ! -f $DISK ] || [ -n "$RESET" ]; then
+    "$HERE/make-disk.sh" $DISK "$MR"
 else
     # the sim's files on oem as this checkout has them, and this start's
     # Moonraker (the disk keeps everything else: gui's settings, the wizard)
-    OEM="disk.img?offset=$((128 << 20))"
+    OEM="$DISK?offset=$OEMOFF"
     e2fsck -p "$OEM" >/dev/null 2>&1 || true
     put() { debugfs -w -R "rm $2" "$OEM" >/dev/null 2>&1 || true; debugfs -w -R "write $1 $2" "$OEM" >/dev/null 2>&1; }
     T="$(mktemp)"
@@ -64,8 +76,10 @@ else
     rm -f "$T"
 fi
 APPEND="console=ttyAMA0,115200 earlycon=pl011,mmio32,0x09000000"
-APPEND="$APPEND systemd.volatile=overlay ro rootwait rootfstype=squashfs root=/dev/vda"
-APPEND="$APPEND storagemedia=emmc androidboot.storagemedia=emmc androidboot.mode=normal androidboot.verifiedbootstate=orange android_slotsufix=_a vertype=rel"
+APPEND="$APPEND systemd.volatile=overlay ro rootwait rootfstype=squashfs"
+APPEND="$APPEND storagemedia=emmc androidboot.storagemedia=emmc androidboot.mode=normal androidboot.verifiedbootstate=orange vertype=rel"
+# the slot and its root: the boot chain's (u1boot.py) with the eMMC
+[ -n "$U1S_EMMC" ] || APPEND="$APPEND root=/dev/vda android_slotsufix=_a"
 APPEND="$APPEND androidboot.fwver=ddr-v1.07-6e9ae14bbb,bl31-v1.21,bl32-v1.07,uboot-3ed3e17641-12/30/2025"
 APPEND="$APPEND video=Virtual-1:480x320 net.ifnames=0 initcall_blacklist=rockchip_drm_init"
 rm -f qmp.sock screen-qmp.sock serial.sock
@@ -96,19 +110,22 @@ if [ "$TS" != 1 ]; then
     fdtput -t u virt.dtb /timer clock-frequency $((HZ * TS))
     EXTRA+=(-dtb virt.dtb)
 fi
-exec qemu-system-aarch64 \
-    -machine virt -cpu cortex-a57 -smp "$SMP" -m 1024 \
-    -display none \
-    -chardev socket,id=ser,path=serial.sock,server=on,wait=off,logfile=serial.log \
-    -serial chardev:ser \
-    -qmp unix:qmp.sock,server=on,wait=off \
-    -qmp unix:screen-qmp.sock,server=on,wait=off \
-    -global virtio-mmio.force-legacy=false \
-    -device virtio-gpu-device,xres=480,yres=320 \
-    -device virtio-multitouch-device \
-    -kernel "$KERNEL" -append "$APPEND" \
-    -netdev user,id=net0,"$FWD" \
-    -device virtio-net-device,netdev=net0 \
+ARGS=(-machine virt -cpu cortex-a57 -smp "$SMP" -m 1024
+    -display none
+    -chardev socket,id=ser,path=serial.sock,server=on,wait=off,logfile=serial.log
+    -serial chardev:ser
+    -qmp unix:qmp.sock,server=on,wait=off
+    -qmp unix:screen-qmp.sock,server=on,wait=off
+    -global virtio-mmio.force-legacy=false
+    -device virtio-gpu-device,xres=480,yres=320
+    -device virtio-multitouch-device
+    -kernel "$KERNEL"
+    -netdev user,id=net0,"$FWD"
+    -device virtio-net-device,netdev=net0
+    "${EXTRA[@]}")
+if [ -n "$U1S_EMMC" ]; then
+    exec python3 "$HERE/u1boot.py" run emmc.img --append "$APPEND" -- qemu-system-aarch64 "${ARGS[@]}"
+fi
+exec qemu-system-aarch64 "${ARGS[@]}" -append "$APPEND" \
     -drive if=none,file=disk.img,format=raw,id=hd1 -device virtio-blk-device,drive=hd1 \
-    -drive if=none,file=rootfs.img,format=raw,readonly=on,id=hd0 -device virtio-blk-device,drive=hd0 \
-    "${EXTRA[@]}"
+    -drive if=none,file=rootfs.img,format=raw,readonly=on,id=hd0 -device virtio-blk-device,drive=hd0

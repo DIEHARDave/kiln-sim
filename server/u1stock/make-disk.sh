@@ -5,6 +5,8 @@
 # Moonraker for the bridge to the host's Moonraker, and DHCP on eth0.
 # With U1S_KLIPPY=1 (klippy in the VM, run-klippy.sh): Snapmaker's own klippy
 # and Moonraker run in the VM instead, on the emulated boards (klippy/).
+# With U1S_EMMC=<unpacked update.img> the disk is the printer's whole eMMC
+# instead (both slots, misc, oem, userdata: u1boot.py make).
 # usage: make-disk.sh <disk.img> [moonraker host:port]
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -29,6 +31,11 @@ fi
 # The virt board's network card (the bridge's way to the host): DHCP.
 mkdir -p "$T/oem/overlay/upper/etc/network/interfaces.d"
 printf 'auto eth0\niface eth0 inet dhcp\n' > "$T/oem/overlay/upper/etc/network/interfaces.d/eth0"
+if [ -n "$U1S_EMMC" ]; then
+    # the printer's whole eMMC (u1boot.py), from an unpacked update.img
+    python3 "$HERE/u1boot.py" make "$U1S_EMMC" "$DISK" --oem "$T/oem" --userdata "$T/userdata"
+    exit 0
+fi
 rm -f "$DISK.tmp"
 truncate -s 2G "$DISK.tmp"
 parted "$DISK.tmp" --script mklabel gpt \
