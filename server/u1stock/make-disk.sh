@@ -3,9 +3,12 @@
 # scripts/dev/qemu.sh lays it out), with the sim's files on oem: the
 # overlay upper layer (/oem/.debug keeps it) that swaps klippy and
 # Moonraker for the bridge to the host's Moonraker, and DHCP on eth0.
+# With U1S_KLIPPY=1 (klippy in the VM, run-klippy.sh): Snapmaker's own klippy
+# and Moonraker run in the VM instead, on the emulated boards (klippy/).
 # usage: make-disk.sh <disk.img> [moonraker host:port]
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
+SITE=usr/lib/python3.11/site-packages
 DISK="$1"
 MR="${2:-10.0.2.2:7125}"
 [ -n "$DISK" ] || { echo "usage: $0 <disk.img> [host:port]"; exit 1; }
@@ -15,7 +18,14 @@ mkdir -p "$T/oem/sim" "$T/oem/overlay/upper/etc/init.d" "$T/oem/overlay/work" "$
 touch "$T/oem/.debug"
 cp "$HERE/oem/sim/moonraker-bridge.py" "$T/oem/sim/"
 echo "$MR" > "$T/oem/sim/moonraker"
-install -m 755 "$HERE/S60klipper" "$HERE/S61moonraker" "$T/oem/overlay/upper/etc/init.d/"
+if [ -n "$U1S_KLIPPY" ]; then
+    install -m 755 "$HERE/klippy/S60klipper" "$T/oem/overlay/upper/etc/init.d/"
+    mkdir -p "$T/oem/overlay/upper/$SITE" "$T/oem/sim/py"
+    cp "$HERE/klippy/sitecustomize.py" "$T/oem/overlay/upper/$SITE/"
+    cp "$HERE/../../py/u1/host/spidev.py" "$HERE/../../py/u1/host/gpiod.py" "$T/oem/sim/py/"
+else
+    install -m 755 "$HERE/S60klipper" "$HERE/S61moonraker" "$T/oem/overlay/upper/etc/init.d/"
+fi
 # The virt board's network card (the bridge's way to the host): DHCP.
 mkdir -p "$T/oem/overlay/upper/etc/network/interfaces.d"
 printf 'auto eth0\niface eth0 inet dhcp\n' > "$T/oem/overlay/upper/etc/network/interfaces.d/eth0"

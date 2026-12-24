@@ -1,0 +1,28 @@
+#!/bin/sh
+# Kiln simulator, klippy in the VM (U1S_KLIPPY=1): Snapmaker's own klippy
+# runs here, on the emulated boards (native QEMUs on the host). Their
+# serial lines come in as virtio console ports: hvc0 is the main board,
+# hvc1-4 the heads e0-e3. This puts them where Snapmaker's printer.cfg
+# looks (the main board's UART /dev/ttyS6, the heads' USB ports on the
+# hub), then runs the stock S60klipper, unchanged (the lower layer's copy).
+case "$1" in
+    start|"")
+        # root:root 0666, as Snapmaker's udev rules make ttyS* and ttyACM*
+        for n in 0 1 2 3 4; do
+            chmod 666 /dev/hvc$n
+        done
+        rm -f /dev/ttyS6
+        ln -s hvc0 /dev/ttyS6
+        mkdir -p /dev/serial/by-path
+        n=1
+        for port in 1.3 1.4 1.2 1.1; do
+            l=/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:$port:1.0
+            rm -f "$l"
+            ln -s ../../hvc$n "$l"
+            n=$((n + 1))
+        done
+        # the boards run the sim's firmware: no MCU version check, no DFU
+        touch /oem/.skip_checking_mcu
+        ;;
+esac
+exec /overlay/etc/init.d/S60klipper "$@"

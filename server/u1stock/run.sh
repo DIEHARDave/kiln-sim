@@ -8,6 +8,10 @@
 # Env: U1S_DIR (rootfs.img, kernel, disk.img; default /data/dev/u1-stock-sim),
 # U1S_MOONRAKER (host:port seen from the guest, default 10.0.2.2:7125),
 # RESET=1 remakes the data disk (Snapmaker's first-boot wizard again).
+# U1S_KLIPPY=1 (run-klippy.sh): Snapmaker's own klippy and Moonraker run in
+# the VM, on the emulated boards: their serial lines are virtio console
+# ports (hvc0 main, hvc1-4 heads) to U1S_DIR/mcu0-4.sock (mculink.py, to
+# the boards); the VM's Moonraker is 127.0.0.1:U1S_MR_PORT (default 7525).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIR="${U1S_DIR:-/data/dev/u1-stock-sim}"
@@ -35,8 +39,21 @@ else
     put "$T" /sim/moonraker
     rm -f "$T"
     put "$HERE/oem/sim/moonraker-bridge.py" /sim/moonraker-bridge.py
-    put "$HERE/S60klipper" /overlay/upper/etc/init.d/S60klipper
-    put "$HERE/S61moonraker" /overlay/upper/etc/init.d/S61moonraker
+    SITE=/overlay/upper/usr/lib/python3.11/site-packages
+    if [ -n "$U1S_KLIPPY" ]; then
+        put "$HERE/klippy/S60klipper" /overlay/upper/etc/init.d/S60klipper
+        debugfs -w -R "rm /overlay/upper/etc/init.d/S61moonraker" "$OEM" >/dev/null 2>&1 || true
+        for d in /overlay/upper/usr /overlay/upper/usr/lib /overlay/upper/usr/lib/python3.11 $SITE /sim/py; do
+            debugfs -w -R "mkdir $d" "$OEM" >/dev/null 2>&1 || true
+        done
+        put "$HERE/klippy/sitecustomize.py" $SITE/sitecustomize.py
+        put "$HERE/../../py/u1/host/spidev.py" /sim/py/spidev.py
+        put "$HERE/../../py/u1/host/gpiod.py" /sim/py/gpiod.py
+    else
+        put "$HERE/S60klipper" /overlay/upper/etc/init.d/S60klipper
+        put "$HERE/S61moonraker" /overlay/upper/etc/init.d/S61moonraker
+        debugfs -w -R "rm $SITE/sitecustomize.py" "$OEM" >/dev/null 2>&1 || true
+    fi
     for d in /overlay/upper/etc/network /overlay/upper/etc/network/interfaces.d; do
         debugfs -w -R "mkdir $d" "$OEM" >/dev/null 2>&1 || true
     done
@@ -51,6 +68,16 @@ APPEND="$APPEND storagemedia=emmc androidboot.storagemedia=emmc androidboot.mode
 APPEND="$APPEND androidboot.fwver=ddr-v1.07-6e9ae14bbb,bl31-v1.21,bl32-v1.07,uboot-3ed3e17641-12/30/2025"
 APPEND="$APPEND video=Virtual-1:480x320 net.ifnames=0 initcall_blacklist=rockchip_drm_init"
 rm -f qmp.sock screen-qmp.sock serial.sock
+FWD=hostfwd=tcp:127.0.0.1:${U1S_SSH:-7422}-:22
+EXTRA=()
+if [ -n "$U1S_KLIPPY" ]; then
+    FWD="$FWD,hostfwd=tcp:127.0.0.1:${U1S_MR_PORT:-7525}-:7125"
+    EXTRA+=(-device virtio-serial-device)
+    for i in 0 1 2 3 4; do
+        EXTRA+=(-chardev "socket,id=mcu$i,path=$DIR/mcu$i.sock,reconnect-ms=1000"
+                -device "virtconsole,chardev=mcu$i,name=kiln.mcu$i")
+    done
+fi
 exec qemu-system-aarch64 \
     -machine virt -cpu cortex-a57 -smp 2 -m 1024 \
     -display none \
@@ -62,7 +89,8 @@ exec qemu-system-aarch64 \
     -device virtio-gpu-device,xres=480,yres=320 \
     -device virtio-multitouch-device \
     -kernel "$KERNEL" -append "$APPEND" \
-    -netdev user,id=net0,hostfwd=tcp:127.0.0.1:${U1S_SSH:-7422}-:22 \
+    -netdev user,id=net0,"$FWD" \
     -device virtio-net-device,netdev=net0 \
     -drive if=none,file=disk.img,format=raw,id=hd1 -device virtio-blk-device,drive=hd1 \
-    -drive if=none,file=rootfs.img,format=raw,readonly=on,id=hd0 -device virtio-blk-device,drive=hd0
+    -drive if=none,file=rootfs.img,format=raw,readonly=on,id=hd0 -device virtio-blk-device,drive=hd0 \
+    "${EXTRA[@]}"
