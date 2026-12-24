@@ -125,7 +125,11 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      (verify_heater/error_mcu: `set_extruder_power('off')`) drops all four
      heads and klippy shuts down with "All extruder MCUs lost", as a real
      U1 does; FIRMWARE_RESTART powers them back up. The HEAD_MCUn_BOOT
-     lines are accepted but not modeled.
+     lines are accepted but not modeled, on purpose: klippy always sets
+     BOOT=1. Only Snapmaker's head update (systemUpgrade.sh) sets BOOT=0
+     and power-cycles a head into the AT32 ROM's USB DFU (2e3c:df11) for
+     dfu-util; modeling that needs a DFU ROM stand-in and a host side to
+     run dfu-util, and nothing in the sim drives it yet.
    Still to do: fan tachometers, the accelerometers, the heads' clock
    jitter.
    - **Toolhead link:** USB, DONE 2026-12-23 (serial came first,
