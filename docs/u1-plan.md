@@ -213,7 +213,16 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      `filament_detect`. The chip model checks and adds CRC_A as the
      TxMode/RxMode bits ask (LaneTag computes CRC itself, Snapmaker's
      driver lets the chip do it);
-   - the camera.
+   - the camera: DONE 2026-12-24, on PAXX. The case camera is PAXX's
+     `[webcam case]` behind /webcam/ (server/camera.py, the page's frames:
+     the 3D view from the camera's place, 960x540, brightened as the
+     camera exposes for the dark chamber). PAXX streams it over WebRTC
+     (camera-streamer); here it is PAXX's MJPEG choice: /webcam/stream,
+     /webcam/snapshot.jpg, 16:9. The Peripherals card's Case camera row
+     turns it on or off (Moonraker's entry enabled or disabled) and shows
+     the stream. Its place (under the roof, front left, over the gantry)
+     is a guess. Stock 2.2.0 serves its camera through Snapmaker's unisrv
+     (MQTT `camera/request`), not modeled.
 
 ## Help from PAXX
 

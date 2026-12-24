@@ -113,6 +113,16 @@ export class PrinterScene {
   // inside the printer's box, near its top front, aimed at the bed's middle
   private placeChamberCam(): void {
     this.root.updateMatrixWorld(true);
+    // a model with its own camera (the U1's case camera): there
+    const own = (this.model as { root?: THREE.Object3D; chamberCam?: { pos: number[]; look: number[]; fov: number } } | null);
+    if (own?.root && own.chamberCam) {
+      const v = (a: number[]) => own.root!.localToWorld(new THREE.Vector3(a[0], a[1], a[2]));
+      this.chamberCam.position.copy(v(own.chamberCam.pos));
+      this.chamberCam.fov = own.chamberCam.fov;
+      this.chamberCam.lookAt(v(own.chamberCam.look));
+      this.chamberCam.updateProjectionMatrix();
+      return;
+    }
     const box = new THREE.Box3().setFromObject(this.root);
     const c = box.getCenter(new THREE.Vector3());
     const s = box.getSize(new THREE.Vector3());

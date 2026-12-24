@@ -189,7 +189,7 @@ export function loadPeripherals(printer: string): PeripheralState {
     const spools = Array.isArray(s.hubSpools) ? s.hubSpools : HUB_SPOOLS;
     const powered = Array.isArray(s.hubPowered) ? s.hubPowered : [];
     return { reader: !!s.reader, bridge: !!s.bridge, weight: Math.max(0, Number(s.weight) || 0), plugged: s.plugged !== false, tag: typeof s.tag === 'string' ? s.tag : null,
-             camera: !!s.camera, hub: !!s.hub, hubPlugged: s.hubPlugged !== false,
+             camera: typeof s.camera === 'boolean' ? s.camera : HAT_PRINTERS.includes(printer), hub: !!s.hub, hubPlugged: s.hubPlugged !== false,
              hubSpools: Array.from({ length: HUB_UNITS }, (_, i) => (Number(spools[i]) || 0) & 15),
              hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false),
              probe: typeof s.probe === 'boolean' ? s.probe : !PROBE_UNPLUGGED.includes(printer),
@@ -202,7 +202,7 @@ export function loadPeripherals(printer: string): PeripheralState {
              u1Dumps: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Dumps) && typeof s.u1Dumps[i] === 'string' ? s.u1Dumps[i] : null)),
              u1Detect: s.u1Detect === 'lanetag' ? 'lanetag' : 'snapmaker' };
   } catch {
-    return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
+    return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: HAT_PRINTERS.includes(printer), hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
              ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
              vdsFaults: ['', ''], sleigh: false, hat: false, plate: true,
@@ -345,6 +345,7 @@ export interface PeripheralsHooks {
   setU1Tag(lane: number, tag: U1Tag | null): void; // live: the tag on a U1 lane's spool
   u1Spools(colors: (number | null)[]): void;      // the model's spools
   u1Lanetag?: boolean;                   // the U1 on PAXX with lanetag-klipper: its Filament Detection row
+  u1Camera?: boolean;                    // the U1 on PAXX: its case camera served at /webcam/ (the Case camera row)
   server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
 }
 
@@ -382,7 +383,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       if (!state.plate) parts.push('plate off');
       if (h.u1Lanetag && state.u1Detect === 'lanetag') parts.push('LaneTag');
     }
-    if (state.camera) parts.push('camera');
+    if (state.camera && (!HAT_PRINTERS.includes(h.printer) || h.u1Camera)) parts.push('camera');
     if (state.vds && VDS_PRINTERS.includes(h.printer)) parts.push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
     if (IFS_PRINTERS.includes(h.printer)) {
@@ -440,6 +441,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     feederRows();
     plateRow();
     hatRows();
+    if (h.u1Camera) caseCamRow();
     status();
     return api;
   }
@@ -691,6 +693,31 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         + 'chips, a coil per spool) reads the tag: stock firmware MIFARE Classic (Snapmaker\'s signed tags only), PAXX also OpenSpool NTAG215');
     }
     api.u1Lanes = (lanes) => lanes.forEach((on, i) => { if (sw[i]) sw[i].textContent = on ? 'at the head' : 'clear of the head'; });
+  }
+
+  // The U1's case camera on PAXX: on or off, and its picture
+  function caseCamRow() {
+    const camLine = row('Case camera', seg([['off', 'Off'], ['on', 'On']], () => (state.camera ? 'on' : 'off'), (v) => {
+      if ((v === 'on') === state.camera) return;
+      state.camera = v === 'on';
+      save(h.printer, state);
+      h.setCamera(state.camera);
+      paint();
+      status();
+    }, 'Case camera'),
+    'The camera built into the chamber, as PAXX serves it: at /webcam/ and in Moonraker\'s webcams as "case" '
+      + '(Mainsail, Fluidd, HelixScreen). PAXX streams it over WebRTC; here it is PAXX\'s MJPEG choice (/webcam/stream, '
+      + '/webcam/snapshot.jpg), 16:9. The picture is the 3D view from the camera\'s place');
+    const img = document.createElement('img');
+    img.className = 'periph-cam';
+    img.alt = 'The case camera\'s stream, as Moonraker\'s clients get it';
+    const paint = () => {
+      img.hidden = !state.camera;
+      img.src = state.camera ? `/kiln-camera/webcam/stream?t=${Date.now()}` : '';
+    };
+    img.addEventListener('error', () => { if (state.camera) setTimeout(paint, 2000); });
+    camLine.appendChild(img);
+    paint();
   }
 
   // The U1's build plate: on the bed, or taken off for the XYZ offset calibration

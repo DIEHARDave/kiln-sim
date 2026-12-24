@@ -10,9 +10,12 @@
 # printer's chamber from the 3D view and POSTs each frame here (/frame,
 # a JPEG). POST /plug {"on": true|false}: the camera plugged in or out;
 # Kiln's webcam "Chamber/Bed" enabled or disabled in Moonraker's list.
+# {"webcam": {...}} with it registers another printer's entry instead
+# (the Snapmaker U1 on PAXX: its case camera, "case").
 #
 #   GET /webcam/stream, /webcam/?action=stream     MJPEG (multipart)
-#   GET /webcam/snapshot, /webcam/?action=snapshot  the last frame
+#   GET /webcam/snapshot, /webcam/snapshot.jpg,
+#       /webcam/?action=snapshot                    the last frame
 #   GET /state                                     {"on", "frames", "age"}
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
@@ -32,29 +35,33 @@ class Camera:
         self.at = 0.        # when it came
         self.count = 0
         self.on = False     # plugged in
+        self.webcam = None  # the page's Moonraker entry (None: Kiln's)
 
 
 cam = Camera()
 
 
-def register(enabled):
+def register(enabled, webcam=None):
     """Kiln's webcam for camera 1 in Moonraker's list, enabled or not
     (S64ad5x-camera: registered once its snapshot answers; disabled when
-    the camera isn't running). One entry: an old one is updated."""
+    the camera isn't running), or the entry the page gave. One entry: an
+    old one is updated."""
     body = {'name': NAME, 'enabled': enabled, 'service': 'mjpegstreamer-adaptive',
             'stream_url': '/webcam/stream', 'snapshot_url': '/webcam/snapshot',
             'location': 'printer', 'icon': 'mdiWebcam', 'aspect_ratio': '4:3',
             'target_fps': 15, 'target_fps_idle': 5}
+    body.update(webcam or {})
+    body['enabled'] = enabled
     try:
         with urllib.request.urlopen(MOONRAKER + '/server/webcams/list', timeout=5) as r:
             for w in json.load(r)['result']['webcams']:
-                if w.get('name') == NAME and w.get('uid'):
+                if w.get('name') == body['name'] and w.get('uid'):
                     body['uid'] = w['uid']
         req = urllib.request.Request(MOONRAKER + '/server/webcams/item', method='POST',
                                      data=json.dumps(body).encode(),
                                      headers={'Content-Type': 'application/json'})
         urllib.request.urlopen(req, timeout=5).read()
-        print('camera: webcam %r enabled=%s' % (NAME, enabled), flush=True)
+        print('camera: webcam %r enabled=%s' % (body['name'], enabled), flush=True)
     except Exception as exc:
         print('camera: could not register with Moonraker: %s' % (exc,), flush=True)
 
@@ -80,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
         action = urllib.parse.parse_qs(u.query).get('action', [''])[0]
         if path in ('/webcam/stream', '/stream') or action == 'stream':
             return 'stream'
-        if path in ('/webcam/snapshot', '/snapshot') or action == 'snapshot':
+        if path in ('/webcam/snapshot', '/snapshot', '/webcam/snapshot.jpg', '/snapshot.jpg') or action == 'snapshot':
             return 'snapshot'
         return path
 
@@ -133,17 +140,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(204)
         if what == '/plug':
             try:
-                on = bool(json.loads(data or b'{}').get('on'))
-            except ValueError:
+                msg = json.loads(data or b'{}')
+                on = bool(msg.get('on'))
+                webcam = msg.get('webcam') if isinstance(msg.get('webcam'), dict) else None
+            except (ValueError, AttributeError):
                 return self._send(400, b'JSON {"on": bool}')
+            if on and webcam != cam.webcam and cam.on:
+                # another entry while on: the old one off first
+                threading.Thread(target=register, args=(False, cam.webcam), daemon=True).start()
+                cam.on = False
             changed = on != cam.on
+            old = cam.webcam
+            if on:
+                cam.webcam = webcam
             with cam.cond:
                 cam.on = on
                 if not on:
                     cam.frame = None
                 cam.cond.notify_all()
             if changed:
-                threading.Thread(target=register, args=(on,), daemon=True).start()
+                threading.Thread(target=register, args=(on, cam.webcam if on else old), daemon=True).start()
             return self._send(200, json.dumps({'on': on}).encode(), 'application/json')
         return self._send(404, b'not found')
 

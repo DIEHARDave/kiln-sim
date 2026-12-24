@@ -1046,7 +1046,7 @@ if (periph) {
     setTag: (tag) => session?.setTag(tag),
     setWeight: (grams) => session?.setWeight(grams),
     setBlePresent: (on) => session?.setBlePresent(on),
-    setCamera: (on) => { session?.setCamera(on); cameraFeed(on); },
+    setCamera: (on) => { session?.setCamera(on); cameraFeed(on && cameraHere); },
     plugHub: (on) => session?.plugHub(on),
     setHubSpool: (lane, on) => session?.setHubSpool(lane, on),
     setHubUnit: (unit, on) => session?.setHubUnit(unit, on),
@@ -1061,9 +1061,12 @@ if (periph) {
     u1Spools: (colors) => scene.setSpools(colors),
     // the PAXX bundle stages lanetag-klipper (py/u1/stage_u1_paxx.sh)
     u1Lanetag: osBuild === 'paxx',
+    // PAXX serves the U1's case camera; stock's goes through Snapmaker's
+    // unisrv (MQTT), not modeled
+    u1Camera: osBuild === 'paxx',
     server: serverReady,
   });
-  void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera); });
+  void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera && cameraHere); });
   // Kiln OS plugins (add-ons) the printer can run here
   if (SLEIGH_PRINTERS.includes(profile.id))
     addonsCard(cards.add('addons', 'Add-ons', ICONS.addons), periph, { printer: profile.id, canRestart: periphCanRestart });
@@ -1084,12 +1087,18 @@ if (profile.stock) {
 // frames to server/'s camera (camera.py: ustreamer's /webcam/ in
 // Moonraker's network), at 5 a second while it is plugged in
 let cameraTimer = 0;
+// the U1's camera is its case camera, on PAXX only: PAXX's [webcam case]
+// (its MJPEG choice; PAXX streams WebRTC), 16:9
+const caseCam = HAT_PRINTERS.includes(profile.id);
+const cameraHere = !caseCam || osBuild === 'paxx';
+const CASE_WEBCAM = { name: 'case', service: 'mjpegstreamer-adaptive', stream_url: '/webcam/stream',
+  snapshot_url: '/webcam/snapshot.jpg', aspect_ratio: '16:9', target_fps: 15, target_fps_idle: 5 };
 function cameraFeed(on: boolean): void {
   void fetch('/kiln-camera/plug', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ on }) }).catch(() => undefined);
+    body: JSON.stringify(caseCam ? { on, webcam: CASE_WEBCAM } : { on }) }).catch(() => undefined);
   clearInterval(cameraTimer);
   if (!on) return;
-  const W = 640, H = 480;
+  const [W, H] = caseCam ? [960, 540] : [640, 480];
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d')!;
@@ -1097,7 +1106,10 @@ function cameraFeed(on: boolean): void {
   cameraTimer = window.setInterval(() => {
     if (busy || document.hidden) return;
     busy = true;
-    ctx.putImageData(new ImageData(scene.chamberFrame(W, H), W, H), 0, 0);
+    const px = scene.chamberFrame(W, H);
+    // the case camera exposes for the dark chamber (the model's black walls)
+    if (caseCam) for (let i = 0; i < px.length; i += 4) { px[i] *= 1.8; px[i + 1] *= 1.8; px[i + 2] *= 1.8; }
+    ctx.putImageData(new ImageData(px, W, H), 0, 0);
     canvas.toBlob((jpeg) => {
       if (!jpeg) { busy = false; return; }
       fetch('/kiln-camera/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg })

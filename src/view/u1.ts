@@ -185,6 +185,12 @@ const headFace = () => canvasTexture(128, 220, (c) => {
 
 export class U1Model {
   root = new THREE.Group();
+  /** The case camera (Snapmaker's internal camera, PAXX's [webcam case]):
+   *  under the roof in the chamber's front left, over the gantry, aimed
+   *  down at the bed and the docks; its
+   *  place a guess, not from the photos (clear of the body's rounded
+   *  corner). Model coordinates (x, height, -Y) */
+  chamberCam = { pos: [-30, 440, 30], look: [135, 200, -150], fov: 70 };
   bed = new THREE.Group();
   beam = new THREE.Group();
   head = new THREE.Group();
