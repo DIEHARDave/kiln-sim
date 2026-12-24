@@ -42,7 +42,9 @@ class Line:
 
 class Chip:
     def __init__(self, name, *args):
-        self.name = name
+        # by name or path (Snapmaker's reader: gpiochip1; lanetag-klipper:
+        # /dev/gpiochip1), the same lines either way
+        self.name = str(name).rsplit('/', 1)[-1]
 
     def get_line(self, offset):
         key = (self.name, offset)

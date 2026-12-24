@@ -1058,6 +1058,8 @@ if (periph) {
     setU1Lane: (lane, st) => session?.setU1Lane(lane, st),
     setU1Tag: (lane, tag) => session?.setU1Tag(lane, tag),
     u1Spools: (colors) => scene.setSpools(colors),
+    // the PAXX bundle stages lanetag-klipper (py/u1/stage_u1_paxx.sh)
+    u1Lanetag: osBuild === 'paxx',
     server: serverReady,
   });
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera); });

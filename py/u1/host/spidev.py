@@ -14,7 +14,10 @@
 # 1K (SAK 08) authenticates a sector (MFAuthent, the key checked against
 # the sector's trailer) and reads and writes its blocks; an NTAG215 (SAK
 # 00, a 7-byte UID) reads four pages at a time. Commands complete at once:
-# the reader's loop finds them done at its first look.
+# the reader's loop finds them done at its first look. CRC_A as the chip's
+# TxMode/RxMode registers set it: in hardware (Snapmaker's driver turns it
+# on for SELECT and READ) or by the reader (lanetag-klipper's: TxMode and
+# RxMode 0, the CRC in its frames, the answers' CRC checked by it).
 #
 # The cards are the page's (the Peripherals card's lanes): the klippy
 # worker's kilnU1Rfid.tag(channel) gives the tag in a channel's field, or
@@ -61,6 +64,16 @@ def snapmaker_keys(uid, salt, kind):
             counter += 1
         keys.append(list(okm[:6]))
     return keys
+
+
+def crc_a(data):
+    """ISO 14443-3 CRC_A, low byte first"""
+    crc = 0x6363
+    for b in data:
+        b ^= crc & 0xFF
+        b = (b ^ (b << 4)) & 0xFF
+        crc = (crc >> 8) ^ (b << 8) ^ (b << 3) ^ (b >> 4)
+    return [crc & 0xFF, crc >> 8]
 
 
 def bcc(b):
@@ -262,6 +275,14 @@ class Chip:
 
     def transceive(self, bits):
         data, self.fifo = self.fifo, []
+        # REQA/WUPA and the anticollision's frames carry no CRC either way
+        bare = bits == 7 or (len(data) == 2 and data[0] in (0x93, 0x95) and data[1] == 0x20)
+        if not bare and not self.regs[TX_MODE] & 0x80:
+            # the reader's own CRC: a frame with a bad one gets no answer
+            if len(data) < 3 or crc_a(data[:-2]) != list(data[-2:]):
+                self.irq |= TX_IRQ | TIMER_IRQ
+                return
+            data = data[:-2]
         c = self.card()
         r = c.frame(data, bits) if c is not None else None
         self.irq |= TX_IRQ
@@ -269,7 +290,12 @@ class Chip:
             self.irq |= TIMER_IRQ
             return
         out, self.last_bits = r
-        self.fifo = list(out)
+        out = list(out)
+        # an answer with whole bytes (not ATQA, the UID's, a 4-bit ACK)
+        # carries the card's CRC_A, the chip's to check or the reader's
+        if not bare and self.last_bits == 0 and not self.regs[RX_MODE] & 0x80:
+            out += crc_a(out)
+        self.fifo = out
         self.irq |= RX_IRQ
 
     def mf_authent(self):

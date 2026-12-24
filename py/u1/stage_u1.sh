@@ -14,7 +14,8 @@
 #
 # usage: py/u1/stage_u1.sh [<u1-klipper checkout>]
 #        U1_ZIP=<name> (default u1.zip), EXTRA_CONFIG=<folder> copied into
-#        config/u1/ (stage_u1_paxx.sh: PAXX's extended/)
+#        config/u1/ (stage_u1_paxx.sh: PAXX's extended/), EXTRA_ROOT=<folder>
+#        copied over / (stage_u1_paxx.sh: lanetag-klipper)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SIM=$(cd "$HERE/../.." && pwd)
@@ -41,6 +42,7 @@ for d in kiln serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.3:1.0 serial/by-pa
 done
 cp "$U1/lava/fluidd.cfg" "$U1/lava/xyz_offset_calibration.cfg" "$T/config/u1/"
 [ -z "${EXTRA_CONFIG:-}" ] || cp -r "$EXTRA_CONFIG" "$T/config/u1/"
+[ -z "${EXTRA_ROOT:-}" ] || cp -r "$EXTRA_ROOT/." "$T/"
 U1_ZIP=${U1_ZIP:-u1.zip}
 (cd "$T" && zip -qr "$T.zip" .)
 mv -f "$T.zip" "$SIM/public/klippy/$U1_ZIP"

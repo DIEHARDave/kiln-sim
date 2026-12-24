@@ -185,7 +185,21 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      tag (1024 bytes MIFARE Classic 1K, 540 NTAG215). Snapmaker's own tags
      are RSA-signed: only a dump of a genuine one passes on stock. The
      model's spools follow the lanes and take their tag's color;
-   - lanetag-klipper on PAXX;
+   - lanetag-klipper on PAXX: DONE 2026-12-24. The Peripherals card's
+     Filament Detection row picks Snapmaker's reader or LaneTag for
+     Klipper, as PAXX's `[components] rfid` does (the page reloads).
+     `stage_u1_paxx.sh` puts lanetag-klipper (`LANETAG=`, default
+     ~/workspace/lanetag-klipper) in /oem/printer_data/lanetag-klipper,
+     its snapmaker_u1 entry point the simulator's (`py/kiln_lanetag.py`;
+     klippy's extras/ link to it comes at the first load, as install.sh
+     makes it). The card writes `[fm175xx_reader] enabled: False` and
+     `[lanetag_klipper]` to kiln-sim-peripherals.cfg, which
+     `extended/klipper/zz_kiln_sim.cfg` includes. LaneTag's
+     SnapmakerU1Readers drive the same chip model; it reads the four
+     OpenSpool heads at boot and on a lane swap, and hands each spool to
+     `filament_detect`. The chip model checks and adds CRC_A as the
+     TxMode/RxMode bits ask (LaneTag computes CRC itself, Snapmaker's
+     driver lets the chip do it);
    - the camera.
 
 ## Help from PAXX

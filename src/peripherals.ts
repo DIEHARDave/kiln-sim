@@ -61,6 +61,7 @@ export interface PeripheralState {
   u1Lanes: string[];        // the U1's lanes (T0-T3): 'loaded' (to the head), 'in' (at the port), 'out'
   u1Tags: (string | null)[]; // the tag on each lane's spool: U1_TAGS' id, 'dump' (u1Dumps), null none
   u1Dumps: (string | null)[]; // a tag dump file per lane (base64: 1024 bytes MIFARE Classic 1K, 540 NTAG215)
+  u1Detect: string;         // the U1's Filament Detection (PAXX's Firmware Config): 'snapmaker' its reader, 'lanetag' LaneTag for Klipper
 }
 /** A tag on a U1 spool, as the reader chips' model takes it (py/u1/host/spidev.py) */
 export interface U1Tag { id: string; kind: 'm1' | 'ntag'; uid: number[]; memory: Uint8Array }
@@ -197,13 +198,15 @@ export function loadPeripherals(printer: string): PeripheralState {
              sleigh: !!s.sleigh, hat: !!s.hat,
              u1Lanes: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Lanes) && ['loaded', 'in', 'out'].includes(s.u1Lanes[i]) ? s.u1Lanes[i] : 'loaded')),
              u1Tags: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Tags) ? (typeof s.u1Tags[i] === 'string' ? s.u1Tags[i] : null) : U1_DEFAULT_TAGS[i])),
-             u1Dumps: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Dumps) && typeof s.u1Dumps[i] === 'string' ? s.u1Dumps[i] : null)) };
+             u1Dumps: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Dumps) && typeof s.u1Dumps[i] === 'string' ? s.u1Dumps[i] : null)),
+             u1Detect: s.u1Detect === 'lanetag' ? 'lanetag' : 'snapmaker' };
   } catch {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
              ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
              vdsFaults: ['', ''], sleigh: false, hat: false,
-             u1Lanes: ['loaded', 'loaded', 'loaded', 'loaded'], u1Tags: U1_DEFAULT_TAGS.slice(), u1Dumps: [null, null, null, null] };
+             u1Lanes: ['loaded', 'loaded', 'loaded', 'loaded'], u1Tags: U1_DEFAULT_TAGS.slice(), u1Dumps: [null, null, null, null],
+             u1Detect: 'snapmaker' };
   }
 }
 function save(printer: string, s: PeripheralState): void {
@@ -213,8 +216,22 @@ function save(printer: string, s: PeripheralState): void {
 /** kiln-sim-peripherals.cfg for these peripherals ('' : none) */
 export function peripheralsConfig(s: PeripheralState, printer: string): string {
   const out: string[] = [];
-  // the maker's own klippy: its printer.cfg has the cover's [purifier] already
-  if (HAT_PRINTERS.includes(printer)) return '';
+  // the maker's own klippy: its printer.cfg has the cover's [purifier]
+  // already. On PAXX (extended/klipper/zz_kiln_sim.cfg includes this file),
+  // Filament Detection "LaneTag for Klipper" as PAXX's Firmware Config and
+  // lanetag-klipper's snapmaker_u1/install.sh leave it
+  if (HAT_PRINTERS.includes(printer)) return s.u1Detect !== 'lanetag' ? '' : [
+    '# The page\'s Peripherals card: Filament Detection "LaneTag for Klipper"',
+    '# the stock reader off (PAXX\'s disable-rfid-reader.cfg)',
+    '[fm175xx_reader]',
+    'enabled: False',
+    '',
+    '# LaneTag for Klipper reads the heads\' slots (its snapmaker_u1 platform,',
+    '# py/u1/stage_u1_paxx.sh); no Spoolman here',
+    '[lanetag_klipper]',
+    'spoolman: False',
+    '',
+  ].join('\n');
   if (!s.reader && s.ble && BLE_PRINTERS.includes(printer)) out.push(
     '# The page\'s Peripherals card: no card reader, a Bluetooth scale read with',
     '# the printer\'s own Bluetooth (src/emu/blescale.js, py/kiln_ble.py)',
@@ -325,6 +342,7 @@ export interface PeripheralsHooks {
   setU1Lane(lane: number, state: string): void;   // live: a U1 lane's spool in, out, run out
   setU1Tag(lane: number, tag: U1Tag | null): void; // live: the tag on a U1 lane's spool
   u1Spools(colors: (number | null)[]): void;      // the model's spools
+  u1Lanetag?: boolean;                   // the U1 on PAXX with lanetag-klipper: its Filament Detection row
   server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
 }
 
@@ -359,6 +377,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     if (HAT_PRINTERS.includes(h.printer)) {
       const n = state.u1Lanes.filter((l) => l !== 'out').length;
       parts.push(`${n} spool${n === 1 ? '' : 's'}`, state.hat ? 'top cover' : 'no top cover');
+      if (h.u1Lanetag && state.u1Detect === 'lanetag') parts.push('LaneTag');
     }
     if (state.camera) parts.push('camera');
     if (state.vds && VDS_PRINTERS.includes(h.printer)) parts.push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
@@ -414,6 +433,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
 
   // the U1's feeders and top cover: its only rows (its maker's klippy has no Kiln plugins)
   if (HAT_PRINTERS.includes(h.printer)) {
+    if (h.u1Lanetag) detectRow();
     feederRows();
     hatRows();
     status();
@@ -594,6 +614,20 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   // The U1's four lanes (T0-T3): the spool in each, put in at the feeder's
   // port, loaded to the head or taken out, run out mid-print; and the tag on
   // it, which the RFID coil by the spool holder reads (FILAMENT_DT_QUERY)
+  // Who reads the U1's spool tags, as PAXX's Firmware Config picks it
+  // (Snapmaker Components, Filament Detection)
+  function detectRow() {
+    row('Filament Detection', seg([['snapmaker', 'Snapmaker'], ['lanetag', 'LaneTag for Klipper']],
+      () => state.u1Detect, (v) => {
+        if (v === state.u1Detect || !h.canRestart()) return;
+        state.u1Detect = v;
+        save(h.printer, state);
+        location.reload();
+      }, 'Filament Detection'),
+      "Who reads the heads' tags, as PAXX's Firmware Config sets it: Snapmaker's own reader, or LaneTag for "
+      + 'Klipper (lanetag-klipper, its snapmaker_u1 platform) with the stock reader off. Changing it restarts the printer');
+  }
+
   function feederRows() {
     const sw: HTMLElement[] = [];
     const sendTag = (i: number) => h.setU1Tag(i, u1TagImage(state, i));
