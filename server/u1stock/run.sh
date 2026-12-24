@@ -11,7 +11,8 @@
 # U1S_KLIPPY=1 (run-klippy.sh): Snapmaker's own klippy and Moonraker run in
 # the VM, on the emulated boards: their serial lines are virtio console
 # ports (hvc0 main, hvc1-4 heads) to U1S_DIR/mcu0-4.sock (mculink.py, to
-# the boards); the VM's Moonraker is 127.0.0.1:U1S_MR_PORT (default 7525).
+# the boards); the VM's Moonraker is 127.0.0.1:U1S_MR_PORT (default 7525);
+# 4 cores as the RK3562 has (U1S_SMP; the gui-only VM keeps PAXX's 2).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIR="${U1S_DIR:-/data/dev/u1-stock-sim}"
@@ -70,7 +71,10 @@ APPEND="$APPEND video=Virtual-1:480x320 net.ifnames=0 initcall_blacklist=rockchi
 rm -f qmp.sock screen-qmp.sock serial.sock
 FWD=hostfwd=tcp:127.0.0.1:${U1S_SSH:-7422}-:22
 EXTRA=()
+SMP=${U1S_SMP:-2}
 if [ -n "$U1S_KLIPPY" ]; then
+    # klippy's turn too: the RK3562's four cores
+    SMP=${U1S_SMP:-4}
     FWD="$FWD,hostfwd=tcp:127.0.0.1:${U1S_MR_PORT:-7525}-:7125"
     EXTRA+=(-device virtio-serial-device)
     for i in 0 1 2 3 4; do
@@ -79,7 +83,7 @@ if [ -n "$U1S_KLIPPY" ]; then
     done
 fi
 exec qemu-system-aarch64 \
-    -machine virt -cpu cortex-a57 -smp 2 -m 1024 \
+    -machine virt -cpu cortex-a57 -smp "$SMP" -m 1024 \
     -display none \
     -chardev socket,id=ser,path=serial.sock,server=on,wait=off,logfile=serial.log \
     -serial chardev:ser \

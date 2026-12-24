@@ -38,6 +38,7 @@ import kiln_native as kn  # noqa: E402
 
 KEEP = 16384
 SNDBUF = 4096
+CATCH_UP = 0.02    # s: lag the boards make up (klippy's timing windows are 25 ms+)
 NAMES = ('main', 'e0', 'e1', 'e2', 'e3')
 
 
@@ -139,13 +140,22 @@ def main():
     virt0 = min(b.park_time() for b in boards) / 1e9
     wall0 = time.monotonic()
     last = wall0
+    emu_last = virt0
+    behind = 0.0       # wall time the boards lost since the last report
     while True:
         now = min(b.park_time() for b in boards) / 1e9
         step = now + kn.QUANTUM
         # hold the boards to the wall; the VM's bytes (or a new port) end
         # the wait: the boards take them now
         lead = (step - virt0) / a.pace - (time.monotonic() - wall0)
-        if lead < -0.5:   # behind: don't run fast to catch up
+        if lead < -CATCH_UP:
+            # far behind (the boards took longer than the wall for a while):
+            # don't run fast to catch up. A real MCU's clock never jumps
+            # ahead; klippy predicts it, and a clock that catches up a lot
+            # lands its scheduled events in the past (Timer too close).
+            # Within CATCH_UP (a wait that overslept, a slow step) the next
+            # steps run at once: the clock keeps the wall's rate
+            behind += -lead
             virt0, wall0 = now, time.monotonic()
             lead = 0
         socks = [p.sock for p in ports if p.sock is not None]
@@ -173,10 +183,11 @@ def main():
                 p.from_board(b.read_tx())
         t = time.monotonic()
         if t - last > 60:
-            emu = (min(b.park_time() for b in boards) / 1e9) - virt0
-            logging.info("u1link: %.2fx of wall; dropped (no reader) %s", emu / (t - wall0),
-                         ' '.join('%d:%d' % (p.n, p.dropped) for p in ports))
-            last = t
+            emu = min(b.park_time() for b in boards) / 1e9
+            logging.info("u1link: %.3fx of wall (%.2f s behind) the last %.0f s;"
+                         " dropped (no reader) %s", (emu - emu_last) / (t - last), behind,
+                         t - last, ' '.join('%d:%d' % (p.n, p.dropped) for p in ports))
+            last, emu_last, behind = t, emu, 0.0
 
 
 if __name__ == '__main__':

@@ -56,3 +56,40 @@ has no ssh server; the serial console is `serial.sock`, its log `serial.log`).
   G-code console and the first-boot calibration's moves work across them.
 - The first boot runs Snapmaker's wizard (language, region, terms, account,
   device calibration).
+
+## Klippy in the VM (run-klippy.sh)
+
+The same stock system can run its own klippy and Moonraker, unchanged, on
+the emulated boards: the SoC as the printer has it, a step toward testing
+the Kiln OS image the same way.
+
+```
+five native QEMU boards (kiln_u1.c), lockstep ── u1link.py: clock held to the wall's,
+                                                 UARTs ── mcu0-4.sock
+QEMU virt (4 cores) ── virtio console ports hvc0-4 ── /dev/ttyS6 + the hub's by-path names
+  S60klipper (stock, after klippy/S60klipper's links) ── klippy ── Moonraker :7125
+                                                                 = 127.0.0.1:7525
+```
+
+```
+U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-klippy.sh
+```
+
+- Firmware: Snapmaker's 2.2.0 klippy needs 2.2.0 MCU firmware
+  (stepper_set_phase_comp_config). The main board runs the stock 2.2.0
+  image (at32f403a.bin from the .bin; its UART5 receive DMA is modeled). For
+  the heads, a 2.2.0 build from u1-klipper (ec74215d, Snapmaker's
+  at32f415.config, `CONFIG_WANT_SC7A20=y`) reaches "Printer is ready"; the
+  stock at32f415.bin connects but its clock drifts against klippy's
+  prediction (Timer too close during config): not found yet.
+- Pacing: the boards never run free (a busy board's clock would outrun the
+  wall); u1link.py makes up lags under 20 ms and drops anything longer
+  rather than jumping the boards' clocks ahead.
+- A port nobody reads loses what comes in (a closed tty's behavior): the
+  boards' bytes never pile up for a klippy that opens it later.
+- Run it on ai-apps2 (ai-apps is too loaded to hold five boards and the VM
+  to the wall's time).
+- Known: G28 reaches the eddy probe, then e0 shuts down with Timer too close
+  (a timer ~200 ms late); the VM's lava_io doesn't switch the boards'
+  supplies yet; no RFID cards in the readers; the Peripherals card isn't
+  wired (u1link.py has its controls; CONTROL_PORT).
