@@ -38,6 +38,8 @@ import kiln_native as kn  # noqa: E402
 
 KEEP = 16384
 SNDBUF = 4096
+FINE = 0.00025     # s: the boards' step while the VM talks (its bytes' latency)
+ACTIVE = 0.004     # s: how long after the VM's bytes the steps stay that short
 CATCH_UP = 0.02    # s: lag the boards make up (klippy's timing windows are 25 ms+)
 NAMES = ('main', 'e0', 'e1', 'e2', 'e3')
 
@@ -141,10 +143,11 @@ def main():
     wall0 = time.monotonic()
     last = wall0
     emu_last = virt0
+    active_until = 0.0
     behind = 0.0       # wall time the boards lost since the last report
     while True:
         now = min(b.park_time() for b in boards) / 1e9
-        step = now + kn.QUANTUM
+        step = now + (FINE if now < active_until else kn.QUANTUM)
         # hold the boards to the wall; the VM's bytes (or a new port) end
         # the wait: the boards take them now
         lead = (step - virt0) / a.pace - (time.monotonic() - wall0)
@@ -167,10 +170,22 @@ def main():
         for p in ports:
             if p.sock is not None and p.sock in w:
                 p.flush()
-        if lead > 0 and not any(s not in listens for s in r):
-            continue_wait = (step - virt0) / a.pace - (time.monotonic() - wall0)
-            if continue_wait > 0:
+        if any(s not in listens for s in r):
+            active_until = now + ACTIVE
+        # the VM's bytes never move the boards' clocks: they go in at the
+        # wall's time, wherever in the step that is. (Stepping a whole
+        # quantum on every byte ran the boards ahead through a burst and
+        # stalled them after it; klippy's clock prediction reset, and a
+        # head shut down in config with Timer too close.)
+        due = virt0 + (time.monotonic() - wall0) * a.pace
+        if due < step:
+            if now >= active_until or due - now < 20e-6:
+                for b, p in zip(boards, ports):
+                    p.to_board(b)
+                if due - now < 20e-6:
+                    time.sleep(20e-6 / a.pace)
                 continue
+            step = due
         for b, p in zip(boards, ports):
             p.to_board(b)
             b.resume(step * 1e9)

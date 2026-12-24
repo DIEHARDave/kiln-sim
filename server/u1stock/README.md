@@ -77,14 +77,16 @@ U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-kl
 
 - Firmware: Snapmaker's 2.2.0 klippy needs 2.2.0 MCU firmware
   (stepper_set_phase_comp_config). The main board runs the stock 2.2.0
-  image (at32f403a.bin from the .bin; its UART5 receive DMA is modeled). For
-  the heads, a 2.2.0 build from u1-klipper (ec74215d, Snapmaker's
-  at32f415.config, `CONFIG_WANT_SC7A20=y`) reaches "Printer is ready"; the
-  stock at32f415.bin connects but its clock drifts against klippy's
-  prediction (Timer too close during config): not found yet.
+  image (at32f403a.bin from the .bin; its UART5 receive DMA is modeled),
+  the heads the stock at32f415.bin: "Printer is ready", G28 homes. A 2.2.0
+  head build from u1-klipper (ec74215d, Snapmaker's at32f415.config,
+  `CONFIG_WANT_SC7A20=y`) works too.
 - Pacing: the boards never run free (a busy board's clock would outrun the
   wall); u1link.py makes up lags under 20 ms and drops anything longer
-  rather than jumping the boards' clocks ahead.
+  rather than jumping the boards' clocks ahead. The VM's bytes go to the
+  boards at the wall's time and never move their clocks (0.25 ms steps
+  while the VM talks): a whole step per byte ran the clocks ahead through
+  a burst, and the stock heads shut down in config with Timer too close.
 - A port nobody reads loses what comes in (a closed tty's behavior): the
   boards' bytes never pile up for a klippy that opens it later.
 - Run it on ai-apps2 (ai-apps is too loaded to hold five boards and the VM
