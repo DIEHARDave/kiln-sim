@@ -8,7 +8,8 @@
  * (the T1 / T1 Pro, TMC5160 drivers on software SPI) and kiln-flsun-v400
  * (the V400's MKS Robin Nano V2, TMC2209 drivers on single-wire UART).
  *
- * Modeled: flash, 64 KiB SRAM, system memory (flash size, unique ID);
+ * Modeled: flash, 64 KiB SRAM, system memory (flash size, unique ID),
+ * the option bytes;
  * RCC ready bits (Klipper's clock setup waits on them); GPIO A-G in the
  * STM32F1 layout (CRL/CRH modes, ODR/BSRR/BRR outputs, IDR from outputs,
  * pulls or the host's levels); USART3 (SR/DR, the host link, over the
@@ -71,6 +72,8 @@
 #define SRAM_SIZE       (64 * KiB)
 #define SYSMEM_BASE     0x1ffff000
 #define SYSMEM_SIZE     0x800
+#define OPTB_BASE       0x1ffff800
+#define OPTB_SIZE       0x10
 #define PERIPH_BASE     0x40000000
 #define PERIPH_SIZE     0x20000000
 #define RCC_BASE        0x40021000
@@ -2634,6 +2637,18 @@ static void kiln_flsun_init(MachineState *machine, const Board *b)
     stw_le_p(sm + 0x7e0, FLASH_SIZE / KiB);
     const uint8_t uid[12] = { 'K', 'i', 'l', 'n', 'S', 'i', 'm', 0, 'F', 'T', board->uid, 0 };
     memcpy(sm + 0x7e8, uid, sizeof(uid));
+    /*
+     * The option bytes, as FLSun's T1 Pro reads them: RDP level 1 (bb 44),
+     * the rest erased. Unmapped, a read of them (a backup through Klipper's
+     * debug_read) faults the firmware and the watchdog resets the board.
+     */
+    static MemoryRegion optbytes;
+    memory_region_init_rom(&optbytes, NULL, "flsun.optbytes", OPTB_SIZE, &error_fatal);
+    memory_region_add_subregion(sys, OPTB_BASE, &optbytes);
+    uint8_t *ob = memory_region_get_ram_ptr(&optbytes);
+    memset(ob, 0xff, OPTB_SIZE);
+    ob[0] = 0xbb;
+    ob[1] = 0x44;
 
     regs = g_hash_table_new(g_direct_hash, g_direct_equal);
     touched = g_hash_table_new(g_direct_hash, g_direct_equal);
