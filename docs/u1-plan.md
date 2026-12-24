@@ -213,6 +213,13 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      `filament_detect`. The chip model checks and adds CRC_A as the
      TxMode/RxMode bits ask (LaneTag computes CRC itself, Snapmaker's
      driver lets the chip do it);
+     Snapmaker's own tags: the lane tag picker has four made in their
+     layout (MIFARE Classic 1K, keys from the UID by HKDF; PLA Basic, PETG
+     Basic, PLA Silk two-color, TPU 95A). LaneTag reads them all (it skips
+     the RSA signature); Snapmaker's reader, PAXX's or stock's, rejects
+     them at the signature (SIGN_CHECK_ERR), as a real U1 would an
+     unsigned tag. A card now falls back to IDLE after a wrong key, so a
+     reader that tries several vendors' keys (LaneTag) can select it again;
    - the camera: DONE 2026-12-24, on PAXX. The case camera is PAXX's
      `[webcam case]` behind /webcam/ (server/camera.py, the page's frames:
      the 3D view from the camera's place, 960x540, brightened as the

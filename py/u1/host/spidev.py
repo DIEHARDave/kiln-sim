@@ -173,6 +173,9 @@ class Card:
             return False
         key_a, key_b = self.trailer_keys(sector)
         if list(data[2:8]) != (key_a if data[0] == 0x60 else key_b):
+            # a wrong key: the card falls back to IDLE (it answers a REQA or
+            # WUPA again, as a reader trying several keys relies on)
+            self.state, self.sector, self.write_to = "idle", None, None
             return False
         self.sector = sector
         return True

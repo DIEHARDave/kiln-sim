@@ -136,8 +136,37 @@ export const TAGS: { id: string; label: string; spool?: Record<string, string | 
 // The U1's spools: its RFID reader reads MIFARE Classic 1K tags (Snapmaker's
 // own, signed with Snapmaker's key: no tag made here passes that check, only
 // a dump of a real one) and, on PAXX, NTAG215 with OpenSpool
+// Snapmaker's own spool tags, as their layout goes (MIFARE Classic 1K, keys
+// from the UID by HKDF: the trailers left blank, py/u1/host/spidev.py fills
+// them in). Made here, so not RSA-signed as Snapmaker's are: LaneTag decodes
+// them without the signature; Snapmaker's own reader wants it
+const SM_TAGS: { id: string; label: string; type: number; sub: number; colors: number[]; nozzle: [number, number]; bed: number }[] = [
+  { id: 'sm-pla-white', label: 'Snapmaker PLA Basic white', type: 1, sub: 1, colors: [0xf2f2ee], nozzle: [190, 230], bed: 60 },
+  { id: 'sm-petg-blue', label: 'Snapmaker PETG Basic blue', type: 2, sub: 1, colors: [0x1f5fbf], nozzle: [230, 260], bed: 70 },
+  { id: 'sm-pla-silk', label: 'Snapmaker PLA Silk gold/silver', type: 1, sub: 4, colors: [0xd4a017, 0xc0c0c0], nozzle: [200, 230], bed: 60 },
+  { id: 'sm-tpu-black', label: 'Snapmaker TPU 95A black', type: 4, sub: 7, colors: [0x18181a], nozzle: [210, 240], bed: 45 },
+];
+/** A Snapmaker tag's memory: UID block, brand, type, colors, temperatures */
+function smTagMemory(t: (typeof SM_TAGS)[number], uid: number[]): Uint8Array {
+  const m = new Uint8Array(1024);
+  const le = (pos: number, v: number, n: number) => { for (let i = 0; i < n; i++) m[pos + i] = (v >> (8 * i)) & 0xff; };
+  const ascii = (pos: number, s: string) => m.set([...s].map((c) => c.charCodeAt(0)), pos);
+  m.set([...uid, uid[0] ^ uid[1] ^ uid[2] ^ uid[3], 0x08, 0x04, 0x00], 0);
+  ascii(16, 'Snapmaker');
+  le(66, t.type, 2); le(68, t.sub, 2);
+  m[72] = t.colors.length; m[73] = 0;     // alpha: 0xFF minus this
+  t.colors.forEach((c, i) => m.set([(c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff], 80 + i * 3));
+  le(96, 900000 + SM_TAGS.indexOf(t), 4); // the SKU
+  le(128, 175, 2); le(130, 1000, 2);      // 1.75 mm, 1000 g
+  le(144, 55, 2); le(146, 8, 2);          // drying: 55 C, 8 h
+  le(148, t.nozzle[1], 2); le(150, t.nozzle[0], 2); le(154, t.bed, 2);
+  ascii(160, '20261201');
+  return m;
+}
+
 export const U1_TAGS: { id: string; label: string }[] = [
   ...TAGS.filter((t) => t.spool).map((t) => ({ id: t.id, label: `${t.label.split(' (')[0]} (OpenSpool NTAG215, PAXX reads it)` })),
+  ...SM_TAGS.map((t) => ({ id: t.id, label: `${t.label} (Snapmaker MIFARE, unsigned: LaneTag reads it)` })),
   { id: 'm1-other', label: 'MIFARE Classic, not Snapmaker\'s (factory keys)' },
   { id: 'dump', label: 'Tag dump file (.bin)' },
 ];
@@ -155,6 +184,11 @@ export function u1TagImage(s: PeripheralState, lane: number): U1Tag | null {
     const m = fromB64(b);
     return m.length === 1024 ? { id: `dump-${lane}`, kind: 'm1', uid: Array.from(m.slice(0, 4)), memory: m }
       : { id: `dump-${lane}`, kind: 'ntag', uid: [...m.slice(0, 3), ...m.slice(4, 8)], memory: m };
+  }
+  const sm = SM_TAGS.find((t) => t.id === id);
+  if (sm) {
+    const uid = uidFor(`${id}-${lane}`).slice(1, 5);
+    return { id: `${id}-${lane}`, kind: 'm1', uid, memory: smTagMemory(sm, uid) };
   }
   if (id === 'm1-other') {
     // a MIFARE Classic 1K as it comes: block 0 the UID, its BCC, SAK 08, ATQA 0400;
@@ -176,6 +210,8 @@ export function u1Setup(s: PeripheralState, printer: string) {
 export function u1SpoolColors(s: PeripheralState): (number | null)[] {
   return [0, 1, 2, 3].map((i) => {
     if (s.u1Lanes[i] === 'out') return null;
+    const sm = SM_TAGS.find((t) => t.id === s.u1Tags[i]);
+    if (sm) return sm.colors[0];
     const hex = TAGS.find((t) => t.id === s.u1Tags[i])?.spool?.color_hex;
     return typeof hex === 'string' ? parseInt(hex, 16) : U1_COLORS[i];
   });
