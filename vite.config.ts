@@ -74,7 +74,9 @@ const server = {
   '/stock-moonraker/': { target: `http://127.0.0.1:${port('KS_STOCK_MOONRAKER', 7325)}`, ws: true, rewrite: (p: string) => p.replace(/^\/stock-moonraker/, '') },
   // its removable media (server/stock/media.py): the Peripherals card's USB stick
   '/stock-media/': { target: `http://127.0.0.1:${port('KS_STOCK_MEDIA', 7381)}`, rewrite: (p: string) => p.replace(/^\/stock-media/, '') },
-  '/moonraker/': { target: `http://127.0.0.1:${port('KS_MOONRAKER', 7125)}`, rewrite: (p: string) => p.replace(/^\/moonraker/, '') },
+  // the stack's Moonraker (server/); its websocket for a page that follows
+  // it (?boards=server: the boards and klippy on the server, server/native/)
+  '/moonraker/': { target: `http://127.0.0.1:${port('KS_MOONRAKER', 7125)}`, ws: true, rewrite: (p: string) => p.replace(/^\/moonraker/, '') },
 };
 
 export default defineConfig({

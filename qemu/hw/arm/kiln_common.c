@@ -18,6 +18,8 @@
 #include <sys/mman.h>
 #ifdef __linux__
 #include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <linux/futex.h>
 #endif
 #include "kiln_common.h"
 
@@ -32,7 +34,61 @@ EMSCRIPTEN_KEEPALIVE void *kiln_bridge(void)
 KilnBridge *kiln_kb = &kiln_bridge_mem;
 #else
 KilnBridge *kiln_kb;
+
+/*
+ * Natively, the same page in a file (KILN_BRIDGE=<file>), shared with a
+ * host process on this machine (py/native/: klippy in lockstep with the
+ * boards, as the page runs it). The host makes the file, sizes it and
+ * sets the flags before starting the board; the board marks it as its own.
+ */
+static void kiln_bridge_map(void)
+{
+    const char *path = getenv("KILN_BRIDGE");
+    if (!path || kiln_kb) {
+        return;
+    }
+    int fd = open(path, O_RDWR | O_CREAT, 0644);
+    if (fd < 0 || ftruncate(fd, sizeof(KilnBridge)) < 0) {
+        error_report("kiln: KILN_BRIDGE %s: %s", path, strerror(errno));
+        exit(1);
+    }
+    void *p = mmap(NULL, sizeof(KilnBridge), PROT_READ | PROT_WRITE,
+                   MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        error_report("kiln: KILN_BRIDGE mmap failed");
+        exit(1);
+    }
+    kiln_kb = p;
+    kiln_kb->version = 2;
+    qatomic_store_release(&kiln_kb->magic, 0x4e4c494b);
+}
 #endif
+
+/*
+ * Waiting on and waking a lockstep word: across processes natively (a
+ * shared futex on the KILN_BRIDGE page), a futex in wasm memory in a page
+ */
+static void kb_wait(uint32_t *word, uint32_t seen, int ms)
+{
+#ifdef __EMSCRIPTEN__
+    emscripten_futex_wait(word, seen, ms);
+#elif defined(__linux__)
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+    syscall(SYS_futex, word, FUTEX_WAIT, seen, &ts, NULL, 0);
+#else
+    g_usleep(50);
+#endif
+}
+
+static void kb_wake(uint32_t *word)
+{
+#ifdef __EMSCRIPTEN__
+    emscripten_futex_wake(word, INT_MAX);
+#elif defined(__linux__)
+    syscall(SYS_futex, word, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+#endif
+}
 
 /****************************************************************
  * The host channel: events out, inputs in
@@ -364,15 +420,9 @@ static void lockstep_park(int64_t now)
     qatomic_and(&KB->flags, ~KB_ATTENTION);
     KB->park_virt_ns = now;
     qatomic_store_release(&KB->park_seq, KB->park_seq + 1);
-#ifdef __EMSCRIPTEN__
-    emscripten_futex_wake(&KB->park_seq, INT_MAX);
-#endif
+    kb_wake(&KB->park_seq);
     while (qatomic_load_acquire(&KB->run_seq) == seen && lockstep_on()) {
-#ifdef __EMSCRIPTEN__
-        emscripten_futex_wait(&KB->run_seq, seen, 100);
-#else
-        g_usleep(50);
-#endif
+        kb_wait(&KB->run_seq, seen, 100);
     }
     lockstep_attn_at = INT64_MAX;
     lockstep_arm();
@@ -525,6 +575,9 @@ static void profile_cb(void *opaque)
 void kiln_common_init(const KilnHostHooks *h)
 {
     hooks = h;
+#ifndef __EMSCRIPTEN__
+    kiln_bridge_map();
+#endif
     Chardev *kchr = qemu_chr_find("kiln");
     if (kchr) {
         qemu_chr_fe_init(&kiln_chr, kchr, &error_fatal);

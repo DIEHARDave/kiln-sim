@@ -21,7 +21,7 @@ import logging, os, sys, time, types
 import js
 from pyodide.ffi import run_sync
 
-KLIPPY = '/klippy'
+KLIPPY = os.environ.get('KILN_KLIPPY', '/klippy')  # (natively: py/native/kiln_native.py)
 sys.path[:0] = [KLIPPY]
 DEVICE = '/dev/kiln'
 

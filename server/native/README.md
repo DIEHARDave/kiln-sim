@@ -1,0 +1,77 @@
+# Boards on the server
+
+The emulated Snapmaker U1, with its five boards and klippy running natively
+on the server instead of in the tab. Pick it in the U1 page's Simulator
+Settings (**Boards: On the server**, `?boards=server`). The tab then runs no
+boards and no klippy. It follows the stack's Moonraker, as it follows the
+stock host's (`src/emu/stockprinter.ts`).
+
+It is the same software as the page's:
+
+- the same QEMU machines and firmware images (`public/fw/u1-main.bin`,
+  `u1-head.bin`);
+- the same klippy bundle (`public/klippy/u1-paxx.zip`, `u1.zip`);
+- the same lockstep glue (`py/kiln_lockstep.py`) and chelper changes
+  (`py/build_chelper.sh`), built with gcc by
+  `py/native/build_chelper_native.sh`.
+
+Only the host changes. CPython replaces Pyodide, and `py/native/kiln_native.py`
+replaces `src/emu/klippyhost.js`: the boards run to klippy's next wake in
+2 ms steps, and each board parks in turn.
+
+```
+QEMU kiln-u1-main ─┐  KILN_BRIDGE=<run>/main.kb (the lockstep page in a file,
+QEMU kiln-u1-head ×4┤   qemu/hw/arm/kiln_common.c; futex waits across processes)
+                   ├─ kiln_native.py: klippy in lockstep, -a klippy.sock, -I printer
+                   └─ relay.py (kiln chardevs): docks, gap, filament, lava_io rails
+klippy.sock ── moonbridge.py ── ws://127.0.0.1:7127/kiln-bridge/ ── bridge.py ── Moonraker
+```
+
+`moonbridge.py` holds `bridge.py`'s one tab place, so Moonraker needs no
+change. A tab that runs its own klippy takes the place over. moonbridge then
+steps aside and exits, so the two never fight over it. Start it again to
+take the place back.
+
+## Speed (ai-apps2, 2026-12-24)
+
+| | tab (wasm) | server (native) |
+|---|---|---|
+| idle | about 1x | 3-4x |
+| G28 | 88-90 s | 23 s |
+| XY moves at 300 mm/s | about 0.5x | about 1.0x (main board 90% of a core) |
+
+It runs at wall time by default (`PACE=1.0`), as a real printer does.
+`PACE=` (empty) runs it as fast as it goes.
+
+## Setting it up (ai-apps)
+
+```
+cd ~/src/kiln-sim-dev
+bash qemu/setup.sh ~/workspace/qemu-kiln && ninja -C ~/workspace/qemu-kiln/build qemu-system-arm
+server/native/setup.sh            # venv + root-u1, root-u1-paxx in /data/dev/kiln/u1native
+cp server/native/kiln-sim-u1native.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user start kiln-sim-u1native
+```
+
+On the tests' stack (bridge :7227, Moonraker :7225):
+
+```
+BRIDGE=ws://127.0.0.1:7227/kiln-bridge/ MOONRAKER=http://127.0.0.1:7225 \
+    server/native/u1run.sh /tmp/kiln-u1native-test
+server/native/u1stop.sh /tmp/kiln-u1native-test
+```
+
+`ROOT=/data/dev/kiln/u1native/root-u1` runs Snapmaker's stock bundle instead
+of PAXX's. The page shows whichever one the server runs.
+
+## Known
+
+- The page's Peripherals controls for the U1 do nothing in this mode yet:
+  tags, lanes, plate, cover and power. The relay's lava_io socket takes
+  `filament LANE out|in|loaded|end` meanwhile.
+- In this mode the 3D view follows the head, but it doesn't draw the
+  printed path.
+- A board parked in lockstep ignores SIGTERM. `u1stop.sh` kills the boards
+  with SIGKILL.
+- In the bundle, `/home/lava` is moved into the root (`setup.sh`). The page
+  has it at `/` in Pyodide's file system.

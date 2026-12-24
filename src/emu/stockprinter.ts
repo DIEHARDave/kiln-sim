@@ -12,7 +12,7 @@ import type { KlippyTransport } from './emuprinter';
 import type { EmulatedDelta } from './emudelta';
 import type { Status } from '../sim/moonraker';
 
-const BASE = '/stock-moonraker/';
+const STOCK_BASE = '/stock-moonraker/';
 // what the page shows: the panel's objects and the head's live position
 const OBJECTS = {
   webhooks: null, print_stats: null, virtual_sdcard: null, display_status: null,
@@ -27,16 +27,30 @@ export interface StockLink {
   stage: () => string;
 }
 
-/** Follow the stock host's Moonraker: its status into the transport and
- * the view, G-code and files from the page to it */
-export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | null): StockLink {
+export interface FollowOptions {
+  /** the Moonraker's path on the page's server (default: the stock host's) */
+  base?: string;
+  /** what the console calls it */
+  label?: string;
+  /** where it runs, for the console when it's connected */
+  where?: string;
+}
+
+/** Follow the stock host's Moonraker (or `base`'s: the boards on the
+ * server, server/native/): its status into the transport and the view,
+ * G-code and files from the page to it */
+export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | null,
+                             { base = STOCK_BASE, label = 'the stock firmware',
+                               where = 'its own Moonraker, on the stock host' }: FollowOptions = {}): StockLink {
+  const BASE = base;
+  const Label = label[0].toUpperCase() + label.slice(1);
   let ws: WebSocket | null = null;
   let id = 0;
-  let stage = 'Connecting to the stock firmware…';
+  let stage = `Connecting to ${label}…`;
   let ready = false;
   const pending = new Map<number, (r: { result?: unknown; error?: { message: string } }) => void>();
   const rpc = (method: string, params: Record<string, unknown> = {}) => new Promise<unknown>((res, rej) => {
-    if (ws?.readyState !== WebSocket.OPEN) { rej(new Error('the stock firmware is not connected')); return; }
+    if (ws?.readyState !== WebSocket.OPEN) { rej(new Error(`${label} is not connected`)); return; }
     const n = ++id;
     pending.set(n, (r) => (r.error ? rej(new Error(r.error.message)) : res(r.result)));
     ws.send(JSON.stringify({ jsonrpc: '2.0', method, params, id: n }));
@@ -46,6 +60,9 @@ export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | nul
     delta?.applyStatus(st);
     const live = st.motion_report?.live_position as number[] | undefined;
     if (live && delta) delta.follow([live[0], live[1], live[2], live[3]], performance.now() / 1000);
+    // the tool on the carriage (a toolchanger's: the U1's extruder, extruder1-3)
+    const ex = st.toolhead?.extruder;
+    if (typeof ex === 'string' && delta) delta.activeTool = ex === 'extruder' ? 0 : Number(ex.slice(8)) || 0;
     const wh = st.webhooks?.state;
     if (wh) {
       ready = wh === 'ready';
@@ -61,10 +78,10 @@ export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | nul
         await rpc('server.connection.identify', { client_name: 'kiln-sim', version: '1', type: 'web', url: location.href });
         const r = await rpc('printer.objects.subscribe', { objects: OBJECTS }) as { status: Status };
         status(r.status);
-        klippy.console('Connected to the stock firmware (its own Moonraker, on the stock host)', 'response');
+        klippy.console(`Connected to ${label} (${where})`, 'response');
       } catch (e) {
         // klippy not up yet: Moonraker says so with notify_klippy_ready
-        klippy.console(`Stock firmware: ${String((e as Error).message)}`, 'response');
+        klippy.console(`${Label}: ${String((e as Error).message)}`, 'response');
       }
     };
     ws.onmessage = (m) => {
@@ -88,7 +105,7 @@ export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | nul
     };
     ws.onclose = () => {
       ready = false;
-      stage = 'The stock firmware is not answering (the stock host is down or rebooting): trying again';
+      stage = `${Label} is not answering (${where}: down or restarting): trying again`;
       for (const cb of pending.values()) cb({ error: { message: 'connection closed' } });
       pending.clear();
       setTimeout(open, 3000);

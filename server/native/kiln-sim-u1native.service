@@ -1,0 +1,16 @@
+[Unit]
+Description=kiln-sim U1 on native boards (server/native/: QEMU boards + lockstep klippy for the stack's Moonraker)
+After=network-online.target
+
+[Service]
+Type=forking
+# the main stack's bridge and Moonraker (the tests': 7227, 7225, RUN_DIR /tmp/kiln-u1native-test)
+Environment=BRIDGE=ws://127.0.0.1:7127/kiln-bridge/
+Environment=MOONRAKER=http://127.0.0.1:7125
+Environment=ROOT=/data/dev/kiln/u1native/root-u1-paxx
+ExecStart=%h/src/kiln-sim-dev/server/native/u1run.sh /tmp/kiln-u1native
+ExecStop=%h/src/kiln-sim-dev/server/native/u1stop.sh /tmp/kiln-u1native
+PIDFile=/tmp/kiln-u1native/host.pid
+
+[Install]
+WantedBy=default.target

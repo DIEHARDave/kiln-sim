@@ -245,6 +245,10 @@ const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsun
 // the maker's firmware emulated (the others' isn't here)
 // the board runs its maker's own klippy (the U1: Snapmaker's), no Kiln OS build
 const makerKlippy = !!boardProfile?.board?.bundle;
+// ?boards=server: the maker's emulated printer (the U1) with its boards and
+// klippy on the server (server/native/: native QEMU in lockstep with
+// klippy, the stack's Moonraker on it); the tab follows that Moonraker
+const serverBoards = makerKlippy && params.get('boards') === 'server';
 const hasStock = !!profile.stock || makerKlippy;
 // the maker's system, by name (its screen's, where only that runs here)
 const stockName = profile.stock ?? profile.stockScreen?.name ?? 'stock';
@@ -591,6 +595,14 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
       }, 'OS build'),
       `No Kiln OS build has the ${profile.name}: Snapmaker's own firmware, or PAXX's Extended Firmware over it`
       + ' (its klippy patches, config includes and HelixScreen). Changing it restarts the printer');
+    settingRow('Boards', segment([['tab', 'In this tab'], ['server', 'On the server']] as const,
+      () => (serverBoards ? 'server' : 'tab'), (v) => {
+        if ((v === 'server') === serverBoards) return;
+        if (v === 'server') params.set('boards', 'server'); else params.delete('boards');
+        location.search = params.toString();
+      }, 'Boards'),
+      'Where the boards and klippy run: emulated in this tab (WebAssembly), or natively on the server'
+      + ' (server/native/: faster; the OS build is the one the server runs, and the tab follows its Moonraker)');
   } else if (emulated && !klipperEngine) {
     const row = settingRow('OS build', segment([['release', 'Kiln OS Release'], ['dev', 'Dev'], ['stock', 'Stock firmware']] as const,
       () => osBuild, (v) => {
@@ -1130,7 +1142,7 @@ function cameraFeed(on: boolean): void {
 }
 
 // An emulated FLSun delta: its one board and klippy
-if (delta && klippy && boardProfile?.board && !powerOff && (osBuild !== 'stock' || makerKlippy)) {
+if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osBuild !== 'stock' || makerKlippy)) {
   const board = boardProfile.board;
   void (async () => {
     const [disk, bridge] = await Promise.all([diskReady, serverReady]);
@@ -1183,6 +1195,16 @@ if (delta && klippy && boardProfile?.board && !powerOff && (osBuild !== 'stock' 
 // page a client of it
 if (delta && klippy && osBuild === 'stock' && !makerKlippy && !powerOff) {
   const link = connectStock(klippy, delta);
+  const tick = () => { emuStage = link.ready() ? '' : link.stage(); };
+  setInterval(tick, 1000);
+  tick();
+}
+
+// The boards and klippy on the server (server/native/): the page a client
+// of the stack's Moonraker, as with the stock host's
+if (delta && klippy && serverBoards && !powerOff) {
+  const link = connectStock(klippy, delta, { base: `${import.meta.env.BASE_URL}moonraker/`,
+    label: 'the boards on the server', where: "native boards and klippy, the stack's Moonraker" });
   const tick = () => { emuStage = link.ready() ? '' : link.stage(); };
   setInterval(tick, 1000);
   tick();
