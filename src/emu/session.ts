@@ -11,6 +11,12 @@ import type { Status } from '../sim/moonraker';
 import type { DiskFiles } from './disk';
 
 const QEMU_JS = '/qemu/qemu-system-arm.js';
+// ?qemu=/qemu-prof/qemu-system-arm.js: another build of the same QEMU (one
+// linked with --profiling-funcs, for a CPU profile); only from this site
+const qemuJs = (): string => {
+  const q = new URLSearchParams(location.search).get('qemu');
+  return q && /^\/qemu[\w-]*\/qemu-system-arm\.js$/.test(q) ? q : QEMU_JS;
+};
 
 export interface SessionOptions {
   image: string;               // the main board's firmware image (URL)
@@ -88,7 +94,7 @@ export interface Session {
 export async function startSession(o: SessionOptions): Promise<Session> {
   if (!crossOriginIsolated) throw new Error('the page is not cross-origin isolated (COOP/COEP)');
   o.onStage?.('Starting the emulated board…');
-  const qemuUrl = new URL(QEMU_JS, location.href);
+  const qemuUrl = new URL(qemuJs(), location.href);
   const factory = (await import(/* @vite-ignore */ qemuUrl.href)).default;
   // one QEMU per MCU: the main board first, then the others
   const specs = [{ machine: o.machine ?? 'kiln-c5-mainboard', image: o.image, path: '/dev/kiln' }, ...(o.boards ?? [])];
