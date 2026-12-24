@@ -7,9 +7,10 @@
  * kiln-u1-head: a toolhead's AT32F415 (Cortex-M4, 144 MHz, 128 KiB flash,
  * 32 KiB SRAM). Snapmaker's power-loss record sits in the last two
  * flash sectors (0x080ff000 / 0x0801f800): flash reads there must work.
- * The real toolheads talk USB CDC; the simulator builds their firmware
- * (Snapmaker's u1-klipper, lava/at32f415_config) with USART3 (PB10/PB11,
- * 921600) in its place, until the OTG FS device is modeled.
+ * The real toolheads talk USB CDC (OTG FS, PA11/PA12): the head machine
+ * models the OTG core and the SoC's host at the cable's other end, so it
+ * runs Snapmaker's own build (lava/at32f415_config); a USART3 build
+ * (PB10/PB11, 921600) works too.
  *
  * Both chips keep the STM32F1 register layout Klipper's stm32 port uses
  * (Snapmaker builds them as MACH_AT32F403A / MACH_AT32F415): the CRM's
@@ -17,7 +18,8 @@
  * F1-style. Modeled so far: flash, SRAM, system memory (flash size, unique
  * ID), the CRM's ready bits, the DWT cycle counter (Klipper's clock), GPIO
  * A-G, ADC1/ADC2, SPI with the X/Y TMC2240s, the TMC2209s on UART (Z, the
- * extruders), the host link USART, a bxCAN stub and the watchdog; other peripherals are a
+ * extruders), the host link USART, the toolhead's USB OTG FS with its
+ * host, a bxCAN stub and the watchdog; other peripherals are a
  * sparse register store whose first use is logged (-d unimp).
  *
  * The world (heaters, motion, the drivers, the docks) comes next
@@ -81,7 +83,7 @@ static const U1Board board_main = {
     .usart = 0x40005000, .usart_irq = 53, .uid = 'M',
 };
 static const U1Board board_head = {
-    .desc = "Kiln simulator: Snapmaker U1 toolhead (AT32F415, serial build)",
+    .desc = "Kiln simulator: Snapmaker U1 toolhead (AT32F415, USB or serial build)",
     .cpu = "cortex-m4", .hz = 144000000ULL, .flash = 128 * KiB, .sram = 32 * KiB,
     .usart = 0x40004800, .usart_irq = 39, .uid = 'H',
 };
@@ -402,16 +404,6 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
     usart_update();
 }
 
-static int usart_bridge_can_receive(void)
-{
-    return usart_can_receive(NULL);
-}
-
-static void usart_bridge_receive(uint8_t ch)
-{
-    usart_receive(NULL, &ch, 1);
-}
-
 static uint64_t usart_read(void *opaque, hwaddr off, unsigned size)
 {
     switch (off) {
@@ -483,6 +475,688 @@ static const MemoryRegionOps usart_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
+
+/****************************************************************
+ * USB OTG FS: the toolhead's host link on the real board
+ ****************************************************************/
+
+/*
+ * The AT32F415's OTGFS1 (a Synopsys DWC2 core, at 0x50000000, IRQ 67) in
+ * device mode, as Klipper's usbotg.c drives it, and the U1's SoC at the
+ * other end of the cable: its xHCI and Linux's cdc_acm folded into a
+ * small host. Once the head's pull-up is on (GCCFG PWRDWN set, DCTL SDIS
+ * clear) the host resets the bus, enumerates the head as Linux does
+ * (descriptors, address, strings, configuration, the line state and
+ * coding cdc_acm sets on open) and then moves the host link's bytes over
+ * the bulk endpoints: 64-byte packets OUT whenever the firmware has its
+ * OUT endpoint enabled, every IN packet the firmware queues.
+ *
+ * A USART build never turns the core on, so one machine runs either
+ * firmware: the link's bytes go to the USART until the head is
+ * configured over USB.
+ *
+ * The Rx FIFO is a queue of packets (status word and data), the Tx FIFOs
+ * one buffer per IN endpoint; FIFO sizes are not enforced.
+ */
+#define OTG_BASE        0x50000000
+#define OTG_SIZE        0x20000
+#define OTG_IRQ         67
+#define OTG_EPS         4
+#define OTG_TXFIFO      256             /* bytes held per IN endpoint */
+#define OTG_RXQ         16              /* packets in the Rx FIFO */
+#define EP0_SIZE        16              /* Klipper's bMaxPacketSize0 */
+#define EP_BULK_IN      1
+#define EP_BULK_OUT     2
+#define EP_ACM          3
+
+#define GI_RXFLVL       (1u << 4)
+#define GI_USBRST       (1u << 12)
+#define GI_ENUMDNE      (1u << 13)
+#define GI_IEPINT       (1u << 18)
+#define GI_OEPINT       (1u << 19)
+#define GI_COMPUTED     (GI_RXFLVL | GI_IEPINT | GI_OEPINT)
+
+#define EP_USBAEP       (1u << 15)
+#define EP_NAKSTS       (1u << 17)
+#define EP_STALL        (1u << 21)
+#define EP_CNAK         (1u << 26)
+#define EP_SNAK         (1u << 27)
+#define EP_SD0PID       (1u << 28)
+#define EP_SODDFRM      (1u << 29)
+#define EP_EPDIS        (1u << 30)
+#define EP_EPENA        (1u << 31)
+#define EP_WRITE_ONLY   (EP_CNAK | EP_SNAK | EP_SD0PID | EP_SODDFRM)
+
+#define INT_XFRC        (1u << 0)
+#define INT_EPDISD      (1u << 1)
+#define INT_STUP        (1u << 3)
+
+#define PK_OUT          2               /* GRXSTSP packet status */
+#define PK_OUT_DONE     3
+#define PK_SETUP_DONE   4
+#define PK_SETUP        6
+
+#define USB_STEP_NS     3000            /* the host's turn-around */
+#define USB_BYTE_NS     700             /* a byte on the wire at 12 Mbit/s, stuffing and all */
+
+typedef struct {
+    uint32_t ctl, intr, tsiz;
+    uint8_t fifo[OTG_TXFIFO];
+    int len;
+} OtgIn;
+
+typedef struct {
+    uint32_t ctl, intr, tsiz;
+} OtgOut;
+
+typedef struct {
+    uint32_t sts;                       /* the GRXSTSR/GRXSTSP word */
+    uint8_t data[64];
+    int words, pos;
+} OtgRx;
+
+static struct {
+    MemoryRegion mr;
+    qemu_irq irq;
+    QEMUTimer *timer;
+    uint32_t gotgctl, gahbcfg, gusbcfg, gintsts, gintmsk, grxfsiz, gccfg, txf[OTG_EPS];
+    uint32_t dcfg, dctl, dsts, diepmsk, doepmsk, daintmsk, pcgcctl;
+    OtgIn in[OTG_EPS];
+    OtgOut out[OTG_EPS];
+    OtgRx rx[OTG_RXQ];
+    int rx_head, rx_n;
+    bool rx_popped;                     /* the oldest packet's status read: its data next */
+} otg;
+
+/* The host: the SoC's side of the cable */
+enum { UH_OFF, UH_SETTLE, UH_DATA_IN, UH_STATUS_OUT, UH_DATA_OUT, UH_STATUS_IN, UH_READY };
+
+static struct {
+    int phase;
+    bool configured;
+    int req;                            /* the enumeration's request */
+    uint8_t setup[8];
+    uint8_t buf[256];                   /* a control transfer's data */
+    int got, want;
+    uint8_t ids[3];                     /* iManufacturer, iProduct, iSerialNumber */
+    uint16_t vid, pid, total;
+    uint8_t stage[512];                 /* the host link's bytes, waiting to go OUT */
+    int staged;
+} uh;
+
+/* The toolhead's number, 0-3: KILN_U1_UNIT natively, -name e<n> in the browser */
+static int u1_unit(void)
+{
+    const char *unit = getenv("KILN_U1_UNIT");
+    if (unit) {
+        return atoi(unit) & 3;
+    }
+    if (qemu_name && qemu_name[0] == 'e' && qemu_name[1] >= '0' && qemu_name[1] <= '3') {
+        return qemu_name[1] - '0';
+    }
+    return 0;
+}
+
+static const char *usb_port(void)
+{
+    /* the SoC's hub ports, as printer.cfg's by-path names have them */
+    static const char *ports[4] = { "1-1.3", "1-1.4", "1-1.2", "1-1.1" };
+    return ports[u1_unit()];
+}
+
+static uint32_t otg_daint(void)
+{
+    uint32_t d = 0;
+    for (int e = 0; e < OTG_EPS; e++) {
+        if (otg.in[e].intr & otg.diepmsk) {
+            d |= 1u << e;
+        }
+        if (otg.out[e].intr & otg.doepmsk) {
+            d |= 1u << (16 + e);
+        }
+    }
+    return d;
+}
+
+/* The oldest packet once all its data is read (or the status read again) */
+static void otg_rx_drop(void)
+{
+    if (otg.rx_n) {
+        otg.rx_head = (otg.rx_head + 1) % OTG_RXQ;
+        otg.rx_n--;
+    }
+    otg.rx_popped = false;
+}
+
+static uint32_t otg_gintsts(void)
+{
+    uint32_t v = otg.gintsts & ~GI_COMPUTED;
+    uint32_t pend = otg_daint() & otg.daintmsk;
+    if (otg.rx_n > (otg.rx_popped ? 1 : 0)) {
+        v |= GI_RXFLVL;
+    }
+    if (pend & 0xffff) {
+        v |= GI_IEPINT;
+    }
+    if (pend >> 16) {
+        v |= GI_OEPINT;
+    }
+    return v;
+}
+
+static void otg_update(void)
+{
+    qemu_set_irq(otg.irq, (otg.gahbcfg & 1) && (otg_gintsts() & otg.gintmsk));
+}
+
+static void usb_kick(int64_t ns)
+{
+    timer_mod_anticipate_ns(otg.timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + ns);
+}
+
+static bool otg_rx_push(int ep, int pktsts, const uint8_t *data, int len)
+{
+    if (otg.rx_n == OTG_RXQ) {
+        return false;
+    }
+    OtgRx *r = &otg.rx[(otg.rx_head + otg.rx_n) % OTG_RXQ];
+    r->sts = ep | (len << 4) | (pktsts << 17);
+    if (len) {
+        memcpy(r->data, data, len);
+    }
+    r->words = (len + 3) / 4;
+    r->pos = 0;
+    otg.rx_n++;
+    return true;
+}
+
+static void otg_reset(void)
+{
+    memset(&otg.in, 0, sizeof(otg.in));
+    memset(&otg.out, 0, sizeof(otg.out));
+    otg.gotgctl = otg.gahbcfg = otg.gintsts = otg.gintmsk = otg.gccfg = 0;
+    otg.gusbcfg = 0x00001440;
+    otg.grxfsiz = 0x200;
+    memset(otg.txf, 0, sizeof(otg.txf));
+    otg.dcfg = 0x02200000;
+    otg.dctl = 0x2;                     /* SDIS: soft-disconnected */
+    otg.dsts = otg.diepmsk = otg.doepmsk = otg.daintmsk = otg.pcgcctl = 0;
+    otg.rx_head = otg.rx_n = 0;
+    otg.rx_popped = false;
+    otg.in[0].ctl = otg.out[0].ctl = EP_USBAEP;
+    if (uh.phase != UH_OFF) {
+        qemu_log("kiln-u1: usb %s: USB disconnect\n", usb_port());
+    }
+    uh.phase = UH_OFF;
+    uh.configured = false;
+    uh.staged = 0;
+    if (otg.timer) {
+        timer_del(otg.timer);
+        otg_update();
+    }
+}
+
+/* An IN packet the host took: the endpoint's transfer done */
+static void otg_in_done(int ep, int n)
+{
+    OtgIn *e = &otg.in[ep];
+    n = MIN((n + 3) & ~3, e->len);      /* the FIFO holds whole words: the last one's padding too */
+    memmove(e->fifo, e->fifo + n, e->len - n);
+    e->len -= n;
+    e->ctl &= ~EP_EPENA;
+    e->tsiz = 0;
+    e->intr |= INT_XFRC;
+}
+
+/* The IN packet the firmware queued on an endpoint: its size, or -1 */
+static int otg_in_ready(int ep)
+{
+    OtgIn *e = &otg.in[ep];
+    int n = e->tsiz & 0x7ffff;
+    return (e->ctl & EP_EPENA) && e->len >= n ? n : -1;
+}
+
+static bool otg_out_ready(int ep)
+{
+    uint32_t c = otg.out[ep].ctl;
+    return (c & EP_EPENA) && !(c & EP_NAKSTS) && !(c & EP_STALL);
+}
+
+/* An OUT packet into the Rx FIFO: the endpoint's transfer done */
+static bool otg_out_packet(int ep, const uint8_t *data, int len)
+{
+    if (otg.rx_n > OTG_RXQ - 2) {
+        return false;
+    }
+    otg_rx_push(ep, PK_OUT, data, len);
+    otg_rx_push(ep, PK_OUT_DONE, NULL, 0);
+    otg.out[ep].ctl &= ~EP_EPENA;
+    otg.out[ep].tsiz = 0;
+    return true;
+}
+
+static void usb_setup(uint8_t type, uint8_t request, uint16_t value, uint16_t index,
+                      uint16_t length)
+{
+    uint8_t *s = uh.setup;
+    s[0] = type, s[1] = request;
+    stw_le_p(s + 2, value);
+    stw_le_p(s + 4, index);
+    stw_le_p(s + 6, length);
+    /* a SETUP clears EP0's stall and goes in whatever the endpoint's state */
+    otg.in[0].ctl &= ~EP_STALL;
+    otg.out[0].ctl &= ~EP_STALL;
+    otg_rx_push(0, PK_SETUP, s, 8);
+    otg_rx_push(0, PK_SETUP_DONE, NULL, 0);
+    uh.got = 0;
+    uh.want = length;
+    uh.phase = !length ? UH_STATUS_IN : (type & 0x80) ? UH_DATA_IN : UH_DATA_OUT;
+}
+
+static void usb_string(const char *what, int len)
+{
+    char s[64];
+    int n = 0;
+    for (int i = 2; i + 1 < len && n < (int)sizeof(s) - 1; i += 2) {
+        s[n++] = uh.buf[i] >= 0x20 && uh.buf[i] < 0x7f ? uh.buf[i] : '?';
+    }
+    s[n] = 0;
+    qemu_log("kiln-u1: usb %s: %s: %s\n", usb_port(), what, s);
+}
+
+/* Linux's enumeration and cdc_acm's open, one request at a time */
+static void usb_request(void)
+{
+    int addr = 2 + (usb_port()[4] - '0');
+    switch (uh.req) {
+    case 0: usb_setup(0x80, 6, 0x0100, 0, 64); break;            /* GET_DESCRIPTOR device */
+    case 1: usb_setup(0x00, 5, addr, 0, 0); break;               /* SET_ADDRESS */
+    case 2: usb_setup(0x80, 6, 0x0100, 0, 18); break;
+    case 3: usb_setup(0x80, 6, 0x0200, 0, 9); break;             /* configuration */
+    case 4: usb_setup(0x80, 6, 0x0200, 0, MIN(uh.total, 255)); break;
+    case 5: usb_setup(0x80, 6, 0x0300, 0, 255); break;           /* string 0: languages */
+    case 6: case 7: case 8:                                      /* product, maker, serial */
+        if (!uh.ids[uh.req - 6]) {
+            uh.req++;
+            usb_request();
+            return;
+        }
+        usb_setup(0x80, 6, 0x0300 | uh.ids[uh.req - 6], 0x0409, 255);
+        break;
+    case 9: usb_setup(0x00, 9, 1, 0, 0); break;                  /* SET_CONFIGURATION 1 */
+    case 10: usb_setup(0x21, 0x22, 3, 0, 0); break;              /* SET_CONTROL_LINE_STATE DTR RTS */
+    case 11: usb_setup(0x21, 0x20, 0, 0, 7); break;              /* SET_LINE_CODING */
+    default:
+        uh.phase = UH_READY;
+        uh.configured = true;
+        if (!KB) {                      /* the chardev waited on the USART till now */
+            qemu_chr_fe_accept_input(&usart_chr);
+        }
+        qemu_log("kiln-u1: usb %s: cdc_acm %s:1.0: ttyACM: USB ACM device\n",
+                 usb_port(), usb_port());
+        return;
+    }
+}
+
+static void usb_request_done(bool ok)
+{
+    if (!ok) {
+        qemu_log("kiln-u1: usb %s: request %02x %02x stalled\n", usb_port(),
+                 uh.setup[0], uh.setup[1]);
+        if (uh.req < 9 && uh.req != 5) {   /* no device without its descriptors */
+            uh.phase = UH_SETTLE;
+            uh.req = 0;
+            usb_kick(100 * SCALE_MS);
+            return;
+        }
+    } else if (uh.req == 1) {
+        qemu_log("kiln-u1: usb %s: new full-speed USB device number %d using xhci-hcd\n",
+                 usb_port(), (otg.dcfg >> 4) & 0x7f);
+    } else if (uh.req == 2 && uh.got >= 17) {
+        uh.vid = lduw_le_p(uh.buf + 8);
+        uh.pid = lduw_le_p(uh.buf + 10);
+        uh.ids[0] = uh.buf[15], uh.ids[1] = uh.buf[14], uh.ids[2] = uh.buf[16];
+        qemu_log("kiln-u1: usb %s: New USB device found, idVendor=%04x, idProduct=%04x\n",
+                 usb_port(), uh.vid, uh.pid);
+    } else if (uh.req == 3 && uh.got >= 4) {
+        uh.total = lduw_le_p(uh.buf + 2);
+    } else if (uh.req >= 6 && uh.req <= 8) {
+        static const char *what[3] = { "Product", "Manufacturer", "SerialNumber" };
+        usb_string(what[uh.req - 6], MIN(uh.got, uh.buf[0]));
+    }
+    uh.req++;
+    usb_request();
+}
+
+/* The host's turn: whatever the bus can do now */
+static void usb_host_step(void *opaque)
+{
+    bool pullup = (otg.gccfg & (1u << 16)) && !(otg.dctl & 2);
+    if (uh.phase == UH_OFF) {
+        if (pullup) {
+            /* attach: the hub sees D+ up, resets the port, full speed */
+            otg.dcfg &= ~(0x7fu << 4);
+            otg.dsts = 3 << 1;
+            otg.gintsts |= GI_USBRST | GI_ENUMDNE;
+            uh.phase = UH_SETTLE;
+            uh.req = 0;
+            usb_kick(50 * SCALE_MS);
+        }
+        otg_update();
+        return;
+    }
+    if (!pullup) {
+        qemu_log("kiln-u1: usb %s: USB disconnect\n", usb_port());
+        uh.phase = UH_OFF;
+        uh.configured = false;
+        otg_update();
+        return;
+    }
+    int64_t next = 0;
+    int n;
+    switch (uh.phase) {
+    case UH_SETTLE:
+        usb_request();
+        next = USB_STEP_NS;
+        break;
+    case UH_DATA_IN:
+        if (otg.in[0].ctl & EP_STALL) {
+            usb_request_done(false);
+            next = USB_STEP_NS;
+        } else if ((n = otg_in_ready(0)) >= 0) {
+            int take = MIN(n, (int)sizeof(uh.buf) - uh.got);
+            memcpy(uh.buf + uh.got, otg.in[0].fifo, MAX(take, 0));
+            uh.got += MAX(take, 0);
+            otg_in_done(0, n);
+            if (n < EP0_SIZE || uh.got >= uh.want) {
+                uh.phase = UH_STATUS_OUT;
+            }
+            next = USB_STEP_NS + n * USB_BYTE_NS;
+        }
+        break;
+    case UH_STATUS_OUT:
+        /* the status stage: a zero-length OUT (Klipper takes it or not) */
+        if (otg_out_ready(0)) {
+            otg_out_packet(0, NULL, 0);
+        }
+        usb_request_done(true);
+        next = USB_STEP_NS;
+        break;
+    case UH_DATA_OUT:
+        if (otg_out_ready(0)) {
+            uint8_t coding[7] = { 0x90, 0xd0, 0x03, 0x00, 0, 0, 8 };   /* 250000 8N1 */
+            otg_out_packet(0, coding, MIN(uh.want, 7));
+            uh.phase = UH_STATUS_IN;
+            next = USB_STEP_NS + 7 * USB_BYTE_NS;
+        }
+        break;
+    case UH_STATUS_IN:
+        if (otg.in[0].ctl & EP_STALL) {
+            usb_request_done(false);
+            next = USB_STEP_NS;
+        } else if ((n = otg_in_ready(0)) >= 0) {
+            otg_in_done(0, n);
+            usb_request_done(true);
+            next = USB_STEP_NS;
+        }
+        break;
+    case UH_READY:
+        if ((n = otg_in_ready(EP_BULK_IN)) >= 0) {
+            for (int i = 0; i < n; i++) {
+                if (!kiln_serial_tx(otg.in[EP_BULK_IN].fifo[i])) {
+                    qemu_chr_fe_write_all(&usart_chr, otg.in[EP_BULK_IN].fifo, n);
+                    break;
+                }
+            }
+            otg_in_done(EP_BULK_IN, n);
+            next = USB_STEP_NS + n * USB_BYTE_NS;
+        }
+        if ((n = otg_in_ready(EP_ACM)) >= 0) {
+            otg_in_done(EP_ACM, n);    /* serial state notifications: cdc_acm reads them */
+        }
+        uh.staged += kiln_serial_rx_take(uh.stage + uh.staged, sizeof(uh.stage) - uh.staged);
+        if (uh.staged && otg_out_ready(EP_BULK_OUT) && (otg.out[EP_BULK_OUT].ctl & EP_USBAEP)) {
+            n = MIN(uh.staged, 64);
+            if (otg_out_packet(EP_BULK_OUT, uh.stage, n)) {
+                memmove(uh.stage, uh.stage + n, uh.staged - n);
+                uh.staged -= n;
+                next = MAX(next, USB_STEP_NS + n * USB_BYTE_NS);
+                if (!KB) {
+                    qemu_chr_fe_accept_input(&usart_chr);
+                }
+            }
+        }
+        break;
+    }
+    if (next) {
+        usb_kick(next);
+    }
+    otg_update();
+}
+
+static uint64_t otg_read(void *opaque, hwaddr off, unsigned size)
+{
+    if (off >= 0x1000) {                /* the Rx FIFO, whichever endpoint's window */
+        if (!otg.rx_popped || !otg.rx_n) {
+            return 0;
+        }
+        OtgRx *r = &otg.rx[otg.rx_head];
+        uint32_t v = r->pos < r->words ? ldl_le_p(r->data + 4 * r->pos) : 0;
+        if (++r->pos >= r->words) {
+            otg_rx_drop();
+            otg_update();
+        }
+        return v;
+    }
+    if (off >= 0x900 && off < 0x900 + 0x20 * OTG_EPS) {
+        OtgIn *e = &otg.in[(off - 0x900) >> 5];
+        switch (off & 0x1f) {
+        case 0x00: return e->ctl;
+        case 0x08: return e->intr;
+        case 0x10: return e->tsiz;
+        case 0x18: return (OTG_TXFIFO - e->len) / 4;
+        }
+        return 0;
+    }
+    if (off >= 0xb00 && off < 0xb00 + 0x20 * OTG_EPS) {
+        OtgOut *e = &otg.out[(off - 0xb00) >> 5];
+        switch (off & 0x1f) {
+        case 0x00: return e->ctl;
+        case 0x08: return e->intr;
+        case 0x10: return e->tsiz;
+        }
+        return 0;
+    }
+    if (off >= 0x104 && off < 0x104 + 4 * (OTG_EPS - 1)) {
+        return otg.txf[1 + ((off - 0x104) >> 2)];
+    }
+    switch (off) {
+    case 0x000: return otg.gotgctl | (1u << 16) | (1u << 19);   /* CIDSTS B, BSVLD */
+    case 0x008: return otg.gahbcfg;
+    case 0x00c: return otg.gusbcfg;
+    case 0x010: return 1u << 31;        /* AHBIDL; the flushes are done at once */
+    case 0x014: return otg_gintsts();
+    case 0x018: return otg.gintmsk;
+    case 0x01c: case 0x020:             /* GRXSTSR, GRXSTSP */
+        if (otg.rx_popped) {
+            otg_rx_drop();              /* its data left unread */
+        }
+        if (!otg.rx_n) {
+            return 0;
+        } else {
+            uint32_t v = otg.rx[otg.rx_head].sts;
+            if (off == 0x020) {
+                otg.rx_popped = true;
+                if (!otg.rx[otg.rx_head].words) {
+                    if (((v >> 17) & 0xf) == PK_SETUP_DONE) {
+                        otg.out[0].intr |= INT_STUP;
+                        otg.out[0].ctl &= ~EP_EPENA;
+                    }
+                    otg_rx_drop();
+                }
+                otg_update();
+                usb_kick(USB_STEP_NS);
+            }
+            return v;
+        }
+    case 0x024: return otg.grxfsiz;
+    case 0x028: return otg.txf[0];
+    case 0x038: return otg.gccfg;
+    case 0x03c: return 0x00001100;      /* CID */
+    case 0x800: return otg.dcfg;
+    case 0x804: return otg.dctl;
+    case 0x808: return otg.dsts;
+    case 0x810: return otg.diepmsk;
+    case 0x814: return otg.doepmsk;
+    case 0x818: return otg_daint();
+    case 0x81c: return otg.daintmsk;
+    case 0xe00: return otg.pcgcctl;
+    }
+    return 0;
+}
+
+static uint32_t otg_ep_ctl(uint32_t old, uint32_t val, bool ep0)
+{
+    uint32_t c = (val & ~EP_WRITE_ONLY & ~EP_NAKSTS) | (old & EP_NAKSTS);
+    if (val & EP_SNAK) {
+        c |= EP_NAKSTS;
+    }
+    if (val & EP_CNAK) {
+        c &= ~EP_NAKSTS;
+    }
+    if (c & EP_EPDIS) {                 /* disabled at once */
+        c &= ~(EP_EPDIS | EP_EPENA);
+    }
+    if (ep0) {
+        c |= EP_USBAEP;
+    }
+    return c;
+}
+
+static void otg_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    if (off >= 0x1000 && off < 0x1000 + 0x1000 * OTG_EPS) {   /* a Tx FIFO */
+        OtgIn *e = &otg.in[(off - 0x1000) >> 12];
+        if (e->len + 4 <= OTG_TXFIFO) {
+            stl_le_p(e->fifo + e->len, val);
+            e->len += 4;
+        }
+        usb_kick(USB_STEP_NS);
+        return;
+    }
+    if (off >= 0x900 && off < 0x900 + 0x20 * OTG_EPS) {
+        int ep = (off - 0x900) >> 5;
+        OtgIn *e = &otg.in[ep];
+        switch (off & 0x1f) {
+        case 0x00: {
+            bool was = e->ctl & EP_EPENA;
+            e->ctl = otg_ep_ctl(e->ctl, val, !ep);
+            if (was && (val & EP_EPDIS)) {
+                e->intr |= INT_EPDISD;
+            }
+            usb_kick(USB_STEP_NS);
+            break;
+        }
+        case 0x08: e->intr &= ~val; break;
+        case 0x10: e->tsiz = val; break;
+        }
+        otg_update();
+        return;
+    }
+    if (off >= 0xb00 && off < 0xb00 + 0x20 * OTG_EPS) {
+        int ep = (off - 0xb00) >> 5;
+        OtgOut *e = &otg.out[ep];
+        switch (off & 0x1f) {
+        case 0x00: e->ctl = otg_ep_ctl(e->ctl, val, !ep); usb_kick(USB_STEP_NS); break;
+        case 0x08: e->intr &= ~val; break;
+        case 0x10: e->tsiz = val; break;
+        }
+        otg_update();
+        return;
+    }
+    if (off >= 0x104 && off < 0x104 + 4 * (OTG_EPS - 1)) {
+        otg.txf[1 + ((off - 0x104) >> 2)] = val;
+        return;
+    }
+    switch (off) {
+    case 0x000: otg.gotgctl = val; break;
+    case 0x008: otg.gahbcfg = val; break;
+    case 0x00c: otg.gusbcfg = val; break;
+    case 0x010:                         /* GRSTCTL */
+        if (val & (1u << 5)) {          /* TXFFLSH */
+            int f = (val >> 6) & 0x1f;
+            for (int e = 0; e < OTG_EPS; e++) {
+                if (f == 0x10 || f == e) {
+                    otg.in[e].len = 0;
+                }
+            }
+        }
+        if (val & (1u << 4)) {          /* RXFFLSH */
+            otg.rx_n = 0;
+            otg.rx_popped = false;
+        }
+        break;
+    case 0x014: otg.gintsts &= ~(val & ~GI_COMPUTED); break;
+    case 0x018: otg.gintmsk = val; break;
+    case 0x024: otg.grxfsiz = val; break;
+    case 0x028: otg.txf[0] = val; break;
+    case 0x038: otg.gccfg = val; usb_kick(USB_STEP_NS); break;
+    case 0x800: otg.dcfg = val; break;
+    case 0x804: otg.dctl = val; usb_kick(USB_STEP_NS); break;
+    case 0x810: otg.diepmsk = val; break;
+    case 0x814: otg.doepmsk = val; break;
+    case 0x81c: otg.daintmsk = val; break;
+    case 0xe00: otg.pcgcctl = val; break;
+    }
+    otg_update();
+}
+
+static const MemoryRegionOps otg_ops = {
+    .read = otg_read,
+    .write = otg_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/* The host link's bytes in: over USB once the head is configured, else the USART */
+static int link_can_receive(void *opaque)
+{
+    if (uh.configured) {
+        return sizeof(uh.stage) - uh.staged;
+    }
+    return usart_can_receive(opaque);
+}
+
+static void link_receive(void *opaque, const uint8_t *buf, int size)
+{
+    if (!uh.configured) {
+        usart_receive(opaque, buf, size);
+        return;
+    }
+    int n = MIN(size, (int)sizeof(uh.stage) - uh.staged);
+    memcpy(uh.stage + uh.staged, buf, n);
+    uh.staged += n;
+    usb_kick(USB_STEP_NS);
+}
+
+static int link_bridge_can_receive(void)
+{
+    return link_can_receive(NULL) > 0;
+}
+
+static void link_bridge_receive(uint8_t ch)
+{
+    link_receive(NULL, &ch, 1);
+}
+
+static void otg_init(MemoryRegion *sys, DeviceState *nvic)
+{
+    otg.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usb_host_step, NULL);
+    otg.irq = qdev_get_gpio_in(nvic, OTG_IRQ);
+    memory_region_init_io(&otg.mr, NULL, &otg_ops, NULL, "u1.otgfs", OTG_SIZE);
+    memory_region_add_subregion_overlap(sys, OTG_BASE, &otg.mr, 1);
+    otg_reset();
+}
 
 /****************************************************************
  * The independent watchdog (40 kHz LSI): a reset when it isn't fed
@@ -1920,6 +2594,9 @@ static void kiln_u1_reset(void *opaque)
     u_sr = SR_TXE | SR_TC;
     u_cr1 = u_cr2 = u_cr3 = u_brr = u_dr = 0;
     usart_update();
+    if (board == &board_head) {
+        otg_reset();
+    }
     timer_del(iwdg_timer);
     iwdg_running = false;
     iwdg_pr = 0;
@@ -1952,9 +2629,8 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
     uint8_t *sm = memory_region_get_ram_ptr(&sysmem);
     memset(sm, 0xff, SYSMEM_SIZE);
     stw_le_p(sm + 0x7e0, b->flash / KiB);
-    const char *unit = getenv("KILN_U1_UNIT"); /* the toolhead: 0-3 */
     const uint8_t uid[12] = { 'K', 'i', 'l', 'n', 'S', 'i', 'm', 0, 'U', '1', b->uid,
-                              unit ? (uint8_t)atoi(unit) : 0 };
+                              b == &board_head ? (uint8_t)u1_unit() : 0 };
     memcpy(sm + 0x7e8, uid, sizeof(uid));
 
     regs = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -2033,12 +2709,13 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
     usart_irq = qdev_get_gpio_in(dev, b->usart_irq);
     if (b == &board_head) {
         tmr5_irq = qdev_get_gpio_in(dev, TMR5_IRQ);
+        otg_init(sys, dev);
     }
     if (KB) {
-        kiln_serial_attach(usart_bridge_can_receive, usart_bridge_receive, 921600);
+        kiln_serial_attach(link_bridge_can_receive, link_bridge_receive, 921600);
     } else {
         qemu_chr_fe_init(&usart_chr, serial_hd(0), &error_fatal);
-        qemu_chr_fe_set_handlers(&usart_chr, usart_can_receive, usart_receive,
+        qemu_chr_fe_set_handlers(&usart_chr, link_can_receive, link_receive,
                                  NULL, NULL, NULL, NULL, true);
     }
 

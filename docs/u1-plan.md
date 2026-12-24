@@ -83,8 +83,11 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
    - 2.1.0 (7ac453b5, the printer's version) built too: `2.1.0-at32f403a.bin`
      (47,580 B, near the shipped 47,804) and `2.1.0-at32f415-serial.bin`.
      2.1.0 has the plain interrupt serial driver; 2.2.0 adds a DMA one.
-   - The sim's toolhead build: Snapmaker's `at32f415_config` without USB,
-     with `CONFIG_SERIAL=y`, USART3 (PB10/PB11) at 921600.
+   - The sim's toolhead build: Snapmaker's own `at32f415_config` (USB CDC),
+     `2.1.0-at32f415-usb.config` / public/fw/u1-head.bin (46,672 B; the
+     shipped image is 46,376). The earlier USART3 build (`CONFIG_SERIAL=y`,
+     PB10/PB11 at 921600) is kept as public/fw/u1-head-serial.bin and runs on
+     the same machine.
    - Both builds need `CONFIG_WANT_SC7A20=y` on the make line: Snapmaker's
      configs set it, but 2.1.0's Kconfig has no such symbol, so the config
      sync drops it and the toolheads miss `query_sc7a20`:
@@ -113,10 +116,17 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      socket (klippy power-cycles all five MCUs every time it starts).
    Still to do: fan tachometers, the accelerometers, a rail that is off
    holding its board off, the heads' clock jitter.
-   - **Toolhead link (decided 2026-12-22):** serial first (a USART
-     build of the toolhead firmware), USB later: the AT32 OTG FS device
-     controller with USB CDC, true to the real board and the path a
-     firmware update uses.
+   - **Toolhead link:** USB, DONE 2026-12-23 (serial came first,
+     2026-12-22). kiln_u1.c models the AT32F415's OTG FS core (DWC2,
+     device mode, 0x50000000, IRQ 67) as Klipper's usbotg.c drives it, and
+     the SoC's host on the cable: it resets the port when the pull-up comes
+     on, enumerates as Linux does (descriptors, address, strings,
+     configuration; cdc_acm's line state and coding), then moves the host
+     link over the bulk endpoints. The heads keep printer.cfg's by-path
+     names (src/emu/u1world.js U1_HEAD_PATHS); the page boots each head
+     with `-name e<n>` (native: KILN_U1_UNIT) for its hub port and chip
+     ID. A USART build still works: the link goes to the USART until a head
+     is configured over USB.
 3. **klippy in Pyodide.** What Snapmaker's klippy needs on the host
    (found running it natively): an MQTT broker (`[mqtt]`, localhost:1883),
    `lava_io` (it switches the MCUs' power and boot pins), the Python

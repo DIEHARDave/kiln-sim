@@ -8,7 +8,7 @@
 #    stand-ins in /home/pyodide: py/u1/host (spidev, gpiod), py/u1/pyodide
 #    (paho-mqtt with no broker)
 #  - config/u1/: Snapmaker's lava/printer.cfg, its MCUs on the page's
-#    devices (/dev/kiln the main board, /dev/kiln-u1-e0..3 the heads)
+#    devices (/dev/kiln the main board, the heads at their USB by-path names)
 #  - Pyodide's numpy and cryptography wheels (flow_calibrator,
 #    filament_protocol) in public/pyodide/, if they aren't there yet
 #
@@ -30,14 +30,13 @@ cp "$CH/c_helper.so" "$T/klippy/chelper/"
 rm -rf "$CH"
 cp "$SIM/py/greenlet.py" "$SIM/py/kiln_lockstep.py" "$SIM/py/kiln_shims.py" "$SIM/py/u1/host/spidev.py" "$SIM/py/u1/host/gpiod.py" "$T/home/pyodide/"
 cp -r "$HERE/pyodide/paho" "$HERE/pyodide/pwd.py" "$HERE/pyodide/grp.py" "$HERE/pyodide/kiln_bundle.py" "$T/home/pyodide/"
-# the MCUs on the page's devices, at the host link's baud
+# the main board on the page's device; the toolheads keep Snapmaker's
+# USB names (the page puts their boards at /dev/serial/by-path/..., the
+# head machine is a USB CDC device, src/emu/u1world.js U1_HEAD_PATHS)
 sed -e 's|^serial: /dev/ttyS6$|serial: /dev/kiln|' \
-    -e 's|^serial: /dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.3:1.0$|serial: /dev/kiln-u1-e0\nbaud: 921600|' \
-    -e 's|^serial: /dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.4:1.0$|serial: /dev/kiln-u1-e1\nbaud: 921600|' \
-    -e 's|^serial: /dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.2:1.0$|serial: /dev/kiln-u1-e2\nbaud: 921600|' \
-    -e 's|^serial: /dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.1:1.0$|serial: /dev/kiln-u1-e3\nbaud: 921600|' \
     "$U1/lava/printer.cfg" > "$T/config/u1/printer.cfg"
-for d in kiln kiln-u1-e0 kiln-u1-e1 kiln-u1-e2 kiln-u1-e3; do
+for d in kiln serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.3:1.0 serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.4:1.0 \
+         serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.2:1.0 serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.1:1.0; do
     grep -q "^serial: /dev/$d$" "$T/config/u1/printer.cfg" || { echo "no /dev/$d in printer.cfg" >&2; exit 1; }
 done
 cp "$U1/lava/fluidd.cfg" "$U1/lava/xyz_offset_calibration.cfg" "$T/config/u1/"

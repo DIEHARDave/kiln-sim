@@ -15,7 +15,7 @@ const QEMU_JS = '/qemu/qemu-system-arm.js';
 export interface SessionOptions {
   image: string;               // the main board's firmware image (URL)
   machine?: string;            // the main board's QEMU machine (default kiln-c5-mainboard)
-  boards?: { machine: string; image: string; path: string }[]; // the printer's other MCUs
+  boards?: { machine: string; image: string; path: string; name?: string }[]; // the printer's other MCUs
   config: string;              // klippy's config, a path in the bundle
   bundle?: string;             // klippy's tree, a zip in public/klippy/ (default klippy.zip)
   packages?: string[];         // Pyodide packages beyond cffi and jinja2
@@ -94,7 +94,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
   for (const spec of specs) {
     const firmware = new Uint8Array(await (await fetch(spec.image)).arrayBuffer());
     const bd: KilnBoard = await KilnBoard.boot({
-      factory, firmware, flags: LOCKSTEP, machine: spec.machine,
+      factory, firmware, flags: LOCKSTEP, machine: spec.machine, name: (spec as { name?: string }).name,
       instantiate: (imports: WebAssembly.Imports) =>
         WebAssembly.instantiateStreaming(fetch(new URL('qemu-system-arm.wasm', qemuUrl)), imports),
       log: (s: string) => console.log(`[${spec.machine}]`, s),

@@ -143,6 +143,22 @@ bool kiln_serial_tx(uint8_t ch)
     return true;
 }
 
+/* Up to max of the page's bytes at once (a USB link takes a packet's worth) */
+int kiln_serial_rx_take(uint8_t *buf, int max)
+{
+    int n = 0;
+    if (!KB) {
+        return 0;
+    }
+    uint32_t tail = qatomic_read(&KB->rx_tail);
+    uint32_t head = qatomic_load_acquire(&KB->rx_head);
+    while (n < max && tail != head) {
+        buf[n++] = KB->rx[tail++ % KB_RX_SIZE];
+    }
+    qatomic_store_release(&KB->rx_tail, tail);
+    return n;
+}
+
 /* The page's bytes in (browser): one at a time, as the receiver takes them */
 static int64_t serial_byte_ns = 43403; /* 230400 baud until attached */
 

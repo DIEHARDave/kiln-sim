@@ -27,11 +27,12 @@ export class KilnBoard {
    * @param {number} [o.flags]  FREE_RUN, LOCKSTEP
    * @param {(s: string) => void} [o.log]
    * @param {string} [o.machine]  QEMU's machine: kiln-c5-mainboard (default), kiln-c5-heaterboard, kiln-c5-eboard
+   * @param {string} [o.name]  QEMU's -name: which of several alike boards (the U1's heads: e0-e3)
    */
-  static async boot({ factory, instantiate, firmware, flags = 0, log = () => {}, machine = 'kiln-c5-mainboard' }) {
+  static async boot({ factory, instantiate, firmware, flags = 0, log = () => {}, machine = 'kiln-c5-mainboard', name }) {
     let memory;
     const M = await factory({
-      arguments: ['-M', machine, '-kernel', '/fw.bin', '-display', 'none',
+      arguments: ['-M', machine, ...(name ? ['-name', name] : []), '-kernel', '/fw.bin', '-display', 'none',
                   '-icount', 'shift=0,sleep=off', '-d', 'guest_errors',
                   // the translated code's buffer in the 256 MiB heap (qemu/wasm/0003-*.patch)
                   '-accel', 'tcg,tb-size=32',

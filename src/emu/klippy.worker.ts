@@ -15,7 +15,7 @@ import { addPn532 } from './pn532.js';
 import { addBleScale } from './blescale.js';
 import { addLanetagHub } from './lanetag_hub.js';
 import { addAd5xIfs } from './ad5xifs.js';
-import { U1World } from './u1world.js';
+import { U1World, U1_HEAD_PATHS } from './u1world.js';
 import type { U1Tag } from '../peripherals';
 import { addVds } from './vds.js';
 
@@ -261,7 +261,7 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   // the cutter's blade through the IFS's strand
   if (ad5x) ad5x.onCut = () => ad5xCut?.();
   // the Snapmaker U1: its docks, coils and feeders between the boards (u1world.js)
-  const u1Heads = [0, 1, 2, 3].map((i) => boards.find((x) => x.path === `/dev/kiln-u1-e${i}`)?.board);
+  const u1Heads = U1_HEAD_PATHS.map((p) => boards.find((x) => x.path === p)?.board);
   const u1 = u1Heads.every(Boolean) ? new U1World({ main: b, heads: u1Heads as KilnBoard[] }) : undefined;
   if (u1) {
     u1World = u1;
@@ -398,7 +398,8 @@ function openBridge(origin: string, onMoonraker: () => void) {
 
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
-  if (m.kind === 'start') start(m).catch((err) => post({ kind: 'exit', result: `could not start: ${err}` }));
+  if (m.kind === 'start') start(m).catch((err) => post({ kind: 'exit', result: `could not start: ${
+    err instanceof Error ? (err.stack ?? err.message) : err?.errno !== undefined ? `FS errno ${err.errno}` : err}` }));
   else if (m.kind === 'gcode') {
     if (host) host.gcode(m.line);
     else pending.push(m.line);

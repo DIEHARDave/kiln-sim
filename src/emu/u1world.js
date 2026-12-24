@@ -20,6 +20,9 @@
 const EV_TOOL = 10, EV_GAP = 11, EV_FILAMENT = 12, EV_EXTRUDE = 13, EV_FAN = 14;
 const PRESSED = 0, IDLE = 3911 << 4;   // 16-bit levels (the board keeps 12)
 const ACTIVE = [1, 1], GRAB_VALID = [0, 3], FILAMENT_SWITCH = [0, 1];
+/** The toolheads' devices, e0-e3: their USB names on the printer (the SoC's
+ *  hub ports 1.3, 1.4, 1.2, 1.1), as Snapmaker's printer.cfg has them */
+export const U1_HEAD_PATHS = [3, 4, 2, 1].map((p) => `/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.${p}:1.0`);
 export const LANE_STATES = { out: 0, in: 1, loaded: 2, end: 3 };
 
 export class U1World {

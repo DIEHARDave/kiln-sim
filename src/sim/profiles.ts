@@ -7,6 +7,7 @@
 
 import type { HeaterModel } from './heater';
 import type { Limits } from './planner';
+import { U1_HEAD_PATHS } from '../emu/u1world.js';
 
 export interface PrinterProfile {
   id: string;
@@ -71,7 +72,7 @@ export interface EmulatedBoard {
   hostname?: string;
   // the printer's other MCUs (the AD5X's toolhead board), each on its own
   // emulated board, klippy's serial for it at path
-  boards?: { machine: string; image: string; path: string }[];
+  boards?: { machine: string; image: string; path: string; name?: string }[];
   // klippy's tree for this printer, a zip in public/klippy/ (default
   // klippy.zip, Kiln's): the U1's is Snapmaker's (py/u1/stage_u1.sh)
   bundle?: string;
@@ -179,7 +180,8 @@ export const PROFILES: PrinterProfile[] = [
     board: {
       machine: 'kiln-u1-main', image: '/fw/u1-main.bin', config: '/config/u1/printer.cfg', hostname: 'lava',
       bundle: 'u1.zip', paxxBundle: 'u1-paxx.zip', packages: ['numpy', 'cryptography'],
-      boards: [0, 1, 2, 3].map((i) => ({ machine: 'kiln-u1-head', image: '/fw/u1-head.bin', path: `/dev/kiln-u1-e${i}` })),
+      // the toolheads over USB (Snapmaker's own build), at their by-path names
+      boards: U1_HEAD_PATHS.map((path, i) => ({ machine: 'kiln-u1-head', image: '/fw/u1-head.bin', path, name: `e${i}` })),
     },
     name: 'Snapmaker U1',
     kinematics: 'corexy',

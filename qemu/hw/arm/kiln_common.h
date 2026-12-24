@@ -114,5 +114,7 @@ void kiln_common_init(const KilnHostHooks *hooks);
 bool kiln_serial_tx(uint8_t ch);
 void kiln_serial_attach(int (*can_receive)(void), void (*receive)(uint8_t ch),
                         uint32_t baud);
+/* Up to max of the page's waiting bytes at once (0 natively) */
+int kiln_serial_rx_take(uint8_t *buf, int max);
 
 #endif
