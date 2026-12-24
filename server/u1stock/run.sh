@@ -82,6 +82,20 @@ if [ -n "$U1S_KLIPPY" ]; then
                 -device "virtconsole,chardev=mcu$i,name=kiln.mcu$i")
     done
 fi
+# U1S_TIMESCALE=N: the SoC's clock runs N times slower than the wall.
+# Emulated arm64 code is a few times slower than the RK3562, so klippy
+# misses its deadlines at full speed (homing: "Timer too close").  The
+# device tree names a timer N times faster than it is, the guest's
+# seconds get N times longer, and the guest software stays as shipped.
+# Whatever talks to the VM has to run at 1/N too (run-klippy.sh does).
+TS=${U1S_TIMESCALE:-1}
+if [ "$TS" != 1 ]; then
+    qemu-system-aarch64 -machine virt,dumpdtb=virt.dtb -cpu cortex-a57 \
+        -smp "$SMP" -m 1024 -display none -nic none >/dev/null
+    HZ=$(fdtget -t u virt.dtb /timer clock-frequency 2>/dev/null || echo 62500000)
+    fdtput -t u virt.dtb /timer clock-frequency $((HZ * TS))
+    EXTRA+=(-dtb virt.dtb)
+fi
 exec qemu-system-aarch64 \
     -machine virt -cpu cortex-a57 -smp "$SMP" -m 1024 \
     -display none \

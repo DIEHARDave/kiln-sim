@@ -17,7 +17,8 @@
 #
 # Env: QEMU (qemu-system-arm with the kiln boards), FW (u1-main.bin,
 # u1-head.bin; default the page's public/fw), U1S_DIR (default
-# /data/dev/u1-vmk), U1S_MR_PORT (7525), U1S_SSH (7423), PACE (1.0),
+# /data/dev/u1-vmk), U1S_MR_PORT (7525), U1S_SSH (7423), PACE (1.0, of the
+# VM's time), U1S_TIMESCALE (5),
 # CONTROL_PORT (the Peripherals card's; none by default), and run.sh's
 # (RESET=1 ...).
 set -e
@@ -29,6 +30,11 @@ export U1S_DIR=${U1S_DIR:-/data/dev/u1-vmk}
 export U1S_MR_PORT=${U1S_MR_PORT:-7525}
 export U1S_SSH=${U1S_SSH:-7423}
 export U1S_KLIPPY=1
+# Emulated, the SoC is about 5 times slower than the RK3562: the whole
+# printer runs at 1/5 of wall time (run.sh, U1S_TIMESCALE), and so the
+# host is as fast as the real one for klippy.  1 = wall time.
+export U1S_TIMESCALE=${U1S_TIMESCALE:-5}
+PACE=$(python3 -c "print(${PACE:-1.0} / $U1S_TIMESCALE)")
 R="$U1S_DIR/boards"
 mkdir -p "$R"
 rm -f "$R"/*.kb "$R"/*.kiln
@@ -37,7 +43,7 @@ stop() {
     for p in "${PIDS[@]}"; do kill -9 "$p" 2>/dev/null || true; done
 }
 trap stop EXIT
-python3 "$HERE/u1link.py" --bridge-dir "$R" --vm-dir "$U1S_DIR" --pace "${PACE:-1.0}" \
+python3 "$HERE/u1link.py" --bridge-dir "$R" --vm-dir "$U1S_DIR" --pace "$PACE" \
     --keep "$R/peripherals.json" ${CONTROL_PORT:+--control-port "$CONTROL_PORT"} \
     </dev/null >"$R/u1link.log" 2>&1 &
 PIDS+=($!)

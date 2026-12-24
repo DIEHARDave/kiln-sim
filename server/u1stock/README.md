@@ -89,7 +89,13 @@ U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-kl
   boards' bytes never pile up for a klippy that opens it later.
 - Run it on ai-apps2 (ai-apps is too loaded to hold five boards and the VM
   to the wall's time).
-- Known: G28 reaches the eddy probe, then e0 shuts down with Timer too close
-  (a timer ~200 ms late); the VM's lava_io doesn't switch the boards'
+- Time scale: Python in the VM is about 4.6 times slower than on the real
+  RK3562, and at wall speed klippy sends its homing steps too late (Timer
+  too close). So the whole printer runs at 1/5 of wall time
+  (U1S_TIMESCALE, default 5 here): run.sh hands the kernel a device tree
+  whose timer is named 5 times faster than it is, and u1link.py paces the
+  boards at 0.2. Nothing in the guest changes. G28 homes x, y and z in
+  421 s of wall time, 84 s of the printer's. U1S_TIMESCALE=1 is wall time.
+- Known: the VM's lava_io doesn't switch the boards'
   supplies yet; no RFID cards in the readers; the Peripherals card isn't
   wired (u1link.py has its controls; CONTROL_PORT).
