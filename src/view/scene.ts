@@ -177,6 +177,12 @@ export class PrinterScene {
     this.hat = on;
     (this.model as { setHat?: (on: boolean) => void } | null)?.setHat?.(on);
   }
+  private plate = true;
+  /** The U1's build plate (Peripherals): on the bed or taken off */
+  setPlate(on: boolean): void {
+    this.plate = on;
+    (this.model as { setPlate?: (on: boolean) => void } | null)?.setPlate?.(on);
+  }
   /** The top cover's fans (rpm), for a model that shows them */
   setFans(rpm: number[]): void {
     this.fans = rpm.slice();
@@ -199,6 +205,7 @@ export class PrinterScene {
     this.model = m;
     (m as { setPowered?: (on: boolean) => void }).setPowered?.(this.powered);
     (m as { setHat?: (on: boolean) => void }).setHat?.(this.hat);
+    (m as { setPlate?: (on: boolean) => void }).setPlate?.(this.plate);
     (m as { setFans?: (r: number[]) => void }).setFans?.(this.fans);
     if (this.spools) (m as { setSpools?: (c: (number | null)[]) => void }).setSpools?.(this.spools);
     this.nozzleY = m.nozzleY;

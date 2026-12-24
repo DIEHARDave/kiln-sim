@@ -1015,7 +1015,7 @@ const periph = (delta && kilnConfig && boardProfile?.board) || (!delta && emulat
   || HAT_PRINTERS.includes(profile.id)
   ? loadPeripherals(profile.id) : null;
 // the U1's top cover on the model from the start
-if (periph && HAT_PRINTERS.includes(profile.id)) { scene.setHat(periph.hat); scene.setSpools(u1SpoolColors(periph)); }
+if (periph && HAT_PRINTERS.includes(profile.id)) { scene.setHat(periph.hat); scene.setPlate(periph.plate); scene.setSpools(u1SpoolColors(periph)); }
 let periphView: PeripheralsView | null = null;
 let periphCard: Card | null = null;
 // Sleigh the Demons installed: its game takes the screen while it runs
@@ -1055,6 +1055,7 @@ if (periph) {
     setVdsRoom: (rh) => session?.setVdsRoom(rh),
     setVdsRate: (rate) => session?.setVdsRate(rate),
     setHat: (on) => { session?.setHat(on); scene.setHat(on); if (!on) scene.setFans([0, 0]); },
+    setPlate: (on) => { session?.setU1Plate(on); scene.setPlate(on); },
     setU1Lane: (lane, st) => session?.setU1Lane(lane, st),
     setU1Tag: (lane, tag) => session?.setU1Tag(lane, tag),
     u1Spools: (colors) => scene.setSpools(colors),

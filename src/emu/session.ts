@@ -75,6 +75,8 @@ export interface Session {
   /** The VDS's clock against the printer's (1: real time) */
   setVdsRate(rate: number): void;
   setHat(on: boolean): void;
+  /** The U1's build plate on the bed or taken off */
+  setU1Plate(on: boolean): void;
   /** A U1 lane's spool: put in ('in'), taken out ('out'), run out ('end') */
   setU1Lane(lane: number, state: string): void;
   /** The tag on a U1 lane's spool (null: none) */
@@ -148,6 +150,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     setVdsRoom: (rh) => send({ kind: 'vds-room', rh }),
     setVdsRate: (rate) => send({ kind: 'vds-rate', rate }),
     setHat: (on) => send({ kind: 'hat', on }),
+    setU1Plate: (on) => send({ kind: 'u1-plate', on }),
     setU1Lane: (lane, state) => send({ kind: 'u1-lane', lane, state }),
     setU1Tag: (lane, tag) => send({ kind: 'u1-tag', lane, tag }),
     powerOff: () => new Promise((resolve) => {

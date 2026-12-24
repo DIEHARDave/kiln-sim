@@ -58,6 +58,7 @@ export interface PeripheralState {
   vdsFaults: string[];      // each chamber's fault (src/emu/vds.js FAULTS, '' none)
   sleigh: boolean;          // the plugin Sleigh the Demons installed (SLEIGH_PRINTERS)
   hat: boolean;             // the top cover on the printer (HAT_PRINTERS)
+  plate: boolean;           // the U1's build plate on the bed (off for its XYZ offset calibration)
   u1Lanes: string[];        // the U1's lanes (T0-T3): 'loaded' (to the head), 'in' (at the port), 'out'
   u1Tags: (string | null)[]; // the tag on each lane's spool: U1_TAGS' id, 'dump' (u1Dumps), null none
   u1Dumps: (string | null)[]; // a tag dump file per lane (base64: 1024 bytes MIFARE Classic 1K, 540 NTAG215)
@@ -169,7 +170,7 @@ export function u1TagImage(s: PeripheralState, lane: number): U1Tag | null {
 }
 /** The U1's lanes and tags at power on (the worker's peripherals.u1) */
 export function u1Setup(s: PeripheralState, printer: string) {
-  return HAT_PRINTERS.includes(printer) ? { lanes: s.u1Lanes.slice(), tags: [0, 1, 2, 3].map((i) => u1TagImage(s, i)) } : undefined;
+  return HAT_PRINTERS.includes(printer) ? { lanes: s.u1Lanes.slice(), tags: [0, 1, 2, 3].map((i) => u1TagImage(s, i)), plate: s.plate } : undefined;
 }
 /** The model's spools: a lane's spool in its tag's color (the model's own without one), null none */
 export function u1SpoolColors(s: PeripheralState): (number | null)[] {
@@ -195,7 +196,7 @@ export function loadPeripherals(printer: string): PeripheralState {
              ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
              vds: !!s.vds, vdsPlugged: s.vdsPlugged !== false, vdsRoom: Number(s.vdsRoom) || 45, vdsFast: !!s.vdsFast,
              vdsFaults: [0, 1].map((i) => (Array.isArray(s.vdsFaults) && typeof s.vdsFaults[i] === 'string' ? s.vdsFaults[i] : '')),
-             sleigh: !!s.sleigh, hat: !!s.hat,
+             sleigh: !!s.sleigh, hat: !!s.hat, plate: s.plate !== false,
              u1Lanes: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Lanes) && ['loaded', 'in', 'out'].includes(s.u1Lanes[i]) ? s.u1Lanes[i] : 'loaded')),
              u1Tags: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Tags) ? (typeof s.u1Tags[i] === 'string' ? s.u1Tags[i] : null) : U1_DEFAULT_TAGS[i])),
              u1Dumps: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Dumps) && typeof s.u1Dumps[i] === 'string' ? s.u1Dumps[i] : null)),
@@ -204,7 +205,7 @@ export function loadPeripherals(printer: string): PeripheralState {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: false, hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
              ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
-             vdsFaults: ['', ''], sleigh: false, hat: false,
+             vdsFaults: ['', ''], sleigh: false, hat: false, plate: true,
              u1Lanes: ['loaded', 'loaded', 'loaded', 'loaded'], u1Tags: U1_DEFAULT_TAGS.slice(), u1Dumps: [null, null, null, null],
              u1Detect: 'snapmaker' };
   }
@@ -339,6 +340,7 @@ export interface PeripheralsHooks {
   setVdsRoom(rh: number): void;          // live
   setVdsRate(rate: number): void;        // live
   setHat(on: boolean): void;             // live: the U1's top cover
+  setPlate(on: boolean): void;           // live: the U1's build plate
   setU1Lane(lane: number, state: string): void;   // live: a U1 lane's spool in, out, run out
   setU1Tag(lane: number, tag: U1Tag | null): void; // live: the tag on a U1 lane's spool
   u1Spools(colors: (number | null)[]): void;      // the model's spools
@@ -377,6 +379,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     if (HAT_PRINTERS.includes(h.printer)) {
       const n = state.u1Lanes.filter((l) => l !== 'out').length;
       parts.push(`${n} spool${n === 1 ? '' : 's'}`, state.hat ? 'top cover' : 'no top cover');
+      if (!state.plate) parts.push('plate off');
       if (h.u1Lanetag && state.u1Detect === 'lanetag') parts.push('LaneTag');
     }
     if (state.camera) parts.push('camera');
@@ -435,6 +438,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   if (HAT_PRINTERS.includes(h.printer)) {
     if (h.u1Lanetag) detectRow();
     feederRows();
+    plateRow();
     hatRows();
     status();
     return api;
@@ -687,6 +691,21 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         + 'chips, a coil per spool) reads the tag: stock firmware MIFARE Classic (Snapmaker\'s signed tags only), PAXX also OpenSpool NTAG215');
     }
     api.u1Lanes = (lanes) => lanes.forEach((on, i) => { if (sw[i]) sw[i].textContent = on ? 'at the head' : 'clear of the head'; });
+  }
+
+  // The U1's build plate: on the bed, or taken off for the XYZ offset calibration
+  function plateRow() {
+    row('Build plate', seg([['on', 'On the bed'], ['off', 'Taken off']], () => (state.plate ? 'on' : 'off'), (v) => {
+      if ((v === 'on') === state.plate) return;
+      state.plate = v === 'on';
+      save(h.printer, state);
+      h.setPlate(state.plate);
+      status();
+    }, 'Build plate'),
+    'The PEI sheet on the heated bed. The coil probe senses the nearest metal: with the plate off it reads the bare bed '
+      + '1 mm lower, and the calibration hole near the back left corner (13, 234.5) that Snapmaker\'s XYZ offset calibration '
+      + 'probes (XYZ_OFFSET_CALIBRATE: its floor, then its wall in +-Y). Taken off or put back live; '
+      + 'the plate\'s thickness and the hole\'s size are guesses');
   }
 
   // The U1's top cover: on or off, and its two fans as the board runs them

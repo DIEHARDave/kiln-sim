@@ -12,7 +12,8 @@
 //   a head's EV_EXTRUDE (um its extruder moved): the main board's feeders,
 //     IN_VALUE unit 1, index the head
 //   EV_FAN (unit 0 the top cover's exhaust fan, 1 its inner fan; value
-//     rpm): for the page. The cover itself: IN_VALUE unit 3 index 0
+//     rpm): for the page. The cover itself: IN_VALUE unit 3 index 0; the
+//     build plate: index 1
 // Every board's events are read here: a ring nobody reads fills up.
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
@@ -82,6 +83,12 @@ export class U1World {
    *  board senses it (PA7), its fans run only with it */
   setHat(on) {
     this.main.setValue(3, 0, on ? 1 : 0);
+  }
+
+  /** The build plate on the bed or taken off: the coil probes the plate,
+   *  or the bare bed and its calibration hole (kiln_u1.c bed_gap) */
+  setPlate(on) {
+    this.main.setValue(3, 1, on ? 1 : 0);
   }
 
   /** lava_io, the SoC's GPIO tool, as Snapmaker's klippy runs it (at every

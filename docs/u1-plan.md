@@ -165,6 +165,19 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      1002, nozzle 1060). Snapmaker's preload, `FEED_AUTO LOAD=1`, `UNLOAD=1`
      and a runout pause mid-print all work. The relay's control socket
      takes `filament LANE out|in|loaded|end`.
+   - the build plate and the XYZ offset calibration hole (2026-12-24):
+     the coil reads the distance to the nearest metal (kiln_u1.c
+     `bed_gap`). With the plate on that is its top; the Peripherals card's
+     Build plate row takes it off, and the coil then reads the bare bed
+     1 mm lower and a round hole in it at (13, 234.5), 7.5 mm across the
+     radius and 2 mm deep (guesses that fit Snapmaker's macros, not
+     measured). `_DETECT_PLATE`'s check (the hole over 1.1 mm under the bed
+     next to it) and `XYZ_OFFSET_CALIBRATE` (the floor, then the wall in
+     +-Y, a circle fit) both work: T0's center comes out at 12.81, 234.51
+     (x is off by the world's homing give, the same for every tool).
+     Snapmaker's G28 prints a probe result of about 104.5 (or wherever the
+     bed was): it sets Z to 1.1 x its travel and probes down, then sets Z
+     from the probe, so that number is only where the bed started;
 5. **Moonraker and the screen:**
    - u1-moonraker in server/ (its own compose services);
    - PAXX: the HelixScreen homeserver with the snapmaker-u1 target;

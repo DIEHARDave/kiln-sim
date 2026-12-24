@@ -1754,6 +1754,51 @@ static void tmc_uart_gpio(int port, uint32_t old_odr)
 #define WALL_EPS     1e-6
 #define COMPLIANCE   0.5        /* mm the belt (or the bed's frame) gives */
 
+/*
+ * The bed's surface, where Z 0 is the build plate's top: the plate (a
+ * spring steel PEI sheet) lies on the heated bed, which has a round hole
+ * near its back left corner for the tools' XYZ offset calibration
+ * (lava/xyz_offset_calibration.cfg: XYZ_OFFSET_CALIBRATE probes the hole's
+ * floor at (13, 233.5), then its wall in +-Y from 6 mm out and fits a
+ * circle; _DETECT_PLATE takes the plate for gone when the hole reads more
+ * than 1.1 mm under the bed next to it). The page takes the plate off or
+ * puts it back (IN_VALUE unit 3 index 1); it stays over a reset. The
+ * plate's thickness and the hole's size are guesses that fit those
+ * macros, not measured.
+ */
+#define PLATE_T      1.0        /* mm: the plate */
+#define HOLE_X       13.0
+#define HOLE_Y       234.5
+#define HOLE_R       7.5
+#define HOLE_D       2.0        /* mm: its floor under the bed's top */
+static bool plate_off;
+
+/* The surface's height under (x, y) (mm, the plate's top 0) */
+static double bed_surface(double x, double y)
+{
+    if (!plate_off) {
+        return 0.0;
+    }
+    return hypot(x - HOLE_X, y - HOLE_Y) < HOLE_R ? -PLATE_T - HOLE_D : -PLATE_T;
+}
+
+/* How far a point at the nozzle (x, y, z over the plate's top) is from the
+ * nearest metal under it (mm): the plate's top, or with the plate off the
+ * bed's, the hole's floor, its wall or its rim */
+static double bed_gap(double x, double y, double z)
+{
+    if (!plate_off) {
+        return z;
+    }
+    double r = hypot(x - HOLE_X, y - HOLE_Y), top = z + PLATE_T;
+    if (r >= HOLE_R) {
+        return top;
+    }
+    double floor_gap = top + HOLE_D, side = HOLE_R - r;
+    double edge = top > 0 ? hypot(side, top) : side;
+    return MIN(floor_gap, edge);
+}
+
 typedef struct {
     char name;
     int step_port, step_pin, dir_port, dir_pin;
@@ -1815,7 +1860,8 @@ static bool motion_allowed(int m, double pos, double give)
 {
     double e = WALL_EPS + give;
     if (m == MOT_Z) {
-        return pos <= Z_BOTTOM + e && pos >= Z_TOP - e;
+        return pos <= Z_BOTTOM + e
+            && pos >= bed_surface(head_x(), head_y()) + Z_TOP - e;
     }
     double a = m == MOT_A ? pos : motors[MOT_A].pos;
     double b = m == MOT_B ? pos : motors[MOT_B].pos;
@@ -1971,6 +2017,7 @@ static bool dock_in_row(int i, double x, double y)
 static void docks_update(void)
 {
     double x = head_x(), y = head_y();
+    double under = bed_gap(x, y, motors[MOT_Z].pos);
     int riding = -1;
     for (int i = 0; i < HEADS; i++) {
         if (docks[i].carried) {
@@ -1998,9 +2045,9 @@ static void docks_update(void)
             d->sent = v;
             kiln_event(EV_TOOL, i, 0, v);
         }
-        /* the gap under its nozzle (um): Z is the bed's height under a
-         * picked head's nozzle (0: touching); a parked head sees none */
-        int32_t gap = d->carried && !row ? (int32_t)lround(MAX(motors[MOT_Z].pos, 0.0) * 1000)
+        /* the gap under its nozzle (um): from a picked head's nozzle to
+         * the nearest metal of the bed (bed_gap); a parked head sees none */
+        int32_t gap = d->carried && !row ? (int32_t)lround(MAX(under, 0.0) * 1000)
             : GAP_NONE_UM;
         if (abs(gap - d->gap_sent) >= GAP_STEP_UM || (gap != d->gap_sent && gap < 1000)) {
             d->gap_sent = gap;
@@ -2125,6 +2172,12 @@ static void host_value(int unit, int index, uint32_t value)
             qemu_log("kiln-u1: top cover %s\n", value ? "on" : "off");
         }
         hat_present = !!value;
+    } else if (board == &board_main && unit == 3 && index == 1) {
+        if (plate_off != !value) {
+            qemu_log("kiln-u1: build plate %s\n", value ? "on" : "off");
+            plate_off = !value;
+            docks_update();
+        }
     } else if (board == &board_main) {
         feeder_host(unit, index, value);
     }

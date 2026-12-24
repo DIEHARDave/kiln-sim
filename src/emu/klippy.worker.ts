@@ -37,7 +37,7 @@ export type BleSetup = { adapter: boolean; kernel: string; present: boolean; wei
 export type VdsSetup = { path: string; plugged: boolean; roomRh: number; rate: number; faults: string[] };
 export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean;
   // the U1's lanes ('out', 'in', 'loaded') and the tag on each spool (u1world.js, py/u1/host/spidev.py)
-  u1?: { lanes: string[]; tags: (U1Tag | null)[] } };
+  u1?: { lanes: string[]; tags: (U1Tag | null)[]; plate?: boolean } };
 
 export type ToWorker =
   | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bundle?: string; packages?: string[]; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals; prof?: boolean }
@@ -70,6 +70,7 @@ export type ToWorker =
   | { kind: 'vds-rate'; rate: number }
   // the U1's top cover put on or taken off
   | { kind: 'hat'; on: boolean }
+  | { kind: 'u1-plate'; on: boolean }
   // a U1 lane's spool put in ('in'), taken out ('out') or run out ('end'); the tag on a lane's spool
   | { kind: 'u1-lane'; lane: number; state: string }
   | { kind: 'u1-tag'; lane: number; tag: U1Tag | null };
@@ -119,6 +120,7 @@ let ad5xCut: (() => void) | null = null; // the AD5X's cutter on its IFS's stran
 let vds: ReturnType<typeof addVds> | null = null; // the Flashforge VDS dryer (Peripherals)
 let u1World: U1World | null = null; // the Snapmaker U1's world (its top cover)
 let hatLater: boolean | null = null; // the top cover, set before the world is up
+let plateLater: boolean | null = null; // the U1's build plate, likewise
 let u1LanesLater: (string | null)[] = [null, null, null, null]; // lanes changed before the world is up
 // The tags on the U1's spools, one per lane = RFID channel = extruder: what
 // the reader chips' model (py/u1/host/spidev.py) finds in a coil's field. A
@@ -269,6 +271,7 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   if (u1) {
     u1World = u1;
     u1.setHat(hatLater ?? !!m.peripherals?.hat);
+    u1.setPlate(plateLater ?? m.peripherals?.u1?.plate !== false);
     // the spools as the Peripherals card left them: in the lanes from power on
     const lanes = m.peripherals?.u1?.lanes ?? [];
     for (let i = 0; i < 4; i++) {
@@ -446,6 +449,9 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   } else if (m.kind === 'hat') {
     hatLater = m.on;
     u1World?.setHat(m.on);
+  } else if (m.kind === 'u1-plate') {
+    plateLater = m.on;
+    u1World?.setPlate(m.on);
   } else if (m.kind === 'vds-rate') {
     vds?.setRate(m.rate);
   } else if (m.kind === 'camera') {

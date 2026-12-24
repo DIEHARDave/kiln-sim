@@ -208,6 +208,8 @@ export class U1Model {
   private M: Record<string, THREE.MeshStandardMaterial>;
   private hat: THREE.Group | null = null;   // the top cover, built when first put on
   private hatOn = false;
+  private peiSheet: THREE.Mesh | null = null;
+  private calHole: THREE.Mesh | null = null;
   private fanRotors: THREE.Group[] = [];     // its exhaust and inner fans' blades
   private fanRpm = [0, 0];
 
@@ -355,7 +357,10 @@ export class U1Model {
     this.box(b, M.plate, -14, 284, -14, 290, -16, -2, 4);
     const tex = peiTexture();
     this.bedHeat = mat(C.pei, { map: tex ?? undefined, roughness: 0.85, metalness: 0.15, emissive: new THREE.Color(0x7a2200), emissiveIntensity: 0 });
-    this.box(b, this.bedHeat, -6, 276, -8, 278, -2, 0, 1);
+    this.peiSheet = this.box(b, this.bedHeat, -6, 276, -8, 278, -2, 0, 1);
+    // the XYZ offset calibration hole in the carrier, seen with the sheet off
+    this.calHole = this.cylV(b, M.black, 7.5, 13, 234.5, -2.4, -1.98, 24);
+    this.calHole.visible = false;
     // its frame back to the lead screws
     for (const x of [30, 240]) this.box(b, M.black, x - 18, x + 18, 250, 330, -24, -8, 3);
     this.box(b, M.black, 10, 260, 286, 330, -24, -10, 3);
@@ -652,6 +657,13 @@ export class U1Model {
     // the loops: under the cover with it, free without
     DOCKS.forEach(([x, y], i) => { if (this.dockLoops[i]) this.drawLoop(this.dockLoops[i], i, x, y); });
     this.loopAt.set(1e9, 1e9, -9);
+  }
+
+  /** The build plate (the Peripherals card): the PEI sheet on the bed, or
+   *  taken off (the carrier and its calibration hole show) */
+  setPlate(on: boolean): void {
+    if (this.peiSheet) this.peiSheet.visible = on;
+    if (this.calHole) this.calHole.visible = !on;
   }
 
   /** The top cover's fans (rpm): 0 the exhaust, 1 the inner (filter) fan */
