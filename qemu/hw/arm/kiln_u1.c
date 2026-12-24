@@ -18,8 +18,10 @@
  * F1-style. Modeled so far: flash, SRAM, system memory (flash size, unique
  * ID), the CRM's ready bits, the DWT cycle counter (Klipper's clock), GPIO
  * A-G, ADC1/ADC2, SPI with the X/Y TMC2240s, the TMC2209s on UART (Z, the
- * extruders), the host link USART, the toolhead's USB OTG FS with its
- * host, a bxCAN stub and the watchdog; other peripherals are a
+ * extruders), the host link USART (with its IDLE line detection and, on
+ * the main board, DMA1's receive into memory: Snapmaker's 2.2.0 firmware
+ * takes UART5 that way), the toolhead's USB OTG FS with its host, a
+ * bxCAN stub and the watchdog; other peripherals are a
  * sparse register store whose first use is logged (-d unimp). The
  * board's supply (lava_io MAIN_MCU_POWER / HEAD_MCU_POWER) switches
  * through kiln_common's supply record: off holds the core in an idle
@@ -373,11 +375,15 @@ static void gpio_reset(void)
  * toolhead in the simulator's serial build): STM32F1 layout (SR, DR, BRR, CR1, CR2, CR3)
  ****************************************************************/
 
+#define SR_IDLE (1u << 4)
 #define SR_RXNE (1u << 5)
 #define SR_TC   (1u << 6)
 #define SR_TXE  (1u << 7)
 #define CR1_RE  (1u << 2)
+#define CR1_IDLEIE (1u << 4)
 #define CR1_RXNEIE (1u << 5)
+#define CR3_DMAR (1u << 6)
+#define LINK_FRAME_NS (10 * NANOSECONDS_PER_SECOND / 921600)  /* 8N1 at the link's baud */
 #define CR1_TCIE (1u << 6)
 #define CR1_TXEIE (1u << 7)
 #define CR1_UE  (1u << 13)
@@ -386,22 +392,73 @@ static MemoryRegion usart_mr;
 static CharFrontend usart_chr;
 static uint32_t u_sr = SR_TXE | SR_TC, u_dr, u_brr, u_cr1, u_cr2, u_cr3;
 static qemu_irq usart_irq;
+/*
+ * IDLE, as the chip has it: set once the line goes quiet for a frame after
+ * data came in, cleared by a read of SR followed by a read of DR (a DMA
+ * transfer reads DR too), and not set again until new data comes in.
+ */
+static QEMUTimer *usart_idle_timer;
+static bool u_rx_since_idle, u_idle_sr_read;
+
+static bool dma_rx_ready(void);
+static void dma_rx_put(uint8_t ch);
 
 static void usart_update(void)
 {
     bool on = ((u_sr & SR_RXNE) && (u_cr1 & CR1_RXNEIE))
         || ((u_sr & SR_TXE) && (u_cr1 & CR1_TXEIE))
-        || ((u_sr & SR_TC) && (u_cr1 & CR1_TCIE));
+        || ((u_sr & SR_TC) && (u_cr1 & CR1_TCIE))
+        || ((u_sr & SR_IDLE) && (u_cr1 & CR1_IDLEIE));
     qemu_set_irq(usart_irq, on);
+}
+
+static void usart_idle(void *opaque)
+{
+    if (u_rx_since_idle) {
+        u_rx_since_idle = false;
+        u_sr |= SR_IDLE;
+        usart_update();
+    }
+}
+
+static void usart_dr_read(void)
+{
+    if (u_idle_sr_read) {
+        u_idle_sr_read = false;
+        u_sr &= ~SR_IDLE;
+    }
 }
 
 static int usart_can_receive(void *opaque)
 {
-    return (u_cr1 & CR1_UE) && (u_cr1 & CR1_RE) && !(u_sr & SR_RXNE);
+    if (!(u_cr1 & CR1_UE) || !(u_cr1 & CR1_RE)) {
+        return 0;
+    }
+    if (u_cr3 & CR3_DMAR) {
+        return dma_rx_ready();      /* the channel takes each byte as it comes */
+    }
+    return !(u_sr & SR_RXNE);
 }
 
 static void usart_receive(void *opaque, const uint8_t *buf, int size)
 {
+    u_rx_since_idle = true;
+    timer_mod(usart_idle_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + LINK_FRAME_NS);
+    if ((u_cr3 & CR3_DMAR) && dma_rx_ready()) {
+        /*
+         * RXNE is set for the moment the channel takes to read DR: long
+         * enough for the NVIC to latch the USART's interrupt (Snapmaker's
+         * handler re-arms IDLEIE there, so the burst's IDLE wakes the
+         * drain task)
+         */
+        u_sr |= SR_RXNE;
+        usart_update();
+        usart_dr_read();            /* the channel reads DR */
+        dma_rx_put(buf[0]);
+        u_sr &= ~SR_RXNE;
+        usart_update();
+        return;
+    }
     u_dr = buf[0];
     u_sr |= SR_RXNE;
     usart_update();
@@ -411,9 +468,13 @@ static uint64_t usart_read(void *opaque, hwaddr off, unsigned size)
 {
     switch (off) {
     case 0x00:
+        if (u_sr & SR_IDLE) {
+            u_idle_sr_read = true;
+        }
         return u_sr;
     case 0x04: {
         uint32_t v = u_dr;
+        usart_dr_read();
         u_sr &= ~SR_RXNE;
         usart_update();
         if (!KB) {
@@ -467,7 +528,7 @@ static void usart_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
      * that connects before the firmware turns the USART on would otherwise
      * never be read. Under icount nothing else wakes the main loop.
      */
-    if (!KB && (off == 0x00 || off == 0x0c) && usart_can_receive(NULL)) {
+    if (!KB && (off == 0x00 || off == 0x0c || off == 0x14) && usart_can_receive(NULL)) {
         qemu_chr_fe_accept_input(&usart_chr);
     }
 }
@@ -478,6 +539,152 @@ static const MemoryRegionOps usart_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
+
+/****************************************************************
+ * DMA1 (the main board): seven channels, AT32F403A layout (STS, CLR, the
+ * channels' CTRL/DTCNT/PADDR/MADDR from 0x08, 0x14 apart, the flexible
+ * request selects SRC_SEL0/1 at 0xA0). Snapmaker's 2.2.0 firmware
+ * (CONFIG_AT32_SERIAL_RX_DMA) takes the link's bytes this way: channel 3,
+ * flexible request UART5_RX, a 4 KiB circular ring it reads by DTCNT and
+ * the half/full flags, woken by the USART's IDLE interrupt. A channel moves
+ * a peripheral's bytes only for that request: the others keep their
+ * registers.
+ ****************************************************************/
+
+#define DMA1_ADDR       0x40020000
+#define DMA_CHANNELS    7
+#define DMA_CH_EN       (1u << 0)
+#define DMA_CH_DTD      (1u << 4)   /* memory to peripheral */
+#define DMA_CH_LM       (1u << 5)   /* loop: DTCNT reloads */
+#define DMA_CH_MINCM    (1u << 7)
+#define DMA_FLEX_EN     (1u << 24)  /* SRC_SEL1 */
+#define DMA_REQ_UART5_RX 0x21
+#define DMA_GF  1u
+#define DMA_FDT 2u
+#define DMA_HDT 4u
+#define DMA1_IRQ        11          /* channel 1; channel n at 10 + n */
+
+static MemoryRegion dma_mr;
+static struct {
+    uint32_t ctrl, dtcnt, paddr, maddr;
+    uint32_t reload;                /* the count last written: loop mode's */
+} dma_ch[DMA_CHANNELS];
+static uint32_t dma_sts, dma_sel[2];
+static qemu_irq dma_irq[DMA_CHANNELS];
+
+static void dma_update(void)
+{
+    for (int c = 0; c < DMA_CHANNELS; c++) {
+        /* FDT, HDT, DTERR and their enables share bit positions 1-3 */
+        qemu_set_irq(dma_irq[c], ((dma_sts >> (4 * c)) & dma_ch[c].ctrl & 0xe) != 0);
+    }
+}
+
+static int dma_rx_channel(void)
+{
+    if (!dma_irq[0] || !(dma_sel[1] & DMA_FLEX_EN)) {
+        return -1;
+    }
+    for (int c = 0; c < DMA_CHANNELS; c++) {
+        if (((dma_sel[c / 4] >> (8 * (c % 4))) & 0xff) == DMA_REQ_UART5_RX
+            && (dma_ch[c].ctrl & DMA_CH_EN) && !(dma_ch[c].ctrl & DMA_CH_DTD)) {
+            return c;
+        }
+    }
+    return -1;
+}
+
+static bool dma_rx_ready(void)
+{
+    int c = dma_rx_channel();
+    return c >= 0 && dma_ch[c].dtcnt;
+}
+
+static void dma_rx_put(uint8_t ch)
+{
+    int c = dma_rx_channel();
+    if (c < 0 || !dma_ch[c].dtcnt) {
+        return;
+    }
+    uint32_t n = dma_ch[c].reload - dma_ch[c].dtcnt;
+    hwaddr a = dma_ch[c].maddr + ((dma_ch[c].ctrl & DMA_CH_MINCM) ? n : 0);
+    address_space_write(&address_space_memory, a, MEMTXATTRS_UNSPECIFIED, &ch, 1);
+    uint32_t f = 0;
+    dma_ch[c].dtcnt--;
+    if (dma_ch[c].dtcnt == dma_ch[c].reload / 2) {
+        f |= DMA_HDT | DMA_GF;
+    }
+    if (dma_ch[c].dtcnt == 0) {
+        f |= DMA_FDT | DMA_GF;
+        if (dma_ch[c].ctrl & DMA_CH_LM) {
+            dma_ch[c].dtcnt = dma_ch[c].reload;
+        }
+    }
+    dma_sts |= f << (4 * c);
+    dma_update();
+}
+
+static uint64_t dma_read(void *opaque, hwaddr off, unsigned size)
+{
+    if (off == 0x00) {
+        return dma_sts;
+    }
+    if (off == 0xa0 || off == 0xa4) {
+        return dma_sel[(off - 0xa0) / 4];
+    }
+    if (off >= 0x08 && off < 0x08 + 0x14 * DMA_CHANNELS) {
+        int c = (off - 0x08) / 0x14;
+        switch ((off - 0x08) % 0x14) {
+        case 0x0: return dma_ch[c].ctrl;
+        case 0x4: return dma_ch[c].dtcnt;
+        case 0x8: return dma_ch[c].paddr;
+        case 0xc: return dma_ch[c].maddr;
+        }
+    }
+    return 0;
+}
+
+static void dma_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    if (off == 0x04) {              /* CLR: a channel's GF clears all its flags */
+        for (int c = 0; c < DMA_CHANNELS; c++) {
+            if (val & (DMA_GF << (4 * c))) {
+                val |= 0xfu << (4 * c);
+            }
+        }
+        dma_sts &= ~(uint32_t)val;
+    } else if (off == 0xa0 || off == 0xa4) {
+        dma_sel[(off - 0xa0) / 4] = val;
+    } else if (off >= 0x08 && off < 0x08 + 0x14 * DMA_CHANNELS) {
+        int c = (off - 0x08) / 0x14;
+        switch ((off - 0x08) % 0x14) {
+        case 0x0: dma_ch[c].ctrl = val & 0x7fff; break;
+        case 0x4: dma_ch[c].dtcnt = dma_ch[c].reload = val & 0xffff; break;
+        case 0x8: dma_ch[c].paddr = val; break;
+        case 0xc: dma_ch[c].maddr = val; break;
+        }
+    }
+    dma_update();
+    if (!KB && usart_can_receive(NULL)) {
+        qemu_chr_fe_accept_input(&usart_chr);
+    }
+}
+
+static const MemoryRegionOps dma_ops = {
+    .read = dma_read,
+    .write = dma_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void dma_reset(void)
+{
+    memset(dma_ch, 0, sizeof(dma_ch));
+    dma_sts = dma_sel[0] = dma_sel[1] = 0;
+    if (dma_irq[0]) {
+        dma_update();
+    }
+}
 
 /****************************************************************
  * USB OTG FS: the toolhead's host link on the real board
@@ -2649,7 +2856,12 @@ static void kiln_u1_reset(void *opaque)
     }
     u_sr = SR_TXE | SR_TC;
     u_cr1 = u_cr2 = u_cr3 = u_brr = u_dr = 0;
+    u_rx_since_idle = u_idle_sr_read = false;
+    if (usart_idle_timer) {
+        timer_del(usart_idle_timer);
+    }
     usart_update();
+    dma_reset();
     if (board == &board_head) {
         otg_reset();
     }
@@ -2706,6 +2918,11 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
     }
     memory_region_init_io(&usart_mr, NULL, &usart_ops, NULL, "u1.usart", 0x400);
     memory_region_add_subregion_overlap(sys, b->usart, &usart_mr, 1);
+    usart_idle_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_idle, NULL);
+    if (b == &board_main) {
+        memory_region_init_io(&dma_mr, NULL, &dma_ops, NULL, "u1.dma1", 0x400);
+        memory_region_add_subregion_overlap(sys, DMA1_ADDR, &dma_mr, 1);
+    }
     for (int i = 0; i < 2; i++) {
         hwaddr base = CAN1_BASE + 0x400 * i;
         memory_region_init_io(&can_mr[i], NULL, &can_ops, (void *)(uintptr_t)base, "u1.can", 0x400);
@@ -2770,6 +2987,11 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
     kiln_common_init(&hooks);
     qemu_register_reset(kiln_u1_reset, NULL);
     usart_irq = qdev_get_gpio_in(dev, b->usart_irq);
+    if (b == &board_main) {
+        for (int c = 0; c < DMA_CHANNELS; c++) {
+            dma_irq[c] = qdev_get_gpio_in(dev, DMA1_IRQ + c);
+        }
+    }
     if (b == &board_head) {
         tmr5_irq = qdev_get_gpio_in(dev, TMR5_IRQ);
         otg_init(sys, dev);
