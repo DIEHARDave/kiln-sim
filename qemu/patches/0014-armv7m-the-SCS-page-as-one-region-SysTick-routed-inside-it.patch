@@ -1,0 +1,99 @@
+From: DIEHARDave
+Subject: [PATCH] armv7m: the SCS page as one region, SysTick routed inside it
+
+SysTick (0xe000e010..0xe000e0ef) was a region overlapping the NVIC's
+system register region, so the SCS page held more than one region and
+every access went through a subpage: a flatview lookup and a second
+dispatch. Klipper writes SysTick three times for each timer it sets.
+
+Map one 0x1000 region (scsmem) at 0xe000e000 that hands 0x010..0x0ef
+to systickmem's ops (the SysTick of the access's security state) and
+the rest to the NVIC's region. systickmem itself is no longer mapped
+but is otherwise unchanged, so whatever dispatches into it (the v8M
+SysTick NS alias, a board's overlay over SYST_CSR) sees the same
+offsets as before.
+
+---
+--- a/include/hw/arm/armv7m.h
++++ b/include/hw/arm/armv7m.h
+@@ -81,6 +81,7 @@
+      * NS systick device depending on the transaction attributes
+      */
+     MemoryRegion systickmem;
++    MemoryRegion scsmem; /* kiln: the SCS page, SysTick routed inside */
+     /*
+      * MemoryRegion which enforces the S/NS handling of the systick
+      * device NS alias region and passes the transaction to the
+--- a/hw/arm/armv7m.c
++++ b/hw/arm/armv7m.c
+@@ -210,6 +210,48 @@
+ };
+ 
+ /*
++ * kiln: the whole SCS page as one region (scsmem), SysTick (0x010..0x0ef)
++ * routed to systickmem here instead of overlapping the NVIC's region. A
++ * page with more than one region goes through a subpage (a flatview
++ * lookup on every access), and Klipper writes SysTick on every timer it
++ * sets. systickmem stays as it was (not mapped itself) for whatever
++ * dispatches into it.
++ */
++static MemTxResult v7m_scs_write(void *opaque, hwaddr addr,
++                                 uint64_t value, unsigned size,
++                                 MemTxAttrs attrs)
++{
++    ARMv7MState *s = opaque;
++
++    if (addr >= 0x10 && addr < 0xf0) {
++        return v7m_systick_write(s, addr - 0x10, value, size, attrs);
++    }
++    return memory_region_dispatch_write(
++        sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->nvic), 0), addr, value,
++        size_memop(size) | MO_LE, attrs);
++}
++
++static MemTxResult v7m_scs_read(void *opaque, hwaddr addr,
++                                uint64_t *data, unsigned size,
++                                MemTxAttrs attrs)
++{
++    ARMv7MState *s = opaque;
++
++    if (addr >= 0x10 && addr < 0xf0) {
++        return v7m_systick_read(s, addr - 0x10, data, size, attrs);
++    }
++    return memory_region_dispatch_read(
++        sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->nvic), 0), addr, data,
++        size_memop(size) | MO_LE, attrs);
++}
++
++static const MemoryRegionOps v7m_scs_ops = {
++    .read_with_attrs = v7m_scs_read,
++    .write_with_attrs = v7m_scs_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++};
++
++/*
+  * Unassigned portions of the PPB space are RAZ/WI for privileged
+  * accesses, and fault for non-privileged accesses.
+  */
+@@ -434,8 +476,7 @@
+     sysbus_connect_irq(sbd, 0,
+                        qdev_get_gpio_in(DEVICE(s->cpu), ARM_CPU_IRQ));
+ 
+-    memory_region_add_subregion(&s->container, 0xe000e000,
+-                                sysbus_mmio_get_region(sbd, 0));
++    /* kiln: the NVIC's region is reached through scsmem (below) */
+     if (arm_feature(&s->cpu->env, ARM_FEATURE_V8)) {
+         /* Create the NS alias region for the NVIC sysregs */
+         memory_region_init_io(&s->sysreg_ns_mem, OBJECT(s),
+@@ -499,8 +540,9 @@
+                           &v7m_systick_ops, s,
+                           "v7m_systick", 0xe0);
+ 
+-    memory_region_add_subregion_overlap(&s->container, 0xe000e010,
+-                                        &s->systickmem, 1);
++    memory_region_init_io(&s->scsmem, OBJECT(s), &v7m_scs_ops, s,
++                          "v7m_scs", 0x1000);
++    memory_region_add_subregion(&s->container, 0xe000e000, &s->scsmem);
+     if (arm_feature(&s->cpu->env, ARM_FEATURE_V8)) {
+         memory_region_init_io(&s->systick_ns_mem, OBJECT(s),
+                               &v7m_sysreg_ns_ops, &s->systickmem,

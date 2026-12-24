@@ -2672,6 +2672,8 @@ static void kiln_flsun_init(MachineState *machine, const Board *b)
     object_property_set_link(OBJECT(&armv7m), "memory", OBJECT(sys), &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(&armv7m), &error_fatal);
     memory_region_init_io(&dwt_mr, NULL, &dwt_ops, NULL, "flsun.dwt", 0x1000);
+    /* a clock read: no BQL (needs qemu patch 0013) */
+    memory_region_enable_lockless_io(&dwt_mr);
     memory_region_add_subregion_overlap(&armv7m.container, DWT_BASE, &dwt_mr, 0);
     if (getenv("KILN_IDLE_WFI") == NULL || strcmp(getenv("KILN_IDLE_WFI"), "0")) {
         memory_region_init_io(&systick_mr, NULL, &systick_ops, NULL, "flsun.systick", 0x10);

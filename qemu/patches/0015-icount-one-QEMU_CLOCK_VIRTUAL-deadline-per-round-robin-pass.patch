@@ -1,0 +1,58 @@
+From: DIEHARDave
+Subject: [PATCH] icount: one QEMU_CLOCK_VIRTUAL deadline per round-robin pass
+
+Each pass of the round-robin vCPU loop walked every timer list (taking
+each list's lock) for the virtual clock's deadline in
+icount_handle_deadline() and again in icount_get_limit() right after.
+When the first ran no timers, the budget now reuses its deadline. A
+timer armed in between by another thread kicks the vCPU, so a budget
+from that deadline only runs until the kick.
+
+---
+--- a/accel/tcg/tcg-accel-ops-icount.c
++++ b/accel/tcg/tcg-accel-ops-icount.c
+@@ -34,6 +34,16 @@
+ #include "tcg-accel-ops-icount.h"
+ #include "tcg-accel-ops-rr.h"
+ 
++/*
++ * kiln: the QEMU_CLOCK_VIRTUAL deadline icount_handle_deadline() found
++ * when it ran no timers, for the budget computed right after it (same
++ * rr loop pass, BQL held): saves walking every timer list twice. A timer
++ * armed in between by another thread kicks the vCPU, so a budget from a
++ * stale deadline only runs until that kick.
++ */
++static int64_t icount_saved_deadline;
++static bool icount_saved_deadline_valid;
++
+ static int64_t icount_get_limit(void)
+ {
+     int64_t deadline;
+@@ -43,8 +53,13 @@
+          * Include all the timers, because they may need an attention.
+          * Too long CPU execution may create unnecessary delay in UI.
+          */
+-        deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL,
+-                                              QEMU_TIMER_ATTR_ALL);
++        if (icount_saved_deadline_valid) {
++            icount_saved_deadline_valid = false;
++            deadline = icount_saved_deadline;
++        } else {
++            deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL,
++                                                  QEMU_TIMER_ATTR_ALL);
++        }
+         /* Check realtime timers, because they help with input processing */
+         deadline = qemu_soonest_timeout(deadline,
+                 qemu_clock_deadline_ns_all(QEMU_CLOCK_REALTIME,
+@@ -89,7 +104,11 @@
+      * (i.e., there is no checkpoint)
+      */
+     if (deadline == 0) {
++        icount_saved_deadline_valid = false;
+         icount_notify_aio_contexts();
++    } else {
++        icount_saved_deadline = deadline;
++        icount_saved_deadline_valid = true;
+     }
+ }
+ 

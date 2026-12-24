@@ -2761,6 +2761,8 @@ static void kiln_u1_init(MachineState *machine, const U1Board *b)
     object_property_set_link(OBJECT(&armv7m), "memory", OBJECT(sys), &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(&armv7m), &error_fatal);
     memory_region_init_io(&dwt_mr, NULL, &dwt_ops, NULL, "u1.dwt", 0x1000);
+    /* a clock read: no BQL (needs qemu patch 0013) */
+    memory_region_enable_lockless_io(&dwt_mr);
     memory_region_add_subregion_overlap(&armv7m.container, DWT_BASE, &dwt_mr, 0);
 
     static const KilnHostHooks hooks = { .level = gpio_set_input, .analog = analog_set,

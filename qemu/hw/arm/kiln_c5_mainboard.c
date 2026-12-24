@@ -1694,6 +1694,8 @@ static void kiln_c5_mainboard_init(MachineState *machine)
 
     /* DWT inside the core's private peripheral bus, over its RAZ/WI default */
     memory_region_init_io(&dwt_mr, NULL, &dwt_ops, NULL, "gd32h7.dwt", 0x1000);
+    /* a clock read: no BQL (needs qemu patch 0013) */
+    memory_region_enable_lockless_io(&dwt_mr);
     memory_region_add_subregion_overlap(&armv7m.container, DWT_BASE, &dwt_mr, 0);
 
     for (int p = 0; p < NPORTS; p++) {

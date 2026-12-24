@@ -1,0 +1,35 @@
+From: DIEHARDave
+Subject: [PATCH] accel/tcg: MMIO without the BQL for lockless_io regions
+
+memory_region_enable_lockless_io() lets a region be accessed without
+the BQL, and the physmem paths honor it, but TCG's MMIO load and store
+helpers took the BQL for every region. Skip it for lockless_io regions.
+
+The Kiln boards mark their DWT (CYCCNT, Klipper's clock: a read of the
+virtual clock, read many times per timer) lockless.
+
+---
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1983,6 +1983,10 @@
+     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+     mr = section->mr;
+ 
++    if (mr->lockless_io) {
++        return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
++                               type, ra, mr, mr_offset);
++    }
+     BQL_LOCK_GUARD();
+     return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
+                            type, ra, mr, mr_offset);
+@@ -2497,6 +2501,10 @@
+     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+     mr = section->mr;
+ 
++    if (mr->lockless_io) {
++        return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
++                               ra, mr, mr_offset);
++    }
+     BQL_LOCK_GUARD();
+     return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
+                            ra, mr, mr_offset);

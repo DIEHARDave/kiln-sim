@@ -1391,6 +1391,8 @@ static void kiln_n32_init(MachineState *machine, int which)
     object_property_set_link(OBJECT(&armv7m), "memory", OBJECT(sys), &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(&armv7m), &error_fatal);
     memory_region_init_io(&dwt_mr, NULL, &dwt_ops, NULL, "n32.dwt", 0x1000);
+    /* a clock read: no BQL (needs qemu patch 0013) */
+    memory_region_enable_lockless_io(&dwt_mr);
     memory_region_add_subregion_overlap(&armv7m.container, DWT_BASE, &dwt_mr, 0);
 
     for (int i = 0; i < HOTENDS; i++) {
