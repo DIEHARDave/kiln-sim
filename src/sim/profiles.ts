@@ -43,6 +43,11 @@ export interface PrinterProfile {
   // The maker's own system on a QEMU board (server/stock/), shown on the
   // Screen card through the DeltaKit Remote Screen: its name and version
   stock?: string;
+  // The maker's own screen program on the maker's stock system (a QEMU
+  // board beside the sim's Moonraker; the U1: server/u1stock/), shown on the
+  // Screen card with the stock firmware picked: its name, and where the
+  // page gets it
+  stockScreen?: { name: string; src: string };
   // A tool changer the simulation runs (T0-Tn): where each tool parks
   // (Klipper's xy_park_position), how far in front of its dock the head
   // lines up, and the speed it goes there at (mm/s)
@@ -218,6 +223,7 @@ export const PROFILES: PrinterProfile[] = [
     microsteps: 16,
     speedCap: 0,
     screen: { w: 480, h: 320 },
+    stockScreen: { name: 'Snapmaker 2.2.0', src: '/u1-stock-host/screen/' },
     // the build plate: 270 x 270 from 0 (Y goes on to the docks)
     bedCenter: [135, 135],
   },

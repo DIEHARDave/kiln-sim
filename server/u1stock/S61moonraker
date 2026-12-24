@@ -1,0 +1,22 @@
+#!/bin/sh
+# Kiln simulator: in place of Moonraker, the bridge to the host's Moonraker
+# (/oem/sim/moonraker-bridge.py).
+PIDFILE=/var/run/moonraker.pid
+case "$1" in
+    start|"")
+        mkdir -p /home/lava/printer_data/comms
+        start-stop-daemon -S -b -m -p $PIDFILE -x /bin/sh -- -c \
+            "exec /usr/bin/python3 /oem/sim/moonraker-bridge.py >>/oem/sim/bridge.log 2>&1"
+        echo "Starting the sim's Moonraker bridge: OK"
+        ;;
+    stop)
+        start-stop-daemon -K -p $PIDFILE
+        rm -f $PIDFILE
+        ;;
+    restart|reload)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+esac
+exit 0

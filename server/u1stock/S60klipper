@@ -1,0 +1,3 @@
+#!/bin/sh
+# Kiln simulator: klippy runs in the sim (the emulated U1), not here.
+exit 0

@@ -1,0 +1,58 @@
+# The U1's stock screen on a QEMU board
+
+With the stock firmware picked (`?printer=u1&build=stock`, emulated), the
+Screen card's **Stock** pill shows Snapmaker's own screen program (`gui`,
+LVGL, closed source, aarch64) running on Snapmaker's stock system. It
+drives this printer: its Moonraker and the emulated U1's klippy.
+
+```
+Snapmaker's firmware (U1_2.2.0.262_..._upgrade.bin, public download)
+  └─ rootfs.img (squashfs; PAXX's make extract, repacked xz: the kernel has no zstd)
+QEMU virt board (Cortex-A57, 2 cores, 1 GB) ── virtio-gpu 480x320 = /dev/dri/card0 (gui draws here)
+  kernel: PAXX's base-kernel   ── virtio multitouch = /dev/input/event0
+                                ── user network (eth0, DHCP): the bridge's way to the host
+                                ── disk.img (make-disk.sh): misc, oem, userdata
+gui ── moonraker.sock ── moonraker-bridge.py (in place of Moonraker) ── ws://10.0.2.2:<port>/websocket
+                                                                         = the sim's Moonraker (server/)
+screen.py (host) ── QMP screendump / input-send-event ── /u1-stock-host/screen/ ── iframe in the bezel
+```
+
+- Everything in the root file system is Snapmaker's. The sim's changes sit in
+  the overlay's upper layer on the oem partition (`/oem/.debug` keeps the
+  overlay across boots, as on a printer in debug mode):
+  - `/etc/init.d/S60klipper`: nothing (klippy runs in the sim);
+  - `/etc/init.d/S61moonraker`: starts the bridge instead of Moonraker;
+  - `/etc/network/interfaces.d/eth0`: DHCP on the virt board's network card.
+- `gui` talks to Moonraker only through `moonraker.sock` (JSON-RPC, each
+  message ending in ETX). The bridge turns each message into a websocket
+  message to the host's Moonraker, and back. `/oem/sim/moonraker` holds
+  host:port (the page's stack: 10.0.2.2:7125; the tests': 10.0.2.2:7225).
+- Touch: `gui` reads the panel's values as pixels (the real chsc6x reports
+  pixels), so screen.py sends pixels, not the 0-32767 QEMU scales to.
+- The firmware stays private: nothing from it is in this repository.
+
+## Setting it up (ai-apps)
+
+```
+mkdir -p /data/dev/u1-stock-sim && cd /data/dev/u1-stock-sim
+git clone --depth 1 https://github.com/paxx12/SnapmakerU1-Extended-Firmware.git paxx
+make -C paxx firmware extract          # stock firmware → paxx/tmp/extracted-<ver>/
+docker run --rm -v "$PWD":/w ubuntu:24.04 sh -c "apt-get -qq update && apt-get -qq install -y squashfs-tools && \
+  unsquashfs -q -d /tmp/r /w/paxx/tmp/extracted-2.2.0/rk-unpacked/rootfs.img && \
+  mksquashfs /tmp/r /w/rootfs-xz.img -comp xz -noappend -quiet && chown $(id -u):$(id -g) /w/rootfs-xz.img"
+truncate -s %4096 rootfs-xz.img && ln -sf rootfs-xz.img rootfs.img
+cp ~/src/kiln-sim-dev/server/u1stock/*.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now kiln-sim-u1stock kiln-sim-u1stock-screen
+```
+
+`run.sh` fetches the kernel on its first start and makes `disk.img`
+(`RESET=1` makes a fresh one: the first-boot wizard again). Ports: screen.py
+7480 (the tests' 7481, `KS_U1_STOCK_HOST`), guest ssh 127.0.0.1:7422 (stock
+has no ssh server; the serial console is `serial.sock`, its log `serial.log`).
+
+## Known
+
+- Snapmaker's klippy in the sim is 2.1.0; this gui is 2.2.0's. Homing, the
+  G-code console and the first-boot calibration's moves work across them.
+- The first boot runs Snapmaker's wizard (language, region, terms, account,
+  device calibration).

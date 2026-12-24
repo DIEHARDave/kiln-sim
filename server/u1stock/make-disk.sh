@@ -1,0 +1,29 @@
+#!/bin/bash
+# Kiln simulator: the stock U1's data disk (misc, oem, userdata, as PAXX's
+# scripts/dev/qemu.sh lays it out), with the sim's files on oem: the
+# overlay upper layer (/oem/.debug keeps it) that swaps klippy and
+# Moonraker for the bridge to the host's Moonraker, and DHCP on eth0.
+# usage: make-disk.sh <disk.img> [moonraker host:port]
+set -e
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DISK="$1"
+MR="${2:-10.0.2.2:7125}"
+[ -n "$DISK" ] || { echo "usage: $0 <disk.img> [host:port]"; exit 1; }
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/oem/sim" "$T/oem/overlay/upper/etc/init.d" "$T/oem/overlay/work" "$T/userdata"
+touch "$T/oem/.debug"
+cp "$HERE/oem/sim/moonraker-bridge.py" "$T/oem/sim/"
+echo "$MR" > "$T/oem/sim/moonraker"
+install -m 755 "$HERE/S60klipper" "$HERE/S61moonraker" "$T/oem/overlay/upper/etc/init.d/"
+# The virt board's network card (the bridge's way to the host): DHCP.
+mkdir -p "$T/oem/overlay/upper/etc/network/interfaces.d"
+printf 'auto eth0\niface eth0 inet dhcp\n' > "$T/oem/overlay/upper/etc/network/interfaces.d/eth0"
+rm -f "$DISK.tmp"
+truncate -s 2G "$DISK.tmp"
+parted "$DISK.tmp" --script mklabel gpt \
+    mkpart misc 2MiB 128MiB mkpart oem 128MiB 1024MiB mkpart userdata 1024MiB 2047MiB
+mkfs.ext4 -q -F -L oem -E offset=$((128 << 20)) -d "$T/oem" "$DISK.tmp" $((896 * 1024))
+mkfs.ext4 -q -F -L userdata -E offset=$((1024 << 20)) -d "$T/userdata" "$DISK.tmp" $((1023 * 1024))
+mv "$DISK.tmp" "$DISK"
+echo "made $DISK (Moonraker $MR)"

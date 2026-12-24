@@ -168,8 +168,12 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
 5. **Moonraker and the screen:**
    - u1-moonraker in server/ (its own compose services);
    - PAXX: the HelixScreen homeserver with the snapmaker-u1 target;
-   - Stock: Snapmaker's `gui` only runs on an aarch64 host, so later it
-     needs a stock-host QEMU like the T1's (server/stock/).
+   - Stock: DONE 2026-12-24. Snapmaker's `gui` (stock 2.2.0) runs on
+     Snapmaker's own root file system on a QEMU virt board (server/u1stock/,
+     PAXX's kernel and boot line). Its Moonraker socket is a bridge to the
+     sim's Moonraker, so it drives the emulated U1: the first-boot wizard's
+     device calibration homes, probes and changes tools on it. The Stock
+     pill shows it (screen.py: QMP screendump and multitouch, as pixels).
 6. **3D view** from the user's U1 photos (as the T1 and V400 were).
 7. **Peripherals:**
    - the feeders and RFID: DONE 2026-12-23. The Peripherals card has a row

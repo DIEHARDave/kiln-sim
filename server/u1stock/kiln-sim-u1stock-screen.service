@@ -1,0 +1,12 @@
+[Unit]
+Description=kiln-sim U1 stock screen (screen.py: the guest's panel over QMP)
+After=kiln-sim-u1stock.service
+BindsTo=kiln-sim-u1stock.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/src/kiln-sim-dev/server/u1stock/screen.py /data/dev/u1-stock-sim/screen-qmp.sock 7480
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=kiln-sim-u1stock.service

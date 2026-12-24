@@ -60,6 +60,15 @@ const server = {
       proxy.on('proxyRes', (r) => { Object.assign(r.headers, isolation); });
     },
   },
+  // the U1's stock system (server/u1stock/): Snapmaker's screen, through
+  // screen.py at /u1-stock-host/screen/
+  '/u1-stock-host/': {
+    target: `http://127.0.0.1:${port('KS_U1_STOCK_HOST', 7480)}`,
+    rewrite: (p: string) => p.replace(/^\/u1-stock-host/, ''),
+    configure: (proxy: { on(e: 'proxyRes', f: (r: { headers: Record<string, string> }) => void): void }) => {
+      proxy.on('proxyRes', (r) => { Object.assign(r.headers, isolation); });
+    },
+  },
   // its own Moonraker (the stock firmware's): the page follows it with the
   // maker's firmware picked (src/emu/stockprinter.ts)
   '/stock-moonraker/': { target: `http://127.0.0.1:${port('KS_STOCK_MOONRAKER', 7325)}`, ws: true, rewrite: (p: string) => p.replace(/^\/stock-moonraker/, '') },

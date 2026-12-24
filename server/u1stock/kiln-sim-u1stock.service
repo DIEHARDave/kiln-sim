@@ -1,0 +1,12 @@
+[Unit]
+Description=kiln-sim U1 stock system (Snapmaker's gui on a QEMU virt board)
+After=network-online.target
+
+[Service]
+Environment=U1S_DIR=/data/dev/u1-stock-sim
+Environment=U1S_MOONRAKER=10.0.2.2:7125
+ExecStart=%h/src/kiln-sim-dev/server/u1stock/run.sh
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -246,6 +246,8 @@ const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsun
 // the board runs its maker's own klippy (the U1: Snapmaker's), no Kiln OS build
 const makerKlippy = !!boardProfile?.board?.bundle;
 const hasStock = !!profile.stock || makerKlippy;
+// the maker's system, by name (its screen's, where only that runs here)
+const stockName = profile.stock ?? profile.stockScreen?.name ?? 'stock';
 // the maker's firmware with PAXX's Extended Firmware over it (the U1)
 const hasPaxx = !!boardProfile?.board?.paxxBundle;
 const osBuild: OsBuild = (() => {
@@ -283,13 +285,15 @@ let stockFrame: HTMLIFrameElement | null = null;
 let boardFrame: HTMLImageElement | null = null;
 let stockReady = false;
 let remoteUp = false;
-const STOCK_SCREEN = '/stock-host/screen/';
+// (the U1: Snapmaker's gui on its stock system, server/u1stock/, its
+// screen.py page; the sim's screen while that isn't up)
+const STOCK_SCREEN = profile.stockScreen?.src ?? '/stock-host/screen/';
 const BOARD_SCREEN = '/stock-media/screen.png';
 const screenNote = document.querySelector('.screen-note') as HTMLElement;
 const SIM_NOTE = screenNote.textContent ?? '';
 function showScreen(): void {
   const helix = serverMode && helixUp && screenView === 'helix';
-  const stock = stockReady && screenView === 'stock';
+  const stock = stockReady && screenView === 'stock' && (remoteUp || !profile.stockScreen);
   panelSize = helix || stock ? profile.screen : { w: 800, h: 480 };
   screenHost.style.display = helix || stock ? 'none' : '';
   const bezel = screenHost.parentElement as HTMLElement;
@@ -327,11 +331,14 @@ function showScreen(): void {
   } else if (stock && !remoteUp) {
     boardFrame = showBoard(bezel);
     screenNote.textContent = "The board's own display (QEMU's framebuffer, server/stock/): booting, the Kiln OS installer, "
-      + `recovery, whatever runs on it. To watch only: touch comes with ${profile.stock}'s Remote Screen once its system is up.`;
+      + `recovery, whatever runs on it. To watch only: touch comes with ${stockName}'s Remote Screen once its system is up.`;
   } else if (stock) {
-    stockFrame = frame(stockFrame, `${profile.stock} screen`, STOCK_SCREEN);
-    screenNote.textContent = `${profile.stock}, the printer's own system, running on a QEMU board (server/stock/) `
-      + "with the maker's firmware on the emulated mainboard, seen and touched through the DeltaKit Remote Screen. ";
+    stockFrame = frame(stockFrame, `${stockName} screen`, STOCK_SCREEN);
+    screenNote.textContent = profile.stockScreen
+      ? `${stockName}'s own screen program (gui), on the maker's stock system on a QEMU board (server/u1stock/), `
+        + "talking to this printer's Moonraker and klippy, seen and touched from here. "
+      : `${stockName}, the printer's own system, running on a QEMU board (server/stock/) `
+        + "with the maker's firmware on the emulated mainboard, seen and touched through the DeltaKit Remote Screen. ";
     screenNote.append(openLink(STOCK_SCREEN), '.');
   } else {
     screenNote.textContent = SIM_NOTE;
@@ -339,7 +346,7 @@ function showScreen(): void {
   bezel.style.width = `${panelSize.w + 32}px`;
   bezel.style.height = `${panelSize.h + 32}px`;
   screenCard.setStatus(helix ? (osBuild === 'paxx' ? 'HelixScreen, PAXX' : `HelixScreen, Kiln OS ${kilnBuild === 'dev' ? 'Dev' : 'Release'}`)
-    : stock ? `${profile.stock} (stock)` : "The sim's screen");
+    : stock ? `${stockName} (stock)` : "The sim's screen");
 }
 const screenSeg = (() => {
   // Sim screen | HelixScreen | Stock, in the Screen card's header; each
@@ -363,7 +370,7 @@ function showBoard(bezel: HTMLElement): HTMLImageElement {
   if (!img) {
     img = document.createElement('img');
     img.className = 'helix-frame board-frame';
-    img.alt = `${profile.stock}: the board's display`;
+    img.alt = `${stockName}: the board's display`;
     // fetched (a request cut off after 5 s: one can hang while the board restarts)
     const el = img;
     const next = async (): Promise<void> => {
@@ -393,7 +400,7 @@ function showBoard(bezel: HTMLElement): HTMLImageElement {
 // always there, the Remote Screen when its system answers, else the
 // board's display (checked every 3 s: it comes and goes as the board
 // reboots)
-if (profile.stock && osBuild === 'stock') {
+if ((profile.stock || profile.stockScreen) && osBuild === 'stock') {
   stockReady = true;
   (screenSeg.querySelector('[data-v="stock"]') as HTMLElement).hidden = false;
   screenSeg.hidden = false;
@@ -604,7 +611,7 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
           const v = btn.dataset.v as KilnBuild | 'stock';
           if (v === 'stock') {
             btn.disabled = !hasStock;
-            btn.title = hasStock ? `The ${profile.name}'s own firmware, without Kiln OS: ${profile.stock}, with its screen`
+            btn.title = hasStock ? `The ${profile.name}'s own firmware, without Kiln OS: ${stockName}, with its screen`
               : `The ${profile.name}'s own firmware isn't emulated here`;
             continue;
           }
@@ -617,7 +624,7 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
         note.textContent = (((BUILDS_OF[profile.id] ?? []).includes('release')
           ? `Kiln OS's latest release (${name('release')}) or the development branch (${name('dev')}): its config, extras and HelixScreen`
           : `No Kiln OS release has the ${profile.name} yet: the development branch (${name('dev')})`)
-          + (hasStock ? `, or the maker's own firmware (${profile.stock}) with its screen` : '')
+          + (hasStock ? `, or the maker's own firmware (${stockName}) with its screen` : '')
           + '. Changing it restarts the printer');
       });
   }
