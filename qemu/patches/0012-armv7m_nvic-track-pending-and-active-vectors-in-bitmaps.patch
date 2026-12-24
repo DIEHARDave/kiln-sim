@@ -1,0 +1,238 @@
+From: DIEHARDave
+Subject: [PATCH] armv7m_nvic: track pending and active vectors in bitmaps
+
+Every interrupt change (pend, acknowledge, return) recomputed
+vectpending and exception_prio by scanning all num_irq vectors, and an
+exception return counted active vectors the same way for RETTOBASE.
+With a busy main board (stepper timers and GPIO interrupts during fast
+XY moves) those scans were 12% + 2% of QEMU's time.
+
+Keep a bitmap of the pending and of the active vectors[] entries, and
+for a CPU without the Security extension walk only the set bits. Ties
+still go to the lowest vector number (ascending walk, strict "<").
+The maps follow nvic_update_pending_state(), acknowledge and complete,
+and are rebuilt after SHCSR writes, on reset and on post_load; they are
+not migrated. Define KILN_NVIC_CHECK to compare every recompute against
+the full scan (abort on a mismatch).
+
+CPUs with the Security extension keep the original scans.
+
+---
+diff --git a/hw/intc/armv7m_nvic.c b/hw/intc/armv7m_nvic.c
+index a7651f8..b8dbbe5 100644
+--- a/hw/intc/armv7m_nvic.c
++++ b/hw/intc/armv7m_nvic.c
+@@ -102,11 +102,63 @@ static int nvic_pending_prio(NVICState *s)
+  * above is the one from the v8M ARM ARM and is also in line
+  * with the behaviour documented for the Cortex-M3.
+  */
++static inline void nvic_kiln_sync(NVICState *s, int irq)
++{
++    uint64_t bit = 1ULL << (irq & 63);
++    int w = irq >> 6;
++
++    if (s->vectors[irq].pending) {
++        s->kiln_pendmap[w] |= bit;
++    } else {
++        s->kiln_pendmap[w] &= ~bit;
++    }
++    if (s->vectors[irq].active) {
++        s->kiln_actmap[w] |= bit;
++    } else {
++        s->kiln_actmap[w] &= ~bit;
++    }
++}
++
++static inline void nvic_kiln_rebuild_one(NVICState *s, VecInfo *vec)
++{
++    if (vec >= s->vectors && vec < s->vectors + NVIC_MAX_VECTORS) {
++        nvic_kiln_sync(s, vec - s->vectors);
++    }
++}
++
++static void nvic_kiln_rebuild(NVICState *s)
++{
++    int irq;
++
++    memset(s->kiln_pendmap, 0, sizeof(s->kiln_pendmap));
++    memset(s->kiln_actmap, 0, sizeof(s->kiln_actmap));
++    for (irq = 1; irq < s->num_irq; irq++) {
++        nvic_kiln_sync(s, irq);
++    }
++}
++
++static inline int nvic_kiln_words(NVICState *s)
++{
++    return (s->num_irq + 63) >> 6;
++}
++
+ static bool nvic_rettobase(NVICState *s)
+ {
+     int irq, nhand = 0;
+     bool check_sec = arm_feature(&s->cpu->env, ARM_FEATURE_M_SECURITY);
+ 
++    if (!check_sec) {
++        int w, n = nvic_kiln_words(s);
++
++        for (w = 0; w < n; w++) {
++            nhand += ctpop64(s->kiln_actmap[w]);
++            if (nhand >= 2) {
++                return 0;
++            }
++        }
++        return 1;
++    }
++
+     for (irq = ARMV7M_EXCP_RESET; irq < s->num_irq; irq++) {
+         if (s->vectors[irq].active ||
+             (check_sec && irq < NVIC_INTERNAL_VECTORS &&
+@@ -232,6 +284,9 @@ static void nvic_update_pending_state(NVICState *s, VecInfo *vec,
+ {
+     uint8_t prev_pending_val = vec->pending;
+     vec->pending = next_pending_val;
++    if (vec == &s->vectors[irq]) {
++        nvic_kiln_sync(s, irq);
++    }
+ 
+     /* Check for 0->1 transition on interrupts (>= NVIC_FIRST_IRQ) only */
+     if (!prev_pending_val && next_pending_val && irq >= NVIC_FIRST_IRQ) {
+@@ -329,15 +384,33 @@ static void nvic_recompute_state(NVICState *s)
+         return;
+     }
+ 
+-    for (i = 1; i < s->num_irq; i++) {
+-        VecInfo *vec = &s->vectors[i];
++    /*
++     * kiln: walk only the pending and active vectors. Ascending order and
++     * strict "<" keep the lowest-numbered vector on a priority tie, as the
++     * full scan did.
++     */
++    for (i = 0; i < nvic_kiln_words(s); i++) {
++        uint64_t m = s->kiln_pendmap[i];
+ 
+-        if (vec->enabled && vec->pending && vec->prio < pend_prio) {
+-            pend_prio = vec->prio;
+-            pend_irq = i;
++        while (m) {
++            int n = (i << 6) + ctz64(m);
++            VecInfo *vec = &s->vectors[n];
++
++            m &= m - 1;
++            if (n >= 1 && vec->enabled && vec->prio < pend_prio) {
++                pend_prio = vec->prio;
++                pend_irq = n;
++            }
+         }
+-        if (vec->active && vec->prio < active_prio) {
+-            active_prio = vec->prio;
++        m = s->kiln_actmap[i];
++        while (m) {
++            int n = (i << 6) + ctz64(m);
++            VecInfo *vec = &s->vectors[n];
++
++            m &= m - 1;
++            if (n >= 1 && vec->prio < active_prio) {
++                active_prio = vec->prio;
++            }
+         }
+     }
+ 
+@@ -349,6 +422,34 @@ static void nvic_recompute_state(NVICState *s)
+         pend_prio &= nvic_gprio_mask(s, false);
+     }
+ 
++#ifdef KILN_NVIC_CHECK
++    {
++        int cp = NVIC_NOEXC_PRIO, ca = NVIC_NOEXC_PRIO, ci = 0, j;
++
++        for (j = 1; j < s->num_irq; j++) {
++            VecInfo *v = &s->vectors[j];
++            if (v->enabled && v->pending && v->prio < cp) {
++                cp = v->prio;
++                ci = j;
++            }
++            if (v->active && v->prio < ca) {
++                ca = v->prio;
++            }
++        }
++        if (ca > 0) {
++            ca &= nvic_gprio_mask(s, false);
++        }
++        if (cp > 0) {
++            cp &= nvic_gprio_mask(s, false);
++        }
++        if (ci != pend_irq || cp != pend_prio || ca != active_prio) {
++            fprintf(stderr, "kiln nvic mismatch: pend %d/%d prio %d/%d "
++                    "act %d/%d\n", pend_irq, ci, pend_prio, cp,
++                    active_prio, ca);
++            abort();
++        }
++    }
++#endif
+     s->vectpending = pend_irq;
+     s->vectpending_prio = pend_prio;
+     s->exception_prio = active_prio;
+@@ -814,6 +915,9 @@ void armv7m_nvic_acknowledge_irq(NVICState *s)
+ 
+     vec->active = 1;
+     nvic_update_pending_state(s, vec, pending, 0);
++    if (vec == &s->vectors[pending]) {
++        nvic_kiln_sync(s, pending);
++    }
+ 
+     write_v7m_exception(env, s->vectpending);
+ 
+@@ -923,6 +1027,8 @@ int armv7m_nvic_complete_irq(NVICState *s, int irq, bool secure)
+         assert(irq >= NVIC_FIRST_IRQ);
+         nvic_update_pending_state(s, vec, irq, 1);
+     }
++    /* vec may be NMI/HardFault rather than irq (v8M forced deactivate) */
++    nvic_kiln_rebuild_one(s, vec);
+ 
+     nvic_irq_update(s);
+ 
+@@ -1820,6 +1926,7 @@ static void nvic_writel(NVICState *s, uint32_t offset, uint32_t value,
+ 
+         /* TODO: this is RAZ/WI from NS if DEMCR.SDME is set */
+         s->vectors[ARMV7M_EXCP_DEBUG].active = (value & (1 << 8)) != 0;
++        nvic_kiln_rebuild(s);
+         nvic_irq_update(s);
+         break;
+     case 0xd2c: /* Hard Fault Status.  */
+@@ -2533,6 +2640,7 @@ static int nvic_post_load(void *opaque, int version_id)
+         }
+     }
+ 
++    nvic_kiln_rebuild(s);
+     nvic_recompute_state(s);
+ 
+     return 0;
+@@ -2630,6 +2738,8 @@ static void armv7m_nvic_reset(DeviceState *dev)
+ 
+     memset(s->vectors, 0, sizeof(s->vectors));
+     memset(s->sec_vectors, 0, sizeof(s->sec_vectors));
++    memset(s->kiln_pendmap, 0, sizeof(s->kiln_pendmap));
++    memset(s->kiln_actmap, 0, sizeof(s->kiln_actmap));
+     s->prigroup[M_REG_NS] = 0;
+     s->prigroup[M_REG_S] = 0;
+ 
+diff --git a/include/hw/intc/armv7m_nvic.h b/include/hw/intc/armv7m_nvic.h
+index e699546..06a4dfc 100644
+--- a/include/hw/intc/armv7m_nvic.h
++++ b/include/hw/intc/armv7m_nvic.h
+@@ -75,6 +75,15 @@ struct NVICState {
+     bool vectpending_is_s_banked;
+     int exception_prio; /* group prio of the highest prio active exception */
+     int vectpending_prio; /* group prio of the exception in vectpending */
++    /*
++     * kiln: bitmaps of vectors[] entries that are pending / active, so a
++     * CPU without the Security extension can recompute vectpending,
++     * exception_prio and RETTOBASE from the set bits instead of scanning
++     * every vector on each interrupt change. Not migrated: rebuilt from
++     * vectors[] on reset and post_load.
++     */
++    uint64_t kiln_pendmap[(NVIC_MAX_VECTORS + 63) / 64];
++    uint64_t kiln_actmap[(NVIC_MAX_VECTORS + 63) / 64];
+ 
+     MemoryRegion sysregmem;
+ 
