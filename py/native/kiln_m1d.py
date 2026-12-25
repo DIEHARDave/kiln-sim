@@ -1,0 +1,402 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Kiln simulator, the Sovol M1D on native boards (kiln_native.py --m1d):
+# what is between its six boards (qemu/hw/arm/kiln_m1d.c).
+#
+#  - CanLink: the CAN bus that joins them, and Linux's end of the USB-to-CAN
+#    bridge (can0): klippy's CAN sockets. The boards' byte rings carry
+#    frames laid out as struct can_frame, byte 5 naming the wire.
+#  - can_module(): python-can, the little serialhdl uses of it.
+#  - M1dWorld: the printer around the boards: the axes and their switches,
+#    the bed under the eddy coil, the nozzle docks and the changer's lock,
+#    the feeder's filaments.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import bisect, json, logging, math, os, socket, struct, threading, types
+
+FRAME = struct.Struct('<IBBBB8s')
+FRAME_SIZE = 16
+WIRE_CAN, WIRE_USB = 0, 1
+CAN_EFF_FLAG, CAN_ERR_FLAG = 0x80000000, 0x20000000
+
+
+######################################################################
+# The bus
+######################################################################
+
+class CanError(Exception):
+    pass
+
+
+class Message:
+    def __init__(self, arbitration_id=0, data=None, is_extended_id=True,
+                 dlc=None, **kw):
+        self.arbitration_id = arbitration_id
+        self.data = bytearray(data or b'')
+        self.is_extended_id = is_extended_id
+        self.dlc = len(self.data) if dlc is None else dlc
+
+
+class CanSocket:
+    """One of klippy's sockets on can0"""
+
+    def __init__(self, link, filters):
+        self.link = link
+        self.filters = [(f['can_id'], f['can_mask']) for f in filters or []]
+        self.ours, self.theirs = socket.socketpair(socket.AF_UNIX,
+                                                   socket.SOCK_SEQPACKET)
+        for s in (self.ours, self.theirs):
+            s.setblocking(False)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 21)
+        self.waiting = []
+        link.sockets.append(self)
+
+    def fileno(self):
+        return self.theirs.fileno()
+
+    def send(self, msg, timeout=None):
+        can_id = msg.arbitration_id | (CAN_EFF_FLAG if msg.is_extended_id else 0)
+        self.theirs.send(FRAME.pack(can_id, len(msg.data), 0, 0, 0, bytes(msg.data)))
+
+    def shutdown(self):
+        if self in self.link.sockets:
+            self.link.sockets.remove(self)
+            self.ours.close()
+            self.theirs.close()
+    close = shutdown
+
+    def wants(self, can_id):
+        return not self.filters or any((can_id ^ i) & m == 0 for i, m in self.filters)
+
+    def deliver(self, frame):
+        # a full socket keeps the frames in order for the next run
+        self.waiting.append(frame)
+        self.flush()
+
+    def flush(self):
+        while self.waiting:
+            try:
+                self.ours.send(self.waiting[0])
+            except BlockingIOError:
+                return
+            self.waiting.pop(0)
+
+
+class CanLink:
+    """The boards' CAN bus, and the bridge board's USB cable to can0"""
+
+    def __init__(self, boards, bridge):
+        self.boards = boards
+        self.bridge = bridge
+        self.sockets = []
+        self.into = {b: b'' for b in boards}    # frames their rings had no room for
+        self.frames = {b.name: 0 for b in boards}
+
+    def _put(self, board, data):
+        data = self.into[board] + data
+        n = board.write_rx(data) if data else 0
+        self.into[board] = data[n:]
+
+    def before(self):
+        # klippy's frames out to the bridge, before the boards run
+        out = []
+        for s in self.sockets:
+            s.flush()
+            while True:
+                try:
+                    f = s.ours.recv(FRAME_SIZE)
+                except BlockingIOError:
+                    break
+                if len(f) != FRAME_SIZE:
+                    break
+                out.append(f[:5] + bytes([WIRE_USB, 0, 0]) + f[8:])
+        for b in self.boards:
+            self._put(b, b''.join(out) if b is self.bridge else b'')
+
+    def after(self):
+        # the boards' frames to the others and to klippy; True: klippy has some
+        to_klippy = False
+        for b in self.boards:
+            if not b.tx_pending():
+                continue
+            data = b.read_tx()
+            self.frames[b.name] += len(data) // FRAME_SIZE
+            bus = []
+            for i in range(0, len(data), FRAME_SIZE):
+                f = data[i:i + FRAME_SIZE]
+                if f[5] == WIRE_CAN:
+                    bus.append(f)
+                    continue
+                f = f[:5] + b'\0\0\0' + f[8:]
+                can_id = struct.unpack_from('<I', f)[0]
+                for s in self.sockets:
+                    if s.wants(can_id):
+                        s.deliver(f)
+                        to_klippy = True
+            if bus:
+                bus = b''.join(bus)
+                for other in self.boards:
+                    if other is not b:
+                        self._put(other, bus)
+        return to_klippy
+
+
+def can_module(link):
+    def bus(channel=None, can_filters=None, bustype=None, interface=None, **kw):
+        if channel != 'can0':
+            raise OSError(19, 'No such device')
+        return CanSocket(link, can_filters)
+    m = types.ModuleType('can')
+    m.CanError, m.Message = CanError, Message
+    m.interface = types.SimpleNamespace(Bus=bus)
+    return m
+
+
+######################################################################
+# The printer
+######################################################################
+
+EV_POSITION = 20
+IN_GPIO_LEVEL, IN_VALUE = 0x81, 0x84
+IV_MOTOR, IV_EDDY, IV_AMBIENT = 0, 1, 2
+
+# the motors as the boards number them (kiln_m1d.c MotorDef)
+MOTORS = {
+    'main': ('x', 'x1', 'y', 'y1', 'z', 'z1', 'z2', 'z3'),
+    't0': ('e0', 'lift'),
+    'flex': ('e1',),
+    'feed': ('selector', 'feed'),
+}
+
+
+def pin(name):
+    return ord(name[0]) - ord('A'), int(name[1:])
+
+
+# The eddy coil's frequency over the bed (mm between the nozzle and the
+# bed, Hz): the curve a real M1D's factory calibration stored
+EDDY = [(0.05, 5875026.972), (0.25, 5863313.709), (0.45, 5852328.874),
+        (0.65, 5842380.189), (0.85, 5833549.542), (1.05, 5825512.171),
+        (1.25, 5818341.810), (1.45, 5811964.365), (1.65, 5806073.838),
+        (1.85, 5800703.809), (2.05, 5795926.415), (2.25, 5791566.407),
+        (2.45, 5787669.520), (2.65, 5784054.884), (2.85, 5780753.374),
+        (3.05, 5777745.881), (3.25, 5775024.705), (3.45, 5772498.817),
+        (3.65, 5770188.819), (3.85, 5768058.137), (4.05, 5766205.325)]
+EDDY_SLOPE0 = (EDDY[1][1] - EDDY[0][1]) / (EDDY[1][0] - EDDY[0][0])
+EDDY_TAIL_MM = 2.4      # past the calibration: on towards a coil in free air
+EDDY_TAIL_HZ = ((EDDY[-3][1] - EDDY[-1][1]) / (EDDY[-1][0] - EDDY[-3][0])
+                * EDDY_TAIL_MM)
+
+
+def eddy_hz(gap):
+    if gap <= EDDY[0][0]:
+        return EDDY[0][1] + (gap - EDDY[0][0]) * EDDY_SLOPE0
+    if gap >= EDDY[-1][0]:
+        return EDDY[-1][1] - EDDY_TAIL_HZ * (1 - math.exp((EDDY[-1][0] - gap)
+                                                          / EDDY_TAIL_MM))
+    i = bisect.bisect_right(EDDY, (gap, 0.)) or 1
+    (a, fa), (b, fb) = EDDY[i - 1], EDDY[i]
+    return fa + (fb - fa) * (gap - a) / (b - a)
+
+
+# The nozzle docks (the changer's X; its Y when parked in one). At 353 the
+# empty place where the lock is worked without a nozzle.
+DOCK_X = (55.5, 97.5, 139.5, 181.5, 223.5, 265.5)
+DOCK_FREE_X = 353.0
+DOCK_Y = 357.25
+DOCK_DEPTH = 3.0        # the nozzle leaves its dock (and the lock its key) here
+DOCK_PINS = ('D2', 'D1', 'D0', 'C12', 'C11', 'C10')
+# The lock: a key in the dock turns it as the extruder runs
+LOCK_TURN = 3.0         # mm of extruder from stop to stop
+LOCK_AT = 2.2
+
+# The feeder: its channels' switches and motion sensors
+FEED_SWITCH = ('B10', 'B0', 'A6', 'A4', 'A1', 'C14')
+FEED_MOTION = ('B11', 'B1', 'A7', 'A5', 'A3', 'C15')
+CHANNEL_MM = 10.0
+PULSE_MM = 4.5
+FEED_GEAR = 30.0        # from the switch to the feed gear
+# from the switch to the toolhead's: what Sovol unloads by, less some
+TUBE_MM = (1250.0, 1150.0, 1100.0, 1050.0, 1000.0, 950.0)
+HEAD_GEAR = 25.0        # from the toolhead's switch to its extruder gear
+
+
+class M1dWorld:
+    def __init__(self, boards, keep=None):
+        self.b = {b.name: b for b in boards}
+        self.keep = keep
+        self.lock = threading.Lock()
+        self.pos = {}
+        self.levels = {}
+        self.hz = None
+        # the T0 nozzle's height over the bed at the lift's working -2.6
+        self.lift_work = -2.6
+        self.bed = 0.0              # the plate over the frame's zero
+        # the docks and the changer
+        self.docked = [True] * 6
+        self.head = None            # the nozzle on the head (0-5)
+        self.at = None              # the dock the head is in (6: the free place)
+        self.turn = 0.0
+        # filament: how far each is in (mm from the switch), None: out
+        self.lanes = [FEED_GEAR + 1.0] * 6
+        self.spool0 = True
+        self.wheel = [0.0] * 6
+        self.dirty = True
+        self.load()
+
+    # klippy.worker.ts-shaped controls ---------------------------------
+    def load(self):
+        try:
+            with open(self.keep) as f:
+                kept = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return
+        self.docked = [bool(d) for d in kept['docked']]
+        self.head, self.turn = kept['head'], kept['turn']
+        self.lanes, self.spool0 = kept['lanes'], kept['spool0']
+
+    def save(self):
+        if not self.keep:
+            return
+        with open(self.keep + '.tmp', 'w') as f:
+            json.dump({'docked': self.docked, 'head': self.head, 'turn': self.turn,
+                       'lanes': self.lanes, 'spool0': self.spool0}, f)
+        os.replace(self.keep + '.tmp', self.keep)
+
+    def set(self, msg):
+        # {"lane": 0 (T0's spool) or 1-6, "in": bool}: filament put in or
+        # pulled out; {"dock": 1-6, "in": bool}: a nozzle put in or taken out
+        with self.lock:
+            on = bool(msg.get('in', True))
+            if 'lane' in msg:
+                n = int(msg['lane'])
+                if n == 0:
+                    self.spool0 = on
+                elif 1 <= n <= 6:
+                    self.lanes[n - 1] = FEED_GEAR + 1.0 if on else None
+            if 'dock' in msg and 1 <= int(msg['dock']) <= 6:
+                self.docked[int(msg['dock']) - 1] = on
+            self.dirty = True
+            self.save()
+
+    def state(self):
+        return {'pos': {k: round(v, 4) for k, v in self.pos.items()},
+                'docked': self.docked, 'head': None if self.head is None else self.head + 1,
+                'locked': self.turn >= LOCK_AT, 'lanes': self.lanes, 'spool0': self.spool0,
+                'eddy_hz': self.hz}
+
+    # the boards ----------------------------------------------------------
+    def level(self, board, name, on):
+        key = (board, name)
+        if self.levels.get(key) == on:
+            return
+        port, n = pin(name)
+        if self.b[board].input(IN_GPIO_LEVEL, port, n, 1 if on else 0):
+            self.levels[key] = on
+
+    def update(self):
+        moved = {}
+        for name, names in MOTORS.items():
+            for _, typ, _, index, value in self.b[name].read_events():
+                if typ == EV_POSITION and index < len(names):
+                    v = struct.unpack('<f', struct.pack('<I', value))[0]
+                    m = names[index]
+                    if m in self.pos:
+                        moved[m] = moved.get(m, 0.0) + v - self.pos[m]
+                    else:
+                        moved[m] = 0.0
+                    self.pos[m] = v
+        if not moved and not self.dirty:
+            return
+        with self.lock:
+            self.dirty = False
+            self._step(moved)
+
+    def _step(self, moved):
+        p = self.pos
+        if len(p) < 13:
+            self.dirty = True       # not every board is up yet
+            return
+        self.level('t0', 'C15', p['x'] <= -8.9)
+        self.level('flex', 'B1', p['x1'] >= 368.4)
+        self.level('mcu', 'A4', p['y'] <= 0.0)
+        self.level('t0', 'A10', p['lift'] >= 0.0)
+        self.level('feed', 'B12', p['selector'] <= 0.0)
+        self._eddy()
+        self._changer(moved.get('e1', 0.0))
+        self._filament(moved.get('e1', 0.0), moved.get('feed', 0.0))
+
+    def _z(self, x, y):
+        # the gantry's height at x, y, on its four motors ([quad_gantry_level]
+        # gantry_corners: z front left, z1 back left, z2 back right, z3
+        # front right)
+        p = self.pos
+        u, v = (x + 60.0) / 470.0, (y + 10.0) / 430.0
+        left = p['z'] + (p['z1'] - p['z']) * v
+        right = p['z3'] + (p['z2'] - p['z3']) * v
+        return left + (right - left) * u
+
+    def nozzle_gap(self):
+        p = self.pos
+        return (self._z(p['x'], p['y']) + p['lift'] - self.lift_work - self.bed)
+
+    def _eddy(self):
+        # the coil rides on the T0 nozzle's lift: once the nozzle is on the
+        # plate, it comes no closer
+        hz = eddy_hz(max(0.0, self.nozzle_gap()))
+        if self.hz is None or abs(hz - self.hz) >= 0.5:
+            if self.b['t0'].input(IN_VALUE, IV_EDDY, 0,
+                                  struct.unpack('<I', struct.pack('<f', hz))[0]):
+                self.hz = hz
+
+    def _changer(self, e):
+        p = self.pos
+        x, y = p['x1'], p['y']
+        at = None
+        if y >= DOCK_Y - DOCK_DEPTH:
+            for i, dx in enumerate(DOCK_X + (DOCK_FREE_X,)):
+                if abs(x - dx) < 2.0:
+                    at = i
+        if at is not None:
+            self.turn = min(LOCK_TURN, max(0.0, self.turn + e))
+            if self.at is None and at < 6 and self.head is not None:
+                # the head brings its nozzle: into the dock
+                if self.docked[at]:
+                    logging.warning("kiln: m1d: T%d brought to dock %d, which has"
+                                    " its nozzle", self.head + 1, at + 1)
+                else:
+                    self.docked[at] = True
+                    self.head = None
+        elif self.at is not None:
+            # out of the dock: a locked head takes the nozzle along
+            if self.at < 6 and self.turn >= LOCK_AT and self.docked[self.at]:
+                self.docked[self.at] = False
+                self.head = self.at
+                logging.info("kiln: m1d: nozzle T%d on the head", self.at + 1)
+            self.save()
+        self.at = at
+        self.level('flex', 'C14', self.turn >= LOCK_AT)
+        for i, name in enumerate(DOCK_PINS):
+            self.level('nozzle', name, self.docked[i])
+
+    def _filament(self, e, feed):
+        channel = round(self.pos['selector'] / CHANNEL_MM)
+        if abs(self.pos['selector'] - channel * CHANNEL_MM) > 2.0:
+            channel = None
+        at_head = False
+        for i, tip in enumerate(self.lanes):
+            if tip is not None and (feed or e):
+                gears = []
+                if i == channel and tip >= FEED_GEAR:
+                    gears.append(feed)
+                if tip >= TUBE_MM[i] + HEAD_GEAR:
+                    # the toolhead's extruder holds it: the feed gear slips
+                    gears = [e]
+                d = gears[0] if gears else 0.0
+                if d:
+                    self.lanes[i] = tip = max(FEED_GEAR - 0.1, tip + d)
+                    self.wheel[i] += d
+            at_head = at_head or (tip is not None and tip >= TUBE_MM[i])
+            self.level('feed', FEED_SWITCH[i], tip is not None)
+            self.level('feed', FEED_MOTION[i], (self.wheel[i] % PULSE_MM) >= PULSE_MM / 2)
+        self.level('flex', 'A4', at_head)
+        self.level('main', 'D1', self.spool0)
