@@ -30,9 +30,10 @@ mkdir -p "$R" "$ROOT/home/sovol/printer_data/gcodes" "$ROOT/home/sovol/printer_d
 mkdir -p "$R/thermal/thermal_zone0"
 echo 45000 > "$R/thermal/thermal_zone0/temp"
 rm -f "$R"/*.kb "$R"/*.kiln "$R"/klippy.log
-# board, machine and firmware
-BOARDS=(mcu:mcu:mcu main:main:main_mcu t0:t0:extruder_mcu flex:flex:flexible_extruder_mcu
-        nozzle:nozzle:nozzle_heater_mcu feed:feed:auxiliary_feed_mcu)
+# board, machine, firmware, and the core's speed (icount's shift: 2^n ns an
+# instruction, about what a 168 MHz M4 and a 72 MHz M3 take)
+BOARDS=(mcu:mcu:mcu:3 main:main:main_mcu:3 t0:t0:extruder_mcu:4 flex:flex:flexible_extruder_mcu:4
+        nozzle:nozzle:nozzle_heater_mcu:4 feed:feed:auxiliary_feed_mcu:4)
 B=()
 for b in "${BOARDS[@]}"; do B+=(--board "${b%%:*}=/none/${b%%:*}"); done
 PACEARG=()
@@ -46,10 +47,10 @@ setsid bwrap --dev-bind / / --tmpfs /home --bind "$ROOT/home/sovol" /home/sovol 
     --keep "$R/world.json" </dev/null >"$R/host.out" 2>&1 &
 echo $! > "$R/host.pid"
 for b in "${BOARDS[@]}"; do
-    IFS=: read -r n m f <<< "$b"
+    IFS=: read -r n m f shift <<< "$b"
     for i in $(seq 200); do [ -f "$R/$n.kb" ] && break; sleep 0.05; done
     KILN_BRIDGE=$R/$n.kb setsid "$Q" -M "kiln-m1d-$m" -kernel "$FW/$f.bin" \
-        -icount shift=0,sleep=off -nographic -monitor none -serial null \
+        -icount "shift=$shift,sleep=off" -nographic -monitor none -serial null \
         -d unimp,guest_errors -D "$R/$n.log" </dev/null >"$R/$n.out" 2>&1 &
     echo $! > "$R/$n.pid"
 done
