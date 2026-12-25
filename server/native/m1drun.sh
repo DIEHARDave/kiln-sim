@@ -39,13 +39,19 @@ NS=(bwrap --dev-bind / / --tmpfs /home --bind "$HOMEDIR" /home/sovol
     --setenv KILN_M1D_RUN "$R"
     --setenv PATH "$SIM/server/native/m1dbin:/usr/local/bin:/usr/bin:/bin")
 
-stop_pid() {        # NAME...: their processes and children
-    local n p
+stop_pid() {        # NAME...: each one's whole session (setsid made it)
+    local n p i
     for n in "$@"; do
         [ -e "$R/$n.pid" ] || continue
         p=$(cat "$R/$n.pid")
-        pkill -P "$p" 2>/dev/null || true       # (klippy, in bwrap)
-        kill -9 "$p" 2>/dev/null || true        # (a parked board hears no less)
+        # Moonraker closes its database; klippy and a parked board don't
+        # answer SIGTERM
+        if [ "$n" = moonraker ]; then
+            pkill -s "$p" 2>/dev/null || true
+            for i in $(seq 50); do pgrep -s "$p" >/dev/null || break; sleep 0.1; done
+        fi
+        pkill -9 -s "$p" 2>/dev/null || true
+        for i in $(seq 50); do pgrep -s "$p" >/dev/null || break; sleep 0.1; done
         rm -f "$R/$n.pid"
     done
 }

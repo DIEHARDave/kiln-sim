@@ -11,7 +11,7 @@
 #    the feeder's filaments.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import bisect, json, logging, math, os, socket, struct, threading, types
+import bisect, json, logging, math, os, socket, struct, threading, time, types
 
 FRAME = struct.Struct('<IBBBB8s')
 FRAME_SIZE = 16
@@ -241,6 +241,7 @@ class M1dWorld:
         self.spool0 = True
         self.wheel = [0.0] * 6
         self.dirty = True
+        self.unsaved, self.saved_at = False, 0.0
         self.load()
 
     # klippy.worker.ts-shaped controls ---------------------------------
@@ -261,6 +262,12 @@ class M1dWorld:
             json.dump({'docked': self.docked, 'head': self.head, 'turn': self.turn,
                        'lanes': self.lanes, 'spool0': self.spool0}, f)
         os.replace(self.keep + '.tmp', self.keep)
+
+    def save_soon(self):
+        # the filament moves too often to write each time: once a second
+        if self.unsaved and time.monotonic() >= self.saved_at + 1.0:
+            self.unsaved, self.saved_at = False, time.monotonic()
+            self.save()
 
     def set(self, msg):
         # {"lane": 0 (T0's spool) or 1-6, "in": bool}: filament put in or
@@ -306,10 +313,13 @@ class M1dWorld:
                         moved[m] = 0.0
                     self.pos[m] = v
         if not moved and not self.dirty:
+            self.save_soon()
             return
         with self.lock:
             self.dirty = False
             self._step(moved)
+            self.unsaved = True
+            self.save_soon()
 
     def _step(self, moved):
         p = self.pos
@@ -388,14 +398,16 @@ class M1dWorld:
                 gears = []
                 if i == channel and tip >= FEED_GEAR:
                     gears.append(feed)
-                if tip >= TUBE_MM[i] + HEAD_GEAR:
+                if tip >= TUBE_MM[i] + HEAD_GEAR and i == self.head:
                     # the toolhead's extruder holds it: the feed gear slips
                     gears = [e]
                 d = gears[0] if gears else 0.0
                 if d:
                     self.lanes[i] = tip = max(FEED_GEAR - 0.1, tip + d)
                     self.wheel[i] += d
-            at_head = at_head or (tip is not None and tip >= TUBE_MM[i])
+            # each nozzle keeps its own filament in the dock: the head's
+            # sensor sees the one of the nozzle it carries
+            at_head = at_head or (i == self.head and tip is not None and tip >= TUBE_MM[i])
             self.level('feed', FEED_SWITCH[i], tip is not None)
             self.level('feed', FEED_MOTION[i], (self.wheel[i] % PULSE_MM) >= PULSE_MM / 2)
         self.level('flex', 'A4', at_head)
