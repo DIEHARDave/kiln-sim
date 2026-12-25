@@ -102,6 +102,29 @@ U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-kl
   supplies yet; no RFID cards in the readers; the Peripherals card isn't
   wired (u1link.py has its controls; CONTROL_PORT).
 
+## Kiln OS's own image (U1S_KILN=1)
+
+The image Kiln's Yocto build makes for the U1 starts here unmodified, from
+the emulated eMMC, with the kernel of the same build:
+
+```
+fw/: rootfs.img (kiln-image-snapmakeru1 squashfs), boot.img
+     (kiln-boot-snapmakeru1.img), uboot.img and misc.img of a stock .bin
+U1S_KILN=1 U1S_DIR=$PWD U1S_EMMC=$PWD/fw U1S_KERNEL=$PWD/Image \
+    FW=<2.2.0 board firmware> RESET=1 .../run-klippy.sh
+```
+
+- kiln-initrd.sh makes an initramfs from the image's own BusyBox. It gives
+  the emulated boards' serial lines the printer's names (/dev/ttyS6, the
+  heads' by-path ports), then starts the slot's system.
+- The board firmware has to be 2.2.0 as well: u1-klipper ec74215d built from
+  source works (main board and heads). An older main board firmware ends in
+  "Unknown command: stepper_set_phase_comp_config".
+- Verified: slot trial and confirm, network, SSH, Moonraker, HelixScreen on
+  the panel's 480x320, "Printer is ready", G28 (421 s of wall time at 1/5).
+- Not covered: U-Boot and the boot partition's kernel (its FIT is checked,
+  the VM starts Image), lava_io's GPIOs, Wi-Fi, sound, the camera.
+
 ## The eMMC and the boot chain (u1boot.py)
 
 `U1S_EMMC=<unpacked update.img>` (run.sh, run-klippy.sh) gives the VM the
