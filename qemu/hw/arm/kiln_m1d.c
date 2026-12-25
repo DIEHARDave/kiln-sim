@@ -1955,6 +1955,7 @@ static void motor_steps(int port, uint32_t changed)
 
 #define LDC_ADDR        0x2a
 #define LDC_FREF        12000000.0
+#define LDC_NOISE_HZ    20.0    /* a conversion's noise (sigma): a guess */
 #define I2C_BIT_NS      10000
 #define I2C_BYTE_NS     (9 * I2C_BIT_NS)
 
@@ -1967,7 +1968,22 @@ static struct {
     bool ready;
     uint32_t data;
     double hz;
-} ldc = { .hz = 3000000.0 };
+    uint32_t seed;
+} ldc = { .hz = 3000000.0, .seed = 1 };
+
+/* About a normal deviate, the same series each run. Never two equal
+ * samples, as from the chip: Sovol's touch probing (sensor_ldc1612.c
+ * check_home) skips a sample equal to the last, so it would never see a
+ * noiseless coil stop. */
+static double ldc_noise(void)
+{
+    double sum = 0;
+    for (int i = 0; i < 12; i++) {
+        ldc.seed = ldc.seed * 1664525 + 1013904223;
+        sum += (ldc.seed >> 8) / 16777216.0;
+    }
+    return sum - 6.0;
+}
 
 static void ldc_reset(void)
 {
@@ -1992,7 +2008,8 @@ static void ldc_run(void)
     }
     if (now >= ldc.next) {
         ldc.next += ((now - ldc.next) / period + 1) * period;
-        ldc.data = (uint32_t)lround(ldc.hz / LDC_FREF * (1 << 28)) & 0x0fffffff;
+        ldc.data = (uint32_t)lround((ldc.hz + LDC_NOISE_HZ * ldc_noise())
+                                    / LDC_FREF * (1 << 28)) & 0x0fffffff;
         ldc.ready = true;
     }
 }
@@ -2364,7 +2381,9 @@ static void m1d_init(MachineState *machine, const M1dBoard *b)
     io_region(&iwdg_mr, &iwdg_ops, NULL, "m1d.iwdg", IWDG_BASE, 0x400);
     if (b->eddy) {
         ldc_reset();
-        io_region(&i2c.mr, &i2c_ops, NULL, "m1d.i2c2", I2C2_BASE, 0x400);
+        memory_region_init_io(&i2c.mr, NULL, &i2c_ops, NULL, "m1d.i2c2", 0x400);
+        memory_region_enable_lockless_io(&i2c.mr);  /* (busy-polled) */
+        memory_region_add_subregion_overlap(sys, I2C2_BASE, &i2c.mr, 1);
     }
 
     /* the pins the models follow */
