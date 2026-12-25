@@ -1,57 +1,148 @@
 #!/bin/bash
 # The emulated Sovol M1D on this machine: six native QEMU boards
 # (qemu/hw/arm/kiln_m1d.c) in lockstep with Sovol's klippy
-# (py/native/kiln_native.py --m1d), which sees the printer's own paths
-# (/home/sovol, /usr/local/etc) in a mount namespace (bubblewrap).
+# (py/native/kiln_native.py --m1d), Sovol's Moonraker and Mainsail behind the
+# printer's own nginx site. They see the printer's paths (/home/sovol,
+# /usr/local/etc) in a mount namespace (bubblewrap). m1dsetup.sh makes the
+# files from a printer's backup.
 #
-# usage: m1drun.sh [RUN_DIR]   env: D (setup's directory), QEMU, FW (the
-#        boards' firmware: mcu.bin ...), PACE (1.0; "" = as fast as it
-#        goes), QUANTUM, CONTROL_PORT (7184: /state, /peripherals)
-# stop:  m1drun.sh stop [RUN_DIR]
+# usage: m1drun.sh [start|stop|status]
+#        m1drun.sh sh [COMMAND...]    a shell on the "printer" as its user:
+#            ~ is /home/sovol; sudo and systemctl (klipper, moonraker) work,
+#            so an add-on's own installer runs as on the printer
+# env:   D (setup's directory), R (the run's, D/r), QEMU, FW (the boards'
+#        firmware: mcu.bin ...), PACE (1.0; "" = as fast as it goes), QUANTUM,
+#        CONTROL_PORT (7184: /state, /peripherals), WEB_PORT (7187; "" = no
+#        nginx). Moonraker's port is its moonraker.conf's (7125).
 set -euo pipefail
 SIM=$(cd "$(dirname "$0")/../.." && pwd)
 D=${D:-/data/dev/m1d/run}
-if [ "${1:-}" = stop ]; then
-    R=${2:-$D/r}
-    for p in "$R"/*.pid; do
-        [ -e "$p" ] || continue
-        pkill -P "$(cat "$p")" 2>/dev/null || true      # (klippy, in bwrap)
-        kill -9 "$(cat "$p")" 2>/dev/null || true   # (a parked board hears no less)
-        rm -f "$p"
-    done
-    exit 0
-fi
-R=${1:-$D/r}
+R=${R:-$D/r}
 Q=${QEMU:-/data/dev/m1d/qemu-kiln/build/qemu-system-arm}
 FW=${FW:-/data/dev/m1d/fw}
 ROOT=$D/root
-mkdir -p "$R" "$ROOT/home/sovol/printer_data/gcodes" "$ROOT/home/sovol/printer_data/logs"
-# the SoC's temperature sensor (Sovol's [temperature_sensor Host_temp])
-mkdir -p "$R/thermal/thermal_zone0"
-echo 45000 > "$R/thermal/thermal_zone0/temp"
-rm -f "$R"/*.kb "$R"/*.kiln "$R"/klippy.log
+HOMEDIR=$ROOT/home/sovol
+WEB_PORT=${WEB_PORT-7187}
+WEB_NAME=kiln-m1d-web
 # board, machine, firmware, and the core's speed (icount's shift: 2^n ns an
 # instruction, about what a 168 MHz M4 and a 72 MHz M3 take)
 BOARDS=(mcu:mcu:mcu:3 main:main:main_mcu:3 t0:t0:extruder_mcu:4 flex:flex:flexible_extruder_mcu:4
         nozzle:nozzle:nozzle_heater_mcu:4 feed:feed:auxiliary_feed_mcu:4)
-B=()
-for b in "${BOARDS[@]}"; do B+=(--board "${b%%:*}=/none/${b%%:*}"); done
-PACEARG=()
-[ -n "${PACE-1.0}" ] && PACEARG=(--pace "${PACE-1.0}")
-setsid bwrap --dev-bind / / --tmpfs /home --bind "$ROOT/home/sovol" /home/sovol \
-    --bind "$ROOT/stock/usr/local/etc" /usr/local/etc --bind "$R/thermal" /sys/class/thermal \
-    "$D/venv/bin/python" "$SIM/py/native/kiln_native.py" --root "$ROOT" --bridge-dir "$R" \
-    "${B[@]}" --config /home/sovol/printer_data/config/printer.cfg \
-    -a "$R/klippy.sock" -I "$R/printer" -l "$R/klippy.log" "${PACEARG[@]}" --m1d \
-    --quantum "${QUANTUM:-0.0005}" --control-port "${CONTROL_PORT:-7184}" \
-    --keep "$R/world.json" </dev/null >"$R/host.out" 2>&1 &
-echo $! > "$R/host.pid"
-for b in "${BOARDS[@]}"; do
-    IFS=: read -r n m f shift <<< "$b"
-    for i in $(seq 200); do [ -f "$R/$n.kb" ] && break; sleep 0.05; done
-    KILN_BRIDGE=$R/$n.kb setsid "$Q" -M "kiln-m1d-$m" -kernel "$FW/$f.bin" \
-        -icount "shift=$shift,sleep=off" -nographic -monitor none -serial null \
-        -d unimp,guest_errors -D "$R/$n.log" </dev/null >"$R/$n.out" 2>&1 &
-    echo $! > "$R/$n.pid"
-done
-echo "M1D on native boards: $R (klippy.sock, printer, klippy.log)"
+
+# the printer's own view of its files; none of this machine's D-Bus (Moonraker
+# would find this machine's services there)
+NS=(bwrap --dev-bind / / --tmpfs /home --bind "$HOMEDIR" /home/sovol
+    --bind "$ROOT/stock/usr/local/etc" /usr/local/etc
+    --bind "$ROOT/udev" /etc/udev/rules.d --tmpfs /run/dbus
+    --bind "$R/thermal" /sys/class/thermal --chdir /home/sovol
+    --setenv HOME /home/sovol --setenv USER sovol --setenv LOGNAME sovol
+    --setenv KILN_M1D_RUN "$R"
+    --setenv PATH "$SIM/server/native/m1dbin:/usr/local/bin:/usr/bin:/bin")
+
+stop_pid() {        # NAME...: their processes and children
+    local n p
+    for n in "$@"; do
+        [ -e "$R/$n.pid" ] || continue
+        p=$(cat "$R/$n.pid")
+        pkill -P "$p" 2>/dev/null || true       # (klippy, in bwrap)
+        kill -9 "$p" 2>/dev/null || true        # (a parked board hears no less)
+        rm -f "$R/$n.pid"
+    done
+}
+
+start_klipper() {
+    local b n m f shift i B=() PACEARG=()
+    # the SoC's temperature sensor (Sovol's [temperature_sensor Host_temp])
+    mkdir -p "$R/thermal/thermal_zone0"
+    echo 45000 > "$R/thermal/thermal_zone0/temp"
+    rm -f "$R"/*.kb "$R"/*.kiln "$HOMEDIR/printer_data/logs/klippy.log"
+    for b in "${BOARDS[@]}"; do B+=(--board "${b%%:*}=/none/${b%%:*}"); done
+    [ -n "${PACE-1.0}" ] && PACEARG=(--pace "${PACE-1.0}")
+    setsid "${NS[@]}" \
+        "$D/venv/bin/python" "$SIM/py/native/kiln_native.py" --root "$ROOT" --bridge-dir "$R" \
+        "${B[@]}" --config /home/sovol/printer_data/config/printer.cfg \
+        -a /home/sovol/printer_data/comms/klippy.sock -I "$R/printer" \
+        -l /home/sovol/printer_data/logs/klippy.log "${PACEARG[@]}" --m1d \
+        --quantum "${QUANTUM:-0.0005}" --control-port "${CONTROL_PORT:-7184}" \
+        --keep "$R/world.json" </dev/null >"$R/host.out" 2>&1 &
+    echo $! > "$R/host.pid"
+    for b in "${BOARDS[@]}"; do
+        IFS=: read -r n m f shift <<< "$b"
+        for i in $(seq 200); do [ -f "$R/$n.kb" ] && break; sleep 0.05; done
+        KILN_BRIDGE=$R/$n.kb setsid "$Q" -M "kiln-m1d-$m" -kernel "$FW/$f.bin" \
+            -icount "shift=$shift,sleep=off" -nographic -monitor none -serial null \
+            -d unimp,guest_errors -D "$R/$n.log" </dev/null >"$R/$n.out" 2>&1 &
+        echo $! > "$R/$n.pid"
+    done
+}
+
+stop_klipper() { stop_pid host mcu main t0 flex nozzle feed; }
+
+start_moonraker() {
+    setsid "${NS[@]}" "$D/moonraker-env/bin/python" /home/sovol/moonraker/moonraker/moonraker.py \
+        -d /home/sovol/printer_data </dev/null >"$R/moonraker.out" 2>&1 &
+    echo $! > "$R/moonraker.pid"
+}
+
+start_web() {
+    [ -n "$WEB_PORT" ] && [ -d "$ROOT/nginx" ] || return 0
+    docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
+    sed "s/^\( *\)listen 80;/\1listen $WEB_PORT;/" "$ROOT/nginx/mainsail" > "$R/mainsail.conf"
+    docker run -d --name "$WEB_NAME" --network host -v "$HOMEDIR/mainsail:/home/sovol/mainsail:ro" \
+        -v "$R/mainsail.conf:/etc/nginx/conf.d/default.conf:ro" \
+        -v "$ROOT/nginx/upstreams.conf:/etc/nginx/conf.d/upstreams.conf:ro" \
+        -v "$ROOT/nginx/common_vars.conf:/etc/nginx/conf.d/common_vars.conf:ro" \
+        nginx:alpine >/dev/null
+}
+
+services() {        # the stand-in systemctl's requests: "ID VERB UNIT"
+    local id verb unit
+    [ -p "$R/ctl" ] || mkfifo "$R/ctl"
+    while read -r id verb unit <&3; do
+        case "$verb $unit" in
+            "stop klipper") stop_klipper ;;
+            "start klipper" | "restart klipper") stop_klipper; start_klipper ;;
+            "stop moonraker") stop_pid moonraker ;;
+            "start moonraker" | "restart moonraker") stop_pid moonraker; start_moonraker ;;
+        esac
+        : > "$R/ctl.$id"
+    done 3<>"$R/ctl"
+}
+
+case "${1:-start}" in
+    start)
+        mkdir -p "$R/thermal" "$ROOT/udev" "$HOMEDIR"/printer_data/{gcodes,logs,comms}
+        ln -sfn "$HOMEDIR/printer_data/comms/klippy.sock" "$R/klippy.sock"
+        ln -sfn "$HOMEDIR/printer_data/logs/klippy.log" "$R/klippy.log"
+        stop_pid services
+        rm -f "$R"/ctl*
+        stop_klipper
+        stop_pid moonraker
+        start_klipper
+        start_moonraker
+        start_web
+        mkfifo "$R/ctl"
+        setsid "$0" services </dev/null >"$R/services.out" 2>&1 &
+        echo $! > "$R/services.pid"
+        echo "M1D on native boards: $R (klippy.sock, klippy.log), Mainsail on port $WEB_PORT"
+        ;;
+    services) services ;;
+    stop)
+        stop_pid services
+        stop_klipper
+        stop_pid moonraker
+        docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
+        ;;
+    status)
+        for n in host mcu main t0 flex nozzle feed moonraker services; do
+            if [ -e "$R/$n.pid" ] && kill -0 "$(cat "$R/$n.pid")" 2>/dev/null; then echo "$n: running"
+            else echo "$n: stopped"; fi
+        done
+        ;;
+    sh)
+        shift
+        [ $# -gt 0 ] || set -- bash
+        exec "${NS[@]}" "$@"
+        ;;
+    *) sed -n '2,/^set /p' "$0" | sed '$d'; exit 2 ;;
+esac

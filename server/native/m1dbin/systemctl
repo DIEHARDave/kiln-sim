@@ -1,0 +1,32 @@
+#!/bin/bash
+# systemctl on the emulated M1D (m1drun.sh sh): start, stop and restart of
+# klipper and moonraker go to m1drun.sh; is-active answers for them.
+verb=; units=()
+for a in "$@"; do
+    case "$a" in
+        -*) ;;
+        *) if [ -z "$verb" ]; then verb=$a; else units+=("${a%.service}"); fi ;;
+    esac
+done
+rc=0
+for u in "${units[@]}"; do
+    case "$u" in
+        klipper) pid=host ;;
+        moonraker) pid=moonraker ;;
+        *)
+            case "$verb" in
+                is-active) rc=3 ;;
+                *) echo "systemctl: no $u on the emulated printer" >&2; rc=5 ;;
+            esac
+            continue ;;
+    esac
+    case "$verb" in
+        is-active) kill -0 "$(cat "$KILN_M1D_RUN/$pid.pid" 2>/dev/null)" 2>/dev/null || rc=3 ;;
+        start | stop | restart)
+            id=$$.$RANDOM
+            echo "$id $verb $u" > "$KILN_M1D_RUN/ctl"
+            for i in $(seq 300); do [ -e "$KILN_M1D_RUN/ctl.$id" ] && break; sleep 0.1; done
+            rm "$KILN_M1D_RUN/ctl.$id" 2>/dev/null || { echo "systemctl: $verb $u: no answer" >&2; rc=1; } ;;
+    esac
+done
+exit $rc
