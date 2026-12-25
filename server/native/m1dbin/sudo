@@ -1,0 +1,8 @@
+#!/bin/bash
+# sudo on the emulated M1D (m1drun.sh sh): runs the command as the same user.
+# udevadm and usermod have nothing to act on there.
+while [[ "${1:-}" == -* ]]; do shift; done
+case "${1:-}" in
+    udevadm | usermod) exit 0 ;;
+esac
+exec "$@"
