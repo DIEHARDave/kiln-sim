@@ -1413,6 +1413,36 @@ static void machine_set_sdcard(Object *obj, const char *value, Error **errp)
     }
 }
 
+/* Whether the card is in SPI mode: CMD0 with CS low puts it there, and only
+ * losing power takes it out (the boot loader can't read it until then).
+ * The machine property "sdcard-spi" sets it for files put on the card from
+ * outside the board (the simulator's simulated data transfers), so the card
+ * is left as SPI access would leave it. It can't be set back: a power cycle
+ * does that. */
+static bool machine_get_sdcard_spi(Object *obj, Error **errp)
+{
+    return sd.fd >= 0 && sd.spi;
+}
+
+static void machine_set_sdcard_spi(Object *obj, bool value, Error **errp)
+{
+    if (sd.fd < 0) {
+        error_setg(errp, "kiln-flsun: no microSD card in");
+        return;
+    }
+    if (!value) {
+        if (sd.spi) {
+            error_setg(errp, "kiln-flsun: only losing power takes the card "
+                       "out of SPI mode");
+        }
+        return;
+    }
+    if (!sd.spi) {
+        sd.spi = true;          /* as CMD0 does */
+        sd_reset();
+    }
+}
+
 static void sdcard_init(MemoryRegion *sys)
 {
     const char *path = getenv("KILN_SDCARD");
@@ -2751,6 +2781,8 @@ static void kiln_t1_machine_init(MachineClass *mc)
     mc->desc = board_t1.desc;
     object_class_property_add_str(OBJECT_CLASS(mc), "sdcard", machine_get_sdcard,
                                   machine_set_sdcard);
+    object_class_property_add_bool(OBJECT_CLASS(mc), "sdcard-spi", machine_get_sdcard_spi,
+                                   machine_set_sdcard_spi);
     mc->init = kiln_t1_init;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_ram_size = 0;
@@ -2763,6 +2795,8 @@ static void kiln_v400_machine_init(MachineClass *mc)
     mc->desc = board_v400.desc;
     object_class_property_add_str(OBJECT_CLASS(mc), "sdcard", machine_get_sdcard,
                                   machine_set_sdcard);
+    object_class_property_add_bool(OBJECT_CLASS(mc), "sdcard-spi", machine_get_sdcard_spi,
+                                   machine_set_sdcard_spi);
     mc->init = kiln_v400_init;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_ram_size = 0;

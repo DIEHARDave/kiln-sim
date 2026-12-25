@@ -40,8 +40,34 @@ KIND is "sticks", "cards" or "mcucards":
                                          again (standin.py boots it as at power on)
   POST   /mcu-reset                      the mainboard's flash back to mcu-flash.bin
                                          (as the board came), then a power cycle
+  POST   /transfers                      {"mode": "emulated" | "simulated"}: how the
+                                         mainboard's data transfers go (below)
 
 Every call answers with what GET /media gives.
+
+The mainboard's data transfers. Emulated (the default, and the exact test):
+tools in the guest read the mainboard's flash over its serial link and put
+files on its card through the card's pins, as on the printer; a whole flash
+read takes about 25 minutes, a card file several. Simulated: a tool in the
+guest may ask the simulator to do the transfer instead, in seconds, and test
+only what happens around it. The guest finds the calls below at the URL in
+its device tree's /chosen/kiln-sim,media (standin.py puts it there; a
+printer has no such property). They answer 409 while transfers are emulated.
+What they leave is what the real transfer leaves: the card in SPI mode (the
+boot loader only sees it after a power cycle) and, after /mainboard/reset,
+the board started again.
+
+  GET    /mainboard/transfers            {"mode": ...}: answers in either mode
+  GET    /mainboard/memory?addr=A&len=L  L bytes of the mainboard's memory at A, from
+                                         the running board (its flash, the chip ID and
+                                         the option bytes only)
+  GET    /mainboard/card                 {"files": [{name, size, modified}]}: the
+                                         root of the card in the mainboard's slot
+  GET    /mainboard/card/F               file F off that card
+  PUT    /mainboard/card/F               the request body becomes file F on it
+  DELETE /mainboard/card/F               remove file F from it
+  POST   /mainboard/reset                the board resets (as Klipper's reset command
+                                         does: the boot loader runs, then the firmware)
 
 Types (TYPES): sticks are empty, or the Kiln OS USB installer's two:
 T1update.zip alone (a backup of the whole eMMC and the settings to the stick:
@@ -111,6 +137,14 @@ PART = "@@1M"  # usb.sh make: the FAT32 partition starts at 1 MiB
 LOADER_MAGIC = (b"\x3b\x8c\xdc\xfc", b"RKNS")
 # one change at a time: mtools on an image, the monitor
 LOCK = threading.Lock()
+# the mainboard's data transfers: emulated (the default) or simulated
+TRANSFERS = "mcu-transfers.json"
+TRANSFER_MODES = ("emulated", "simulated")
+# what /mainboard/memory reads: the flash, and the chip ID (flash size and
+# unique ID at 0x1FFFF7E0) up to the option bytes' end
+MCU_MEMORY = ((0x08000000, 0x80000), (0x1FFFF7E0, 0x30))
+# the largest file the guest puts on the mainboard's card (the flash is 512 KB)
+MCU_FILE_MAX = 16 << 20
 
 # a stick type's files: (name on the stick, the build's name; None: an empty
 # file); a card type's image: the build written to it
@@ -534,13 +568,14 @@ def stick_files(img):
     except Fail:
         return files, free
     # "NAME     EXT      size date  time  long name" (or <DIR>), then totals
-    row = re.compile(r"^(\S+)\s+(\S*?)\s+(<DIR>|\d+)\s+\d{4}-\d\d-\d\d\s+\d+:\d\d\s*(.*)$")
+    row = re.compile(r"^(\S+)\s+(\S*?)\s+(<DIR>|\d+)\s+(\d{4}-\d\d-\d\d)\s+(\d+:\d\d)\s*(.*)$")
     for line in out.splitlines():
         m = row.match(line)
         if m:
             short = m.group(1) + ("." + m.group(2) if m.group(2) else "")
-            files.append({"name": m.group(4).strip() or short,
-                          "size": None if m.group(3) == "<DIR>" else int(m.group(3))})
+            files.append({"name": m.group(6).strip() or short,
+                          "size": None if m.group(3) == "<DIR>" else int(m.group(3)),
+                          "modified": "%s %s" % (m.group(4), m.group(5))})
             continue
         m = re.search(r"^\s+([\d ]+) bytes free", line)
         if m:
@@ -621,7 +656,7 @@ def types(k):
 def library():
     out = {"builds": builds(), "board": os.path.exists(os.path.join(D, "monitor.sock")),
            "power": not os.path.exists(os.path.join(D, "power-off")),
-           "mainboard": mainboard(), "kinds": {}}
+           "mainboard": mainboard(), "transfers": transfers(), "kinds": {}}
     for k in TYPES:
         os.makedirs(lib(k), exist_ok=True)
         names = sorted(f[:-4] for f in os.listdir(lib(k)) if f.endswith(".img") and NAME.match(f[:-4]))
@@ -791,6 +826,70 @@ def eject(k):
             os.unlink(os.path.join(D, LINK[k]))
 
 
+# ------------------------------------------------------------ the mainboard's data transfers
+
+def transfers():
+    try:
+        with open(os.path.join(D, TRANSFERS)) as f:
+            mode = json.load(f).get("mode")
+    except (OSError, ValueError, AttributeError):
+        mode = None
+    return mode if mode in TRANSFER_MODES else "emulated"
+
+
+def set_transfers(mode):
+    if mode not in TRANSFER_MODES:
+        raise Fail(400, "mode: one of %s" % ", ".join(TRANSFER_MODES))
+    path = os.path.join(D, TRANSFERS)
+    with open(path + ".part", "w") as f:
+        json.dump({"mode": mode}, f)
+    os.replace(path + ".part", path)
+
+
+def simulated_only():
+    if transfers() != "simulated":
+        raise Fail(409, "the mainboard's data transfers are emulated: set them to simulated "
+                        "(the Storage card's Mainboard transfers)")
+    if not os.path.exists(os.path.join(D, "mcu-qmp.sock")):
+        raise Fail(409, "the mainboard isn't running")
+
+
+def mcu_memory(addr, n):
+    """n bytes of the running mainboard's memory at addr (QMP pmemsave)."""
+    if n <= 0 or not any(a <= addr and addr + n <= a + size for a, size in MCU_MEMORY):
+        raise Fail(400, "only the mainboard's flash, chip ID and option bytes")
+    with tempfile.TemporaryDirectory(dir=tmpdir()) as t:
+        out = os.path.join(t, "memory.bin")
+        mcu_qmp("pmemsave", val=addr, size=n, filename=out)
+        with open(out, "rb") as f:
+            data = f.read()
+    if len(data) != n:
+        raise Fail(500, "the mainboard gave %d of %d bytes" % (len(data), n))
+    return data
+
+
+def mcu_card():
+    """The image of the card in the mainboard's slot."""
+    p = inserted("mcucards")
+    if not p:
+        raise Fail(409, "no card in the mainboard's microSD slot")
+    return p["image"]
+
+
+def mcu_card_spi():
+    """The card as SPI access leaves it: in SPI mode until the power goes, so
+    the boot loader doesn't see it at a reset (as after Klipper's spi_flash)."""
+    mcu_qmp("qom-set", path="/machine", property="sdcard-spi", value=True)
+
+
+def mcu_card_find(img, fn):
+    """fn's name on the card as the card has it (FAT ignores case), or 404."""
+    for f in stick_files(img)[0]:
+        if f["name"].lower() == fn.lower() and f["size"] is not None:
+            return f["name"]
+    raise Fail(404, "no file %s on the mainboard's card" % fn)
+
+
 # ------------------------------------------------------------ HTTP
 
 class Handler(BaseHTTPRequestHandler):
@@ -833,12 +932,80 @@ class Handler(BaseHTTPRequestHandler):
         try:
             u = urllib.parse.urlsplit(self.path)
             parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/") if p]
+            if parts[:1] == ["mainboard"]:
+                return self.mainboard_call(method, parts[1:], urllib.parse.parse_qs(u.query))
             self.dispatch(method, parts, urllib.parse.parse_qs(u.query))
             self.reply(200, library())
         except Fail as e:
             self.reply(e.status, {"error": str(e)})
         except Exception as e:  # noqa: BLE001 - the page shows it
             self.reply(500, {"error": "%s: %s" % (type(e).__name__, e)})
+
+    def reply_bytes(self, data):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def mainboard_call(self, method, parts, query):
+        """The guest's calls for simulated data transfers (the docstring)."""
+        if method == "GET" and parts == ["transfers"]:
+            return self.reply(200, {"mode": transfers()})
+        simulated_only()
+        if method == "GET" and parts == ["memory"]:
+            try:
+                addr = int((query.get("addr") or [""])[0], 0)
+                n = int((query.get("len") or [""])[0], 0)
+            except ValueError:
+                raise Fail(400, "addr and len: numbers")
+            return self.reply_bytes(mcu_memory(addr, n))
+        if method == "POST" and parts == ["reset"]:
+            mcu_qmp("system_reset")
+            return self.reply(200, {"reset": True})
+        if parts[:1] != ["card"] or len(parts) > 2:
+            raise Fail(404, "no such call")
+        if len(parts) == 1:
+            if method != "GET":
+                raise Fail(404, "no such call")
+            with LOCK:
+                files = [f for f in stick_files(mcu_card())[0] if f["name"] not in (".", "..")]
+                mcu_card_spi()
+            return self.reply(200, {"files": files})
+        fn = name_ok(parts[1])
+        if method == "PUT":
+            length = int(self.headers.get("Content-Length") or -1)
+            if length < 0:
+                raise Fail(411, "Content-Length needed")
+            if length > MCU_FILE_MAX:
+                raise Fail(413, "bigger than %d bytes" % MCU_FILE_MAX)
+            data = self.rfile.read(length)
+            if len(data) != length:
+                raise Fail(400, "upload cut short")
+            with LOCK, tempfile.TemporaryDirectory(dir=tmpdir()) as t:
+                src = os.path.join(t, "file")
+                with open(src, "wb") as f:
+                    f.write(data)
+                run("mcopy", "-o", "-i", mcu_card() + PART, src, "::/" + fn)
+                mcu_card_spi()
+            return self.reply(200, {"name": fn, "size": length})
+        if method == "GET":
+            with LOCK, tempfile.TemporaryDirectory(dir=tmpdir()) as t:
+                img = mcu_card()
+                out = os.path.join(t, "file")
+                run("mcopy", "-n", "-i", img + PART, "::/" + mcu_card_find(img, fn), out)
+                mcu_card_spi()
+                with open(out, "rb") as f:
+                    data = f.read()
+            return self.reply_bytes(data)
+        if method == "DELETE":
+            with LOCK:
+                img = mcu_card()
+                run("mdel", "-i", img + PART, "::/" + mcu_card_find(img, fn))
+                mcu_card_spi()
+            return self.reply(200, {"removed": fn})
+        raise Fail(404, "no such call")
 
     def dispatch(self, method, parts, query):
         if method == "GET" and parts == ["media"]:
@@ -860,6 +1027,9 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and parts in (["power-cycle"], ["mcu-reset"]):
             with LOCK:
                 (power_cycle if parts == ["power-cycle"] else mcu_reset)()
+            return
+        if method == "POST" and parts == ["transfers"]:
+            set_transfers(str(self.body_json().get("mode", "")))
             return
         if not parts or parts[0] not in TYPES:
             raise Fail(404, "no such call")

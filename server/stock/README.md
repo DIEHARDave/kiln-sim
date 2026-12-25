@@ -187,6 +187,20 @@ STOCK_DIR=/data/dev/flsun-stock-sim server/stock/media.py
   (from its data dictionary) and whether it is as the board came, with
   **Power cycle** (`POST /power-cycle`: SIGUSR1 to `standin.py`) and **Back
   to as it came** (`POST /mcu-reset`).
+- **Mainboard transfers**: **Emulated (exact)**, the default, or **Simulated
+  (fast)** (`POST /transfers`, kept in `mcu-transfers.json`). Emulated, a
+  tool in the guest reads the mainboard's flash over the serial link (about
+  25 minutes for the 512 KB) and writes card files through the card's
+  software SPI pins (minutes each). Simulated, a tool that asks does it
+  through `media.py`'s `/mainboard/` calls instead: the flash, chip ID and
+  option bytes from the running board (QMP `pmemsave`), files on and off the
+  card in its slot (mtools), and a board reset (QMP `system_reset`). The
+  guest finds them at the URL in its device tree's `/chosen/kiln-sim,media`
+  (`standin.py` puts `http://10.0.2.2:7381` there). Each card call leaves the
+  card in SPI mode (the machine property `sdcard-spi`), as real SPI access
+  does, so the boot loader still only flashes from it after a power cycle.
+  For testing a process around the transfers (an update's steps, screens,
+  power cycle and checks); Emulated stays the full test.
 
 A user service runs it on ai-apps (`kiln-sim-stock-media`). The image stays a
 plain disk image: mtools reads it back (`mdir -i stick.img@@1M ::`) once it is

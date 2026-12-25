@@ -900,15 +900,23 @@ def boot_loader(emmc, card, mode_word):
 # ------------------------------------------------------------ the boards
 
 def make_dtb():
-    """virt's own device tree plus the reboot mode register."""
+    """virt's own device tree plus the reboot mode register, and in /chosen
+    kiln-sim,media: media.py's URL as the guest reaches it (QEMU's user
+    network has the host at 10.0.2.2), where a tool in the guest asks for
+    simulated data transfers with the mainboard (media.py's docstring). A
+    printer has no such property."""
     base = os.path.join(D, "standin-virt.dtb")
     subprocess.run([QEMU, "-M", "virt,highmem=off,dumpdtb=" + base, "-cpu", "cortex-a7",
                     "-smp", "2", "-m", str(RAM_MB), "-display", "none"],
                    check=True, capture_output=True)
     dts = subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", base],
                          check=True, capture_output=True, text=True).stdout
+    media = "http://10.0.2.2:%d" % int(os.environ.get("KS_STOCK_MEDIA", "7381"))
     add = """
 / {
+	chosen {
+		kiln-sim,media = "%(media)s";
+	};
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -932,7 +940,8 @@ def make_dtb():
 		};
 	};
 };
-""" % {"a": MODE_ADDR, "n": BOOT_NORMAL, "l": BOOT_LOADER, "r": BOOT_RECOVERY, "f": BOOT_FASTBOOT}
+""" % {"a": MODE_ADDR, "n": BOOT_NORMAL, "l": BOOT_LOADER, "r": BOOT_RECOVERY, "f": BOOT_FASTBOOT,
+       "media": media}
     out = os.path.join(D, "standin.dtb")
     subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", out, "-"],
                    input=dts + add, check=True, text=True)

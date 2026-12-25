@@ -1,7 +1,9 @@
 // The stock host's removable media, on the Storage card: a USB stick, a
 // microSD card, and the mainboard's microSD card (the MKS boot loader
 // flashes Robin_nano35.bin off it at power on), with the printer's power
-// switch and what the mainboard's flash holds. Libraries of their images live on the server
+// switch, what the mainboard's flash holds and how the mainboard's data
+// transfers go (emulated, or simulated for tools in the guest that ask).
+// Libraries of their images live on the server
 // (server/stock/media.py, through /stock-media/): made by type (a Kiln OS
 // install stick, a Kiln OS first-boot card, blank ones), files added to a
 // stick (uploaded from here, or a build from the server's build tree), put
@@ -38,7 +40,11 @@ interface Mainboard {
   running: boolean; standin: boolean; version: string | null;
   as_it_came: boolean; mtime: number;
 }
-interface Media { builds: Build[]; board: boolean; mainboard: Mainboard | null; kinds: Record<Kind, KindState> }
+type Transfers = 'emulated' | 'simulated';
+interface Media {
+  builds: Build[]; board: boolean; mainboard: Mainboard | null; transfers?: Transfers;
+  kinds: Record<Kind, KindState>;
+}
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/;
 
@@ -144,7 +150,7 @@ export function stockMediaRows(body: HTMLElement): void {
   let media: Media | null = null;
   let busy = false;
   const views = (['sticks', 'cards', 'mcucards'] as Kind[]).map((k) => kindRows(k));
-  views.push(mainboardRow());
+  views.push(mainboardRow(), transfersRow());
 
   async function act(f: () => Promise<void>, note: HTMLElement): Promise<boolean> {
     if (busy) return false;
@@ -432,6 +438,47 @@ export function stockMediaRows(body: HTMLElement): void {
           : !b.running ? 'The mainboard is starting'
             : `Written ${new Date(b.mtime * 1000).toLocaleString()}. The boot loader rewrites it from the mainboard's card at power on`;
       }
+    };
+  }
+
+  /** How the mainboard's data transfers go: emulated (exact, the default) or
+   * simulated (media.py's /mainboard/ calls, for tools in the guest that ask). */
+  function transfersRow(): (m: Media) => void {
+    const row = el('div', 'set-row periph-stick');
+    row.append(el('span', 'set-label', 'Mainboard transfers'));
+    const box = el('div', 'periph-tagbox');
+    const pick = el('select', 'periph-tag');
+    pick.setAttribute('aria-label', 'Mainboard transfers');
+    for (const [v, t] of [['emulated', 'Emulated (exact)'], ['simulated', 'Simulated (fast)']]) {
+      const o = el('option', '', t);
+      o.value = v;
+      pick.append(o);
+    }
+    const note = el('small');
+    let failed = false;
+    pick.addEventListener('change', () => {
+      const mode = pick.value as Transfers;
+      void act(async () => {
+        media = await call('POST', '/transfers', { mode });
+      }, note).then((ok) => { failed = !ok; render(); });
+    });
+    box.append(pick);
+    row.append(box, note);
+    body.append(row);
+    return (m: Media) => {
+      row.hidden = !m.mainboard;
+      if (!m.mainboard) return;
+      const mode = m.transfers ?? 'emulated';
+      if (!busy) pick.value = mode;
+      pick.disabled = busy;
+      if (busy || failed) return;
+      note.textContent = mode === 'simulated'
+        ? 'Simulated: a tool in the system that asks the simulator (the device tree\'s /chosen/kiln-sim,media) '
+          + 'gets the mainboard\'s flash and its card\'s files straight from here, in seconds, and the card and '
+          + 'the board are left as the real transfer leaves them. Everything else runs as on the printer, the boot '
+          + 'loader flashing from the card at power on too'
+        : 'Emulated: reading the mainboard\'s flash goes over its serial link and card files go through the '
+          + 'card\'s pins, as on the printer. The exact test, and slow: the whole flash takes about 25 minutes';
     };
   }
 
