@@ -443,6 +443,8 @@ class Machine:
             qemu += ['-initrd', kiln[1]]
             # the RFID readers' stand-ins (py-spidev, gpiod), the sim's on oem
             append += ' PYTHONPATH=/oem/sim/py'
+            append += (' rdinit=/sim/ld.so -- --library-path /sim/lib'
+                       ' /sim/busybox sh /sim/init')
         qmp = os.path.join(out, 'boot-qmp.sock')
         if os.path.exists(qmp):
             os.unlink(qmp)

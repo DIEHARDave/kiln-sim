@@ -119,7 +119,9 @@ U1S_DIR=$PWD U1S_EMMC=$PWD/fw \
   slot with Snapmaker's system in the same eMMC still starts U1S_KERNEL.
 - kiln-initrd.sh makes an initramfs from the image's own BusyBox. It gives
   the emulated boards' serial lines the printer's names (/dev/ttyS6, the
-  heads' by-path ports), then starts the slot's system.
+  heads' by-path ports), then hands over to the kernel's own /init, Kiln's
+  boot picker, or without one starts the slot's system. Its files are all
+  under /sim, because a kernel with the picker has an initramfs of its own.
 - The board firmware has to be 2.2.0 as well: u1-klipper ec74215d built from
   source works (main board and heads), and so do Snapmaker's own images out
   of a 2.2.0 .bin (at32f403a.bin as u1-main.bin, at32f415.bin as
@@ -223,6 +225,20 @@ the stock system's settings and G-code files, "Printer is ready", G28.
 `u1-slot other` and a reboot start Snapmaker's system again, which commits.
 A trial with Klipper and Moonraker held down isn't confirmed: after 300 s
 Kiln reboots into Snapmaker's slot by itself.
+
+Kiln's boot picker and its updater (kiln-os, snapmakeru1-system: u1-os,
+u1-update) start and update two more systems, files on the data partition,
+inside Kiln's slot. Tested here, Snapmaker's slot untouched each time:
+
+- an update with the same kernel, and one with another kernel
+- a damaged image on trial: the system before it starts
+- the power cut while the kernel is written: Kiln starts again. The two
+  test kernels differ in their header only, so the half-written one could
+  still boot
+- a kernel that fails its check: 3 tries, then Snapmaker's slot
+- a data partition `e2fsck -p` can't repair: the recovery starts and
+  repairs it, the next start is the usual system
+- Klipper and Moonraker held down on trial: the system before it starts
 
 Not covered: starting it from the touchscreen (Local Update), real DFU,
 and the start-up MCU check of a new slot (skipped with Snapmaker's
