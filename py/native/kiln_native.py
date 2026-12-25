@@ -125,8 +125,10 @@ class Board:
         w = self.words
         head, tail = w[RX_HEAD // 4], w[RX_TAIL // 4]
         n = min(len(data), RX_SIZE - ((head - tail) & 0xffffffff))
-        for i in range(n):
-            self.mm[RX + (head + i) % RX_SIZE] = data[i]
+        a = head % RX_SIZE
+        k = min(n, RX_SIZE - a)
+        self.mm[RX + a:RX + a + k] = data[:k]
+        self.mm[RX:RX + n - k] = data[k:n]
         w[RX_HEAD // 4] = (head + n) & 0xffffffff
         return n
 
@@ -223,6 +225,8 @@ class Host:
         self.chargeHost = None
         self.watch = lambda: []        # fds that end a run early
         self.world = None              # the U1's controls (U1Controls)
+        self.link = None               # boards on a bus (kiln_m1d.CanLink)
+        self.quantum = QUANTUM
         self.prof = os.environ.get('KILN_PROF') == '1'
         self._prof_reset()
 
@@ -273,17 +277,25 @@ class Host:
                 self.p_emu0 = self._now()
         while True:
             now = self._now()
-            step = min(target, now + QUANTUM) if len(self.boards) > 1 else target
+            step = min(target, now + self.quantum) if len(self.boards) > 1 else target
             if self._wait_wall(step):
                 break
             if self.prof:
                 u = time.monotonic()
                 self.p_pace += u - t
                 t = u
+            if self.link is not None:
+                self.link.before()
+            # (a board already past the step waits: resumed, it would run on
+            # to its next idle point each time and leave the others behind)
+            until = max(int(step * 1e9), min(b.park_time() for b, _ in self.boards) + 1)
+            running = []
             for b, p in self.boards:
                 p.to_board(b)
-                b.resume(step * 1e9)
-            for b, _ in self.boards:
+                if b.park_time() < until or len(self.boards) == 1:
+                    b.resume(until)
+                    running.append(b)
+            for b in running:
                 b.parked()
             if self.prof:
                 u = time.monotonic()
@@ -293,6 +305,8 @@ class Host:
             sent = False
             if self.world is not None:
                 self.world.update()
+            if self.link is not None:
+                sent = self.link.after()
             for b, p in self.boards:
                 b.drop_events()
                 if b.tx_pending():
@@ -553,7 +567,7 @@ def _js_modules(host, args):
     js = types.ModuleType('js')
     js.kilnHost = host
     js.Object = types.SimpleNamespace(fromEntries=dict)
-    if host.world is not None:
+    if args.u1:
         # the U1's supplies and tags, as the page's world has them
         js.kilnU1LavaIo = host.world.lava_io
         js.kilnU1Rfid = host.world
@@ -584,6 +598,11 @@ def main():
     ap.add_argument('--hostname')
     ap.add_argument('--u1', action='store_true', help="the U1's world:"
                     " the first board the main, the rest its heads")
+    ap.add_argument('--m1d', action='store_true', help="the Sovol M1D's"
+                    " world and CAN bus (kiln_m1d.py): boards mcu, main, t0,"
+                    " flex, nozzle, feed")
+    ap.add_argument('--quantum', type=float, default=QUANTUM, help="seconds"
+                    " the boards run between looks at each other")
     ap.add_argument('--control-port', type=int, help="the Peripherals"
                     " card's controls (U1Controls) on 127.0.0.1:PORT")
     ap.add_argument('--keep', help="a file for the card's state, kept"
@@ -613,12 +632,21 @@ def main():
     for b, _ in boards:
         b.parked()
     host = Host(boards, args.pace)
+    host.quantum = args.quantum
     if args.moonraker:
         host.fetchGcode = _fetch_gcode(args.moonraker)
     if args.u1:
         host.world = U1Controls(boards[0][0], [b for b, _ in boards[1:]], args.keep)
         if args.keep:
             host.world.load()
+        if args.control_port:
+            _control_server(args.control_port, host.world)
+    if args.m1d:
+        import kiln_m1d
+        both = [b for b, _ in boards]
+        host.link = kiln_m1d.CanLink(both, next(b for b in both if b.name == 'mcu'))
+        host.world = kiln_m1d.M1dWorld(both, args.keep)
+        sys.modules['can'] = kiln_m1d.can_module(host.link)
         if args.control_port:
             _control_server(args.control_port, host.world)
     _js_modules(host, args)
@@ -706,7 +734,7 @@ def main():
         printer = klippy.Printer(r, None, start_args)
         if hasattr(host, 'fetchGcode'):
             kl._files_from_moonraker(printer)
-        if world is not None:
+        if args.u1:
             # the plug pulled: klippy stops where it is (the SoC loses power)
             world.unplug = lambda p=printer, r=r: r.register_async_callback(
                 lambda e: p.request_exit('kiln_unplugged'))
