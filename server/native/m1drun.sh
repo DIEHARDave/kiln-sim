@@ -13,7 +13,9 @@
 # env:   D (setup's directory), R (the run's, D/r), QEMU, FW (the boards'
 #        firmware: mcu.bin ...), PACE (1.0; "" = as fast as it goes), QUANTUM,
 #        CONTROL_PORT (7184: /state, /peripherals), WEB_PORT (7187; "" = no
-#        nginx). Moonraker's port is its moonraker.conf's (7125).
+#        nginx), READER_PORT (7185: /reader, a card reader on the printer's
+#        USB, usbreader.py; none is plugged in at first). Moonraker's port is
+#        its moonraker.conf's (7125).
 set -euo pipefail
 SIM=$(cd "$(dirname "$0")/../.." && pwd)
 D=${D:-/data/dev/m1d/run}
@@ -31,7 +33,11 @@ BOARDS=(mcu:mcu:mcu:3 main:main:main_mcu:3 t0:t0:extruder_mcu:4 flex:flex:flexib
 
 # the printer's own view of its files; none of this machine's D-Bus (Moonraker
 # would find this machine's services there)
-NS=(bwrap --dev-bind / / --tmpfs /home --bind "$HOMEDIR" /home/sovol
+# /dev and /sys/class/tty are the printer's: its USB is usbreader.py's
+NS=(bwrap --dev-bind / / --bind "$R/dev" /dev)
+for n in null zero full random urandom tty pts shm; do NS+=(--dev-bind "/dev/$n" "/dev/$n"); done
+# (ptmx must have its pts next to it on its own mount: a link into .host)
+NS+=(--dev-bind /dev /dev/.host --bind "$R/tty" /sys/class/tty --tmpfs /home --bind "$HOMEDIR" /home/sovol
     --bind "$ROOT/stock/usr/local/etc" /usr/local/etc
     --bind "$ROOT/udev" /etc/udev/rules.d --tmpfs /run/dbus
     --bind "$R/thermal" /sys/class/thermal --chdir /home/sovol
@@ -90,6 +96,12 @@ start_moonraker() {
     echo $! > "$R/moonraker.pid"
 }
 
+start_reader() {
+    setsid python3 "$SIM/server/native/usbreader.py" "$R/dev" "$R/tty" "${READER_PORT:-7185}" \
+        "$R/reader.json" </dev/null >"$R/reader.out" 2>&1 &
+    echo $! > "$R/reader.pid"
+}
+
 start_web() {
     [ -n "$WEB_PORT" ] && [ -d "$ROOT/nginx" ] || return 0
     docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
@@ -117,13 +129,17 @@ services() {        # the stand-in systemctl's requests: "ID VERB UNIT"
 
 case "${1:-start}" in
     start)
-        mkdir -p "$R/thermal" "$ROOT/udev" "$HOMEDIR"/printer_data/{gcodes,logs,comms}
+        mkdir -p "$R"/{thermal,dev,tty} "$ROOT/udev" "$HOMEDIR"/printer_data/{gcodes,logs,comms}
         ln -sfn "$HOMEDIR/printer_data/comms/klippy.sock" "$R/klippy.sock"
+        ln -sfn /proc/self/fd "$R/dev/fd"
+        ln -sfn .host/ptmx "$R/dev/ptmx"
+        for n in 0:stdin 1:stdout 2:stderr; do ln -sfn "/proc/self/fd/${n%:*}" "$R/dev/${n#*:}"; done
         ln -sfn "$HOMEDIR/printer_data/logs/klippy.log" "$R/klippy.log"
         stop_pid services
         rm -f "$R"/ctl*
         stop_klipper
-        stop_pid moonraker
+        stop_pid moonraker reader
+        start_reader
         start_klipper
         start_moonraker
         start_web
@@ -136,11 +152,11 @@ case "${1:-start}" in
     stop)
         stop_pid services
         stop_klipper
-        stop_pid moonraker
+        stop_pid moonraker reader
         docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
         ;;
     status)
-        for n in host mcu main t0 flex nozzle feed moonraker services; do
+        for n in host mcu main t0 flex nozzle feed moonraker reader services; do
             if [ -e "$R/$n.pid" ] && kill -0 "$(cat "$R/$n.pid")" 2>/dev/null; then echo "$n: running"
             else echo "$n: stopped"; fi
         done

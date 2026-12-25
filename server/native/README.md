@@ -115,6 +115,14 @@ server/native/m1drun.sh stop
   (`{"lane": 1, "in": false}`; lane 0 is the left head's spool) and takes a
   nozzle out of its dock (`{"dock": 1, "in": false}`). It is kept over a
   restart in `<run dir>/world.json`.
+- **Card reader** (`usbreader.py`): a PN532 on a USB-serial adapter
+  (`/dev/ttyUSB0`) or a LaneTag Bridge with its scale (`/dev/ttyACM0`), the
+  page's chip model on a real tty with a USB port's sysfs entries. None is
+  plugged in at first. On port 7185, `POST /reader` takes
+  `{"reader": "bridge"}` (`"pn532"`, `"none"`),
+  `{"tag": {"text": "SPOOL:12"}}` (an `"openspool"` object, a dump as
+  `"memory"` in hex, `{}` for a blank tag, `null` to take it off) and
+  `{"weight": 850}`. `GET /reader` shows them, and a tag the printer wrote.
 - **Add-ons**: `m1drun.sh sh` is a shell on the emulated printer. `~` is
   `/home/sovol`, and `sudo` and `systemctl restart klipper` or `moonraker`
   work, so an add-on's own installer runs as on the printer.
