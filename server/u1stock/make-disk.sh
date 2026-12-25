@@ -32,6 +32,13 @@ fi
 mkdir -p "$T/oem/overlay/upper/etc/network/interfaces.d"
 printf 'auto eth0\niface eth0 inet dhcp\n' > "$T/oem/overlay/upper/etc/network/interfaces.d/eth0"
 if [ -n "$U1S_EMMC" ]; then
+    # the MCUs for Snapmaker's updater (mcu/u1mcu.py, update-test.sh)
+    mkdir -p "$T/oem/sim/bin"
+    # An update clears the overlay, and the new slot's own S60klipper then
+    # looks for the MCUs on USB, where the VM has none, and tries to restore
+    # them before the slot is committed (S99). Snapmaker's flag skips that.
+    touch "$T/oem/.skip_checking_mcu"
+    for n in lava_io lsusb dfu-util; do install -m 755 "$HERE/mcu/u1mcu.py" "$T/oem/sim/bin/$n"; done
     # the printer's whole eMMC (u1boot.py), from an unpacked update.img
     python3 "$HERE/u1boot.py" make "$U1S_EMMC" "$DISK" --oem "$T/oem" --userdata "$T/userdata"
     exit 0

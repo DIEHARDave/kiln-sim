@@ -115,7 +115,7 @@ emmc.img  GPT, the sectors of Snapmaker's parameter.txt (read back from a U1)
   boot_a boot_b     32 MiB each  boot.img: a FIT, SHA-256 per image, unsigned
   system_a system_b 300 MiB each rootfs.img: squashfs (zstd)
   oem               1 GiB        ext4: the overlay's upper layer, the sim's files
-  userdata          the rest     ext4 (29 GiB on the printer, 3 GiB here)
+  userdata          the rest     ext4 (29 GiB on the printer, 2.3 GiB here)
 ```
 
 Unpack a Snapmaker .bin with PAXX's `scripts/helpers/unpack_firmware.sh`;
@@ -151,4 +151,46 @@ is tried 7 times and slot a starts again; klippy in the VM reaches
 Not modelled: the loader's and U-Boot's own slots, whether Snapmaker's SPL
 takes a try of its own, what U-Boot does after a FIT that doesn't check
 (a reset here), a watchdog for a boot that hangs (pull the plug: kill
-QEMU). The eMMC is a virtio disk (vda), not mmcblk0.
+QEMU). The eMMC is an MMC disk (mmcblk0) on a PCI SDHCI controller, so
+it needs build-kernel.sh's kernel.
+
+## Installing a .bin (update-test.sh)
+
+`update-test.sh <file.bin>` installs a U1 firmware file in the running VM
+(run.sh with U1S_EMMC and U1S_KERNEL) with Snapmaker's own updater:
+`systemUpgrade.sh upgrade all`, with the stock upfileUnpack and
+updateEngine. They unpack the file, flash the MCUs, write the other slot,
+set the A/B data and reboot; u1boot.py starts what they left.
+
+The MCUs are a stand-in (`mcu/u1mcu.py` as lava_io, lsusb and dfu-util,
+from /oem/sim/bin, first in the updater's PATH): a flash file per board,
+DFU when a board gets power with its BOOT line low, and the product string
+of the image it holds. An image that can't start or has another version
+fails the updater's check as on the printer. The heads' BOOT lines go by
+hub port: head0 is HEAD_MCU2_BOOT.
+
+What Snapmaker's updater does (2.2.0), as seen here:
+
+- No check of the version: older, newer and made-up versions all install.
+- `upfileUnpack -c`, the first check, passes a file with damaged contents;
+  the unpack after it finds the MD5 and stops (exit 2).
+- The MCUs go first. Each one's version must equal MCU_DESC, else three
+  tries, the MCUs flashed so far go back to the old firmware, and the
+  update ends (exit 3) before the SoC is touched. A head whose image has
+  the all-zero version of a plain Klipper build is not put back.
+- /oem/.debug goes at the start, even if the update then fails: the next
+  boot clears the overlay.
+- Success ends in a reboot: exit 143 is the updater killed by it.
+
+Tested with files from u1bin.py (workspace repo, U1_Kiln_Port): another
+rootfs goes to slot b, byte for byte, boots and commits; the stock .bin
+from there goes back to slot a; a file whose boot.img doesn't check
+installs, is tried 7 times, and slot a starts again; a damaged file and a
+wrong head firmware leave both slots as they were.
+
+Not covered: starting it from the touchscreen (Local Update), real DFU,
+and the start-up MCU check of a new slot (skipped with Snapmaker's
+/oem/.skip_checking_mcu: the VM has no boards on USB). So the MCUs after
+a fallback to the old slot, which hold the new firmware, aren't tested.
+After an update the overlay with the sim's own files is gone: remake the
+disk (RESET=1) before using klippy or the screen again.

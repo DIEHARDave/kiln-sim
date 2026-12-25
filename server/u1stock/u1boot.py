@@ -401,8 +401,11 @@ class Machine:
             os.unlink(qmp)
         cmd = self.qemu + ['-append', append, '-no-reboot',
                            '-qmp', 'unix:%s,server=on,wait=off' % qmp,
-                           '-drive', 'if=none,file=%s,format=raw,id=emmc' % self.a.emmc,
-                           '-device', 'virtio-blk-device,drive=emmc']
+                           '-drive', 'if=none,file=%s,format=raw,id=emmc' % self.a.emmc]
+        # an MMC disk, /dev/mmcblk0 as on the printer (Snapmaker's
+        # updateEngine wants it); PAXX's virt kernel has no PCI: vda there
+        cmd += (['-device', 'virtio-blk-device,drive=emmc'] if self.a.virtio else
+                ['-device', 'sdhci-pci', '-device', 'emmc,drive=emmc'])
         self.proc = subprocess.Popen(cmd)
         reason = self._qmp_reason(qmp)
         self.proc.wait()
@@ -473,12 +476,13 @@ def main():
     p = sub.add_parser('make')
     p.add_argument('fw', help="unpacked update.img (uboot.img, boot.img, rootfs.img, misc.img)")
     p.add_argument('emmc')
-    p.add_argument('--size', type=int, default=3072, help="MiB (the U1's is 29 GiB)")
+    p.add_argument('--size', type=int, default=4096, help="MiB, a power of two (the U1's is 29 GiB)")
     p.add_argument('--oem', help="directory for the oem partition")
     p.add_argument('--userdata', help="directory for the userdata partition")
     p = sub.add_parser('run')
     p.add_argument('emmc')
     p.add_argument('--append', default='', help="kernel command line (root and slot are added)")
+    p.add_argument('--virtio', action='store_true', help="a virtio disk (vda), not an eMMC")
     p.add_argument('--reset-delay', type=float, default=1.0)
     p.add_argument('--max-boots', type=int, default=0)
     p = sub.add_parser('show')
