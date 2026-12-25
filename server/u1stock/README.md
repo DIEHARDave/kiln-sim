@@ -102,7 +102,7 @@ U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-kl
   supplies yet; no RFID cards in the readers; the Peripherals card isn't
   wired (u1link.py has its controls; CONTROL_PORT).
 
-## Kiln OS's own image (U1S_KILN=1)
+## Kiln OS's own image
 
 The image Kiln's Yocto build makes for the U1 starts here unmodified, from
 the emulated eMMC, with the kernel of the same build:
@@ -110,20 +110,25 @@ the emulated eMMC, with the kernel of the same build:
 ```
 fw/: rootfs.img (kiln-image-snapmakeru1 squashfs), boot.img
      (kiln-boot-snapmakeru1.img), uboot.img and misc.img of a stock .bin
-U1S_KILN=1 U1S_DIR=$PWD U1S_EMMC=$PWD/fw U1S_KERNEL=$PWD/Image \
+U1S_DIR=$PWD U1S_EMMC=$PWD/fw \
     FW=<2.2.0 board firmware> RESET=1 .../run-klippy.sh
 ```
 
+- u1boot.py knows a Kiln slot by its FIT's description and starts the kernel
+  in that FIT (with `lz4`), so the kernel that runs is the one installed. A
+  slot with Snapmaker's system in the same eMMC still starts U1S_KERNEL.
 - kiln-initrd.sh makes an initramfs from the image's own BusyBox. It gives
   the emulated boards' serial lines the printer's names (/dev/ttyS6, the
   heads' by-path ports), then starts the slot's system.
 - The board firmware has to be 2.2.0 as well: u1-klipper ec74215d built from
-  source works (main board and heads). An older main board firmware ends in
+  source works (main board and heads), and so do Snapmaker's own images out
+  of a 2.2.0 .bin (at32f403a.bin as u1-main.bin, at32f415.bin as
+  u1-head.bin). An older main board firmware ends in
   "Unknown command: stepper_set_phase_comp_config".
 - Verified: slot trial and confirm, network, SSH, Moonraker, HelixScreen on
   the panel's 480x320, "Printer is ready", G28 (421 s of wall time at 1/5).
-- Not covered: U-Boot and the boot partition's kernel (its FIT is checked,
-  the VM starts Image), lava_io's GPIOs, Wi-Fi, sound, the camera.
+- Not covered: U-Boot, the FIT's device tree (the RK3562's), lava_io's
+  GPIOs, Wi-Fi, sound, the camera.
 
 ## The eMMC and the boot chain (u1boot.py)
 
@@ -210,6 +215,14 @@ rootfs goes to slot b, byte for byte, boots and commits; the stock .bin
 from there goes back to slot a; a file whose boot.img doesn't check
 installs, is tried 7 times, and slot a starts again; a damaged file and a
 wrong head firmware leave both slots as they were.
+
+Kiln OS as a .bin (u1bin.py build with Kiln's boot.img and rootfs.img, the
+rest Snapmaker's 2.2.0): Snapmaker's updater flashes the MCUs, writes slot b
+and reboots; Kiln starts on the kernel written there, confirms the slot, has
+the stock system's settings and G-code files, "Printer is ready", G28.
+`u1-slot other` and a reboot start Snapmaker's system again, which commits.
+A trial with Klipper and Moonraker held down isn't confirmed: after 300 s
+Kiln reboots into Snapmaker's slot by itself.
 
 Not covered: starting it from the touchscreen (Local Update), real DFU,
 and the start-up MCU check of a new slot (skipped with Snapmaker's

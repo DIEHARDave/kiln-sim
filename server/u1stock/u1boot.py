@@ -35,8 +35,11 @@ eMMC image laid out like the printer's:
   set    writes it: set --slot b --priority 15 --tries 7 --successful 0
          (what an update does to the slot it wrote), or --init, --zero.
 
-The kernel is the virt board's (the FIT's is the RK3562's); everything else
-the guest sees of the eMMC is the image's own.
+Snapmaker's kernel has no drivers for the virt board: its slots start on the
+kernel the QEMU command names. Kiln OS's kernel has them: a slot whose FIT
+says "Kiln OS" starts the kernel in that FIT, with an initramfs made from the
+slot's system partition (kiln-initrd.sh). So one eMMC can hold both systems.
+Everything else the guest sees of the eMMC is the image's own.
 
 Not modelled: the loader's and U-Boot's own slots (uboot_a/b; the image
 holds them), whether Snapmaker's SPL takes a try of its own, what U-Boot
@@ -345,6 +348,41 @@ def check_fit(emmc, start, sectors):
     return None
 
 
+def kiln_slot(emmc, boot, system, out):
+    """None if the boot partition isn't Kiln OS's, else (kernel, initramfs):
+    the FIT's own kernel, and kiln-initrd.sh's from the slot's system"""
+    with open(emmc, 'rb') as f:
+        f.seek(boot[0] * SECTOR)
+        fit = _fdt(f.read(64 << 10))
+        if not fit.get('description', b'').startswith(b'Kiln OS'):
+            return None
+        conf = fit['configurations']
+        conf = conf[conf['default'].rstrip(b'\0').decode()]
+        img = fit['images'][conf['kernel'].rstrip(b'\0').decode()]
+        f.seek(boot[0] * SECTOR + struct.unpack('>I', img['data-position'])[0])
+        data = f.read(struct.unpack('>I', img['data-size'])[0])
+        f.seek(system[0] * SECTOR)
+        head = f.read(96)
+        if head[:4] != b'hsqs':
+            raise ValueError("no squashfs in the slot's system partition")
+        size = (struct.unpack_from('<Q', head, 40)[0] + 4095) & ~4095
+        f.seek(system[0] * SECTOR)
+        root = os.path.join(out, 'slot-system.img')
+        with open(root, 'wb') as o:
+            o.write(f.read(size))
+    kernel = os.path.join(out, 'slot-kernel')
+    if img['compression'].rstrip(b'\0') == b'lz4':
+        data = subprocess.run(['lz4', '-dc'], input=data, stdout=subprocess.PIPE,
+                              check=True).stdout
+    with open(kernel, 'wb') as o:
+        o.write(data)
+    initrd = os.path.join(out, 'kiln-initrd.gz')
+    here = os.path.dirname(os.path.abspath(__file__))
+    subprocess.run([os.path.join(here, 'kiln-initrd.sh'), root, initrd], check=True)
+    os.unlink(root)
+    return kernel, initrd
+
+
 ###########################################################################
 # run
 ###########################################################################
@@ -396,10 +434,19 @@ class Machine:
         suffix = '_' + 'ab'[slot]
         append = "%s root=PARTUUID=%s android_slotsufix=%s" % (
             self.a.append, parts['system' + suffix][2], suffix)
-        qmp = os.path.join(os.path.dirname(os.path.abspath(self.a.emmc)), 'boot-qmp.sock')
+        out = os.path.dirname(os.path.abspath(self.a.emmc))
+        qemu = list(self.qemu)
+        kiln = kiln_slot(self.a.emmc, parts['boot' + suffix], parts['system' + suffix], out)
+        if kiln:
+            logging.info("slot %s is Kiln OS: its own kernel", suffix[1])
+            qemu[qemu.index('-kernel') + 1] = kiln[0]
+            qemu += ['-initrd', kiln[1]]
+            # the RFID readers' stand-ins (py-spidev, gpiod), the sim's on oem
+            append += ' PYTHONPATH=/oem/sim/py'
+        qmp = os.path.join(out, 'boot-qmp.sock')
         if os.path.exists(qmp):
             os.unlink(qmp)
-        cmd = self.qemu + ['-append', append, '-no-reboot',
+        cmd = qemu + ['-append', append, '-no-reboot',
                            '-qmp', 'unix:%s,server=on,wait=off' % qmp,
                            '-drive', 'if=none,file=%s,format=raw,id=emmc' % self.a.emmc]
         # an MMC disk, /dev/mmcblk0 as on the printer (Snapmaker's

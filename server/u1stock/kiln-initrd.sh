@@ -1,6 +1,6 @@
 #!/bin/bash
 # Kiln simulator: the initramfs that starts Kiln OS's U1 image on the QEMU
-# virt board (run.sh with U1S_KILN=<rootfs.img>). The image runs as it is:
+# virt board (u1boot.py, for a slot that holds it). The image runs as it is:
 # before it starts, this puts the emulated boards' serial lines (virtio
 # console ports hvc0-4) where the printer has them (/dev/ttyS6 and the
 # heads' ports on the USB hub), on the devtmpfs the system keeps using,

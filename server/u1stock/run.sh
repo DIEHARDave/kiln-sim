@@ -33,9 +33,8 @@ MR="${U1S_MOONRAKER:-10.0.2.2:7125}"
 # U1S_EMMC=<unpacked update.img>: the printer's whole eMMC (emmc.img: both
 # slots, misc, oem, userdata) and its boot chain's stand-in (u1boot.py)
 # instead of the rootfs image and the data disk.
-# U1S_KILN=1: the slots hold Kiln OS's U1 image, not Snapmaker's. Its kernel
-# (U1S_KERNEL) starts through an initramfs (kiln-initrd.sh) that names the
-# boards' serial lines as the printer does; the image itself is unchanged.
+# A slot with Kiln OS's U1 image starts its own kernel, through an initramfs
+# that names the boards' serial lines as the printer does (u1boot.py).
 DISK=disk.img
 OEMOFF=$((128 << 20))
 if [ -n "$U1S_EMMC" ]; then
@@ -85,12 +84,6 @@ APPEND="$APPEND storagemedia=emmc androidboot.storagemedia=emmc androidboot.mode
 [ -n "$U1S_EMMC" ] || APPEND="$APPEND root=/dev/vda android_slotsufix=_a"
 APPEND="$APPEND androidboot.fwver=ddr-v1.07-6e9ae14bbb,bl31-v1.21,bl32-v1.07,uboot-3ed3e17641-12/30/2025"
 APPEND="$APPEND video=Virtual-1:480x320 net.ifnames=0 initcall_blacklist=rockchip_drm_init"
-if [ -n "$U1S_KILN" ]; then
-    [ -n "$U1S_EMMC" ] || { echo "U1S_KILN needs U1S_EMMC"; exit 1; }
-    "$HERE/kiln-initrd.sh" "$U1S_EMMC/rootfs.img" kiln-initrd.gz
-    # the RFID readers' stand-ins (py-spidev, gpiod), from the sim's oem
-    APPEND="$APPEND PYTHONPATH=/oem/sim/py"
-fi
 rm -f qmp.sock screen-qmp.sock serial.sock
 FWD=hostfwd=tcp:127.0.0.1:${U1S_SSH:-7422}-:22
 EXTRA=()
@@ -105,7 +98,6 @@ if [ -n "$U1S_KLIPPY" ]; then
                 -device "virtconsole,chardev=mcu$i,name=kiln.mcu$i")
     done
 fi
-[ -z "$U1S_KILN" ] || EXTRA+=(-initrd kiln-initrd.gz)
 # U1S_TIMESCALE=N: the SoC's clock runs N times slower than the wall.
 # Emulated arm64 code is a few times slower than the RK3562, so klippy
 # misses its deadlines at full speed (homing: "Timer too close").  The
