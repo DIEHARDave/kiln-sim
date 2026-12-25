@@ -89,3 +89,40 @@ of PAXX's. The page shows whichever one the server runs.
   with SIGKILL.
 - In the bundle, `/home/lava` is moved into the root (`setup.sh`). The page
   has it at `/` in Pyodide's file system.
+
+## The Sovol M1D
+
+Sovol's M1D (two heads on one gantry, the right one changing between six
+docked nozzles, and a six-lane feeder) has no page yet. It runs only here:
+
+```
+server/native/m1dsetup.sh BACKUP.tar.gz     # once; the printer's root file system
+server/native/m1drun.sh                     # Mainsail on :7187, Moonraker on :7125
+server/native/m1drun.sh stop
+```
+
+- **Boards** (`qemu/hw/arm/kiln_m1d.c`): two STM32F407 and four STM32F103
+  with Sovol's Klipper firmware, on an emulated CAN bus. The first F407 is
+  the USB-CAN adapter, as on the printer. `m1dsetup.sh` builds the firmware
+  from the Klipper source on the printer.
+- **Host**: Sovol's own klippy, Moonraker, Mainsail and nginx site, with the
+  printer's unchanged configuration, in a mount namespace with its paths.
+  None of Sovol's files are in this repo.
+- **World** (`py/native/kiln_m1d.py`): the gantry's four Z motors, the bed
+  probe's coil, the docks and the nozzle lock, and the filament in each
+  lane. `GET /state` on the control port (7184) shows it.
+  `POST /peripherals` puts filament in or pulls it out
+  (`{"lane": 1, "in": false}`; lane 0 is the left head's spool) and takes a
+  nozzle out of its dock (`{"dock": 1, "in": false}`). It is kept over a
+  restart in `<run dir>/world.json`.
+- **Add-ons**: `m1drun.sh sh` is a shell on the emulated printer. `~` is
+  `/home/sovol`, and `sudo` and `systemctl restart klipper` or `moonraker`
+  work, so an add-on's own installer runs as on the printer.
+
+Tested on 2026-12-25: G28 with Sovol's Z calibration, `QUAD_GANTRY_LEVEL`,
+every tool change, a feeder load, and a three-head print with
+`START_PRINT` (about 11 minutes). It runs at about real time, and at about
+0.8x while it probes the bed.
+
+Not modeled: the bootloaders, the cameras, Sovol's touchscreen, the tool
+offset sensor (`tools_calibrate`) and the optional heated chamber board.
