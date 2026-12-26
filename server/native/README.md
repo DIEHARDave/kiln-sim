@@ -175,4 +175,11 @@ every tool change, a feeder load, and a three-head print with
 all six nozzles within 0.03 mm of where they were put. It runs at about real time, and at about
 0.8x while it probes the bed.
 
-Not modeled: the bootloaders.
+- **Boot loaders**: each board starts in a boot loader, and programs its own
+  flash (`<run dir>/flash/BOARD.bin`). The loader is CanBoot v0.0.1 (now
+  Katapult), what Sovol's Klipper brings `flash_can.py` for: a stand-in, as
+  Sovol's own loaders aren't in a backup. Flashing: [how](../m1dstock/README.md#flashing-the-boards),
+  in the VM. A flashed board keeps its firmware until `m1dsetup.sh` builds a
+  newer one or its file is deleted.
+
+Not modeled: Sovol's own boot loaders.

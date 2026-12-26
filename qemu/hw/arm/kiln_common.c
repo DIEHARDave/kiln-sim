@@ -377,9 +377,14 @@ static void vclock_sleep_ns(int64_t ns)
  * jump never passes it. A byte sent pulls the limit in to
  * LOCKSTEP_TX_LATENCY_NS later (the serial line's latency), so the host
  * reads the board's messages promptly. vCPU thread only.
+ *
+ * Code that doesn't idle (a boot loader's main loop) has no such point:
+ * LOCKSTEP_BUSY_NS past the limit it is parked between two blocks.
  */
 #define LOCKSTEP_TX_LATENCY_NS 50000
+#define LOCKSTEP_BUSY_NS 100000
 static QEMUTimer *lockstep_timer;
+static bool lockstep_late;
 static int64_t lockstep_attn_at = INT64_MAX;
 
 static bool lockstep_on(void)
@@ -394,15 +399,37 @@ static int64_t lockstep_limit(void)
 
 static void lockstep_arm(void)
 {
+    lockstep_late = false;
     if (lockstep_timer) {
         timer_mod(lockstep_timer, lockstep_limit());
     }
 }
 
+static void lockstep_park(int64_t now);
+
+static void lockstep_park_busy(CPUState *cpu, run_on_cpu_data data)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (lockstep_on() && now >= lockstep_limit()) {
+        bql_unlock();
+        lockstep_park(now);
+        bql_lock();
+    }
+}
+
 static void lockstep_timer_cb(void *opaque)
 {
-    /* only ends the icount slice at the limit: the board parks at its
-     * next idle point */
+    /* ends the icount slice at the limit: the board parks at its next idle
+     * point, if it comes to one */
+    if (!lockstep_on()) {
+        return;
+    }
+    if (lockstep_late) {
+        async_run_on_cpu(first_cpu, lockstep_park_busy, RUN_ON_CPU_NULL);
+    } else {
+        lockstep_late = true;
+        timer_mod(lockstep_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + LOCKSTEP_BUSY_NS);
+    }
 }
 
 static void lockstep_tx(void)

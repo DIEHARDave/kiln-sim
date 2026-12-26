@@ -25,7 +25,7 @@ import { EmulatedPrinter, KlippyTransport, withActiveExtruder } from './emu/emup
 import { connectStock } from './emu/stockprinter';
 import { EmulatedDelta } from './emu/emudelta';
 import { EmulatedM1d } from './emu/m1dfollow';
-import { m1dCard } from './m1dcard';
+import { m1dCard, m1dSystemRow } from './m1dcard';
 import { carriages } from './sim/delta';
 import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
@@ -1285,7 +1285,9 @@ if (delta && klippy && serverBoards && !powerOff) {
   } : { base: `${import.meta.env.BASE_URL}moonraker/`,
     label: 'the boards on the server', where: "native boards and klippy, the stack's Moonraker" });
   if (m1d) {
-    m1d.onState = m1dCard(cards.add('peripherals', 'Peripherals', ICONS.peripherals), nativeSet);
+    const card = cards.add('peripherals', 'Peripherals', ICONS.peripherals);
+    m1d.onState = m1dCard(card, nativeSet);
+    m1dSystemRow(card, 'm1d-system/');
     m1d.start();
     // a print starts on a clean plate
     let was: unknown;

@@ -8,6 +8,90 @@
 import type { Card } from './cards';
 import type { M1dPath } from './emu/m1dfollow';
 
+/** What is plugged into the printer's system in its VM (m1dsystem.py's
+ * GET /system): there only while the VM runs */
+interface M1dSystem {
+  running: boolean; ethernet: boolean; cable: boolean; webcam: boolean; nozzlecam: boolean;
+  xcam1: boolean; xcam2: boolean; scale: number | null; stick: string | null; sticks: string[];
+}
+
+const SCALE_G = 1000;
+
+export function m1dSystemRow(card: Card, base: string): void {
+  const rows = (['USB', 'Bluetooth'] as const).map((name) => {
+    const r = document.createElement('div');
+    r.className = 'set-row';
+    r.hidden = true;
+    const label = document.createElement('span');
+    label.className = 'set-label';
+    label.textContent = name;
+    const seg = document.createElement('span');
+    seg.className = 'card-seg';
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', name);
+    const note = document.createElement('small');
+    note.textContent = name === 'USB' ? 'Lit: it is plugged into the printer'
+      : `Lit: it is on. The scale has ${SCALE_G} g on it`;
+    r.append(label, seg, note);
+    card.body.appendChild(r);
+    return { r, seg, note };
+  });
+  const problem = rows[0].note, usual = problem.textContent;
+  const hide = (v: boolean) => rows.forEach(({ r }) => { r.hidden = v; });
+  let last = '';
+  const show = (s: M1dSystem) => {
+    hide(!s.running);
+    const key = JSON.stringify(s);
+    if (key === last) return;
+    last = key;
+    type Part = [string, boolean, Record<string, unknown>];
+    const usb: Part[] = [
+      ['Ethernet', s.ethernet, { ethernet: !s.ethernet }],
+      ['Network cable', s.cable, { cable: !s.cable }],
+      ['Webcam', s.webcam, { webcam: !s.webcam }],
+      ['Nozzle camera', s.nozzlecam, { nozzlecam: !s.nozzlecam }],
+      ...s.sticks.map((n): Part => [`Stick ${n}`, s.stick === n, { stick: s.stick === n ? null : n }]),
+    ];
+    const bluetooth: Part[] = [
+      ['X camera A', s.xcam1, { xcam1: !s.xcam1 }],
+      ['X camera B', s.xcam2, { xcam2: !s.xcam2 }],
+      ['Scale', s.scale !== null, { scale: s.scale === null ? SCALE_G : null }],
+    ];
+    [usb, bluetooth].forEach((parts, i) => rows[i].seg.replaceChildren(...parts.map(([name, on, change]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = name;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.addEventListener('click', () => {
+        for (const x of rows[i].seg.querySelectorAll('button')) x.disabled = true;
+        last = '';
+        void ask({ method: 'POST', body: JSON.stringify(change) });
+      });
+      return b;
+    })));
+  };
+  const ask = async (init: RequestInit = {}) => {
+    try {
+      const a = await fetch(`${base}system`, { cache: 'no-store', ...init });
+      const s = await a.json() as M1dSystem & { error?: string };
+      if (s.error !== undefined) {
+        problem.textContent = s.error;
+        return;
+      }
+      if (init.method) problem.textContent = usual;
+      show(s);
+    } catch {
+      hide(true);
+    }
+  };
+  const poll = async () => {
+    await ask();
+    setTimeout(() => void poll(), rows[0].r.hidden ? 10000 : 3000);
+  };
+  void poll();
+}
+
 type Post = (change: Record<string, unknown>) => Promise<unknown>;
 
 export function m1dCard(card: Card, post: Post): (s: M1dPath['state']) => void {

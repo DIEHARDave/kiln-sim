@@ -87,6 +87,8 @@ const server = {
     },
   },
   '/m1d-native/': { target: `http://127.0.0.1:${port('KS_M1D_NATIVE', 7184)}`, rewrite: (p: string) => p.replace(/^\/m1d-native/, '') },
+  // the printer's system in its VM: what is plugged in (m1dsystem.py)
+  '/m1d-system/': { target: `http://127.0.0.1:${port('KS_M1D_SYSTEM', 7189)}`, rewrite: (p: string) => p.replace(/^\/m1d-system/, '') },
   '/m1d-moonraker/': { target: `http://127.0.0.1:${port('KS_M1D_MOONRAKER', 7125)}`, ws: true, rewrite: (p: string) => p.replace(/^\/m1d-moonraker/, '') },
   // the stack's Moonraker (server/); its websocket for a page that follows
   // it (?boards=server: the boards and klippy on the server, server/native/)

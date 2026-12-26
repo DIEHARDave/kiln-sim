@@ -172,6 +172,12 @@ class System:
             '-device', 'ich9-usb-ehci1,id=ehci,addr=3.7,multifunction=on',
             '-device', 'pci-ohci,masterbus=ehci.0,firstport=0,num-ports=3,addr=3.0,multifunction=on',
             '-device', 'pci-ohci,masterbus=ehci.0,firstport=3,num-ports=3,addr=3.1',
+            # the bridge board's USB (kiln_native.py --usb-doors): can0, or
+            # its boot loader's serial port
+            '-chardev', 'socket,id=can0,path=%s,reconnect-ms=1000' % os.path.join(RUN, 'can0.sock'),
+            '-device', 'usb-m1d-can,id=bridge,bus=ehci.0,port=3,chardev=can0',
+            '-chardev', 'socket,id=boot,path=%s,reconnect-ms=1000' % os.path.join(RUN, 'boot.sock'),
+            '-device', 'usb-m1d-boot,id=bridgeboot,bus=ehci.0,port=6,chardev=boot',
         ]
         self.p = subprocess.Popen(args, stdin=subprocess.DEVNULL)
         self.qmp = Qmp(os.path.join(RUN, 'system-qmp.sock'))
