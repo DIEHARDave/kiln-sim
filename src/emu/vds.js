@@ -1,6 +1,8 @@
-// A Flashforge VDS filament dryer on a USB to RS-485 adapter (115200 8N1),
-// as a device in Pyodide's FS: ff-vds (its python/ffvds/vds.py) talks to it
-// as to the real dryer. Two chambers, A and B, each with a heater, a fan and
+// A Flashforge VDS filament dryer (115200 8N1, RS-485), on a USB adapter or
+// in the Creator 5's own socket, as a device in Pyodide's FS: ff-vds (its
+// python/ffvds/vds.py) talks to it as to the real dryer. Pulled out, the USB
+// adapter's port is gone; the socket's is a UART of the printer's and stays,
+// with nobody on it. Two chambers, A and B, each with a heater, a fan and
 // a humidity sensor; the text commands ff-vds's PROTOCOL.md lists (M10-M22,
 // every reply a line "M<n> ok. ...", a bad command no reply at all); and its
 // bootloader (M17, then the 1030-byte frames VDS_FLASH sends), so a
@@ -61,15 +63,17 @@ function chamber() {
 }
 
 /**
- * The dryer at `path` (made when plugged in, gone when not).
+ * The dryer at `path` (on USB: made when plugged in, gone when not).
  * @param {any} FS  Pyodide's FS
  * @param {string} path  e.g. /dev/ttyUSB0
  * @param {number} minor  a device number free in klippyhost.js's 64:*
- * @param {{now: () => number, version?: string, roomRh?: number}} opts
- *   now: seconds (the printer's clock)
+ * @param {{now: () => number, version?: string, roomRh?: number, socket?: boolean}} opts
+ *   now: seconds (the printer's clock); socket: the printer's own port, there
+ *   with or without a dryer
  */
 export function addVds(FS, path, minor, opts) {
   const now = opts.now;
+  const socket = !!opts.socket;
   let version = opts.version ?? DEFAULT_VERSION;
   let roomRh = opts.roomRh ?? 45;
   let rate = 1; // the dryer's clock against the printer's (the page's fast-forward)
@@ -285,6 +289,7 @@ export function addVds(FS, path, minor, opts) {
     },
     write(stream, buffer, offset, length) {
       if (gone) throw new FS.ErrnoError(EIO);
+      if (socket && !plugged) return length; // nobody hears it
       if (now() < muteUntil) return length; // restarting into the bootloader: not listening
       // (Emscripten's heap view is signed: 0xFF comes as -1)
       for (const b of buffer.subarray(offset, offset + length)) rx.push(b & 0xff);
@@ -294,15 +299,22 @@ export function addVds(FS, path, minor, opts) {
     poll() { return gone ? POLLIN | POLLERR : POLLOUT | (tx.length ? POLLIN : 0); },
   });
 
+  const makePort = () => {
+    FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+    FS.mkdev(path, dev);
+  };
+  if (socket) makePort();
+
   return {
-    /** Plug the adapter in (its device appears) or pull it */
+    /** Plug the dryer in or pull it: a USB adapter's port comes and goes with it */
     plug(on) {
       if (on === plugged) return;
       plugged = on;
+      if (on || socket) { rx = []; tx = []; }
+      if (socket) return;
       if (on) {
-        gone = false; rx = []; tx = [];
-        FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
-        FS.mkdev(path, dev);
+        gone = false;
+        makePort();
       } else {
         gone = true;
         try { FS.unlink(path); } catch { /* not there */ }

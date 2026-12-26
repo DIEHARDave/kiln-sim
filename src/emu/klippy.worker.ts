@@ -39,7 +39,7 @@ export type HubLane = { lane: number; unit: number; present: boolean; loaded: bo
 // Bluetooth adapter, and its kernel release (the V400's pad: mainline or
 // FLSun's 4.9, which has no Bluetooth)
 export type BleSetup = { adapter: boolean; kernel: string; present: boolean; weight: number };
-export type VdsSetup = { path: string; plugged: boolean; roomRh: number; rate: number; faults: string[] };
+export type VdsSetup = { path: string; socket: boolean; plugged: boolean; roomRh: number; rate: number; faults: string[] };
 export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean;
   // the V400's accelerometer board (an ADXL345 on USB, mcu/build.sh adxl) on the delta's effector
   adxl?: { delta: DeltaGeometry };
@@ -254,7 +254,7 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const vs = m.peripherals?.vds;
   if (vs) {
     // its clock is the printer's, as ff-vds's is
-    vds = addVds(py.FS, vs.path, 42, { now: () => b.parkTime() / 1e9, roomRh: vs.roomRh });
+    vds = addVds(py.FS, vs.path, 42, { now: () => b.parkTime() / 1e9, roomRh: vs.roomRh, socket: vs.socket });
     vds.setRate(vs.rate);
     vs.faults.forEach((f, i) => vds!.setFault(i, f));
     vds.plug(vs.plugged);

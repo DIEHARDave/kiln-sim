@@ -35,7 +35,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { addonsCard, adxlSetup, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import { addonsCard, adxlSetup, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { store, stored } from './storage';
@@ -1267,8 +1267,7 @@ if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osB
       printerName: `${boardProfile.name} (sim)`,
       peripherals: periph ? {
         cfg: peripheralsConfig(periph, profile.id),
-        reader: periph.reader ? { path: readerPath(periph), plugged: periph.plugged, tag: tagImage(periph.tag),
-                                  bridge: periph.bridge, weight: periph.weight } : undefined,
+        reader: readerSetup(periph),
         camera: periph.camera,
         hub: hubSetup(periph, profile.id),
         ble: bleSetup(periph, profile.id),
@@ -1279,6 +1278,7 @@ if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osB
       } : undefined,
       onHubLanes: (lanes, head) => { periphView?.hubLanes(lanes, head); scene.setLanes(lanes); },
       onVds: (v) => periphView?.vds(v),
+      onTagWrite: (t) => periphView?.tagWritten(t),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: (s) => console.log('[klippy]', s),
@@ -1459,13 +1459,13 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
       // the Peripherals card's: the VDS in its socket, a LaneTag card reader
       peripherals: periph ? {
         cfg: peripheralsConfig(periph, profile.id),
-        reader: periph.reader ? { path: readerPath(periph), plugged: periph.plugged, tag: tagImage(periph.tag),
-                                  bridge: periph.bridge, weight: periph.weight } : undefined,
+        reader: readerSetup(periph),
         vds: vdsSetup(periph, profile.id),
         adxl: adxlSetup(periph, profile.id) && profile.delta ? { delta: profile.delta } : undefined,
         hat: periph.hat,
       } : undefined,
       onVds: (v) => periphView?.vds(v),
+      onTagWrite: (t) => periphView?.tagWritten(t),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },
       onKlippyLoad: (here, host) => { klippyLoad = { here, host, at: performance.now() }; },
       onLog: log,
