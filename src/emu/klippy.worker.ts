@@ -47,7 +47,7 @@ export type Peripherals = { cfg: string; reader?: { path: string; plugged: boole
   u1?: { lanes: string[]; tags: (U1Tag | null)[]; plate?: boolean } };
 
 export type ToWorker =
-  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bundle?: string; packages?: string[]; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals; prof?: boolean }
+  | { kind: 'start'; boards: { memory: WebAssembly.Memory; base: number; path: string }[]; config: string; speed: number; origin: string; bundle?: string; packages?: string[]; bridge?: boolean; hostname?: string; printerName?: string; disk?: DiskFiles; peripherals?: Peripherals; prof?: boolean; files?: Record<string, string> }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'speed'; speed: number }
@@ -201,6 +201,9 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   for (const f of pendingFiles.splice(0)) writeFile(f.name, f.text);
   // the Peripherals card's: its config beside the printer's, the reader
   const cfgPath = m.config.slice(0, m.config.lastIndexOf('/') + 1) + 'kiln-sim-peripherals.cfg';
+  // the page's own files beside the printer's config (the Creator 5's
+  // kiln-sim-enclosure.cfg, src/c5model.ts)
+  for (const [name, text] of Object.entries(m.files ?? {})) py.FS.writeFile(m.config.slice(0, m.config.lastIndexOf('/') + 1) + name, text);
   if (m.peripherals?.cfg) py.FS.writeFile(cfgPath, m.peripherals.cfg);
   else if (py.FS.analyzePath(cfgPath).exists) py.FS.unlink(cfgPath);
   if (m.peripherals && cameraOn === null) cameraOn = !!m.peripherals.camera;

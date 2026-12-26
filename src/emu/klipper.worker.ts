@@ -24,9 +24,10 @@ import mainDict from '../mcu/wasm/main.dict?raw';
 import eboardDict from '../mcu/wasm/eboard.dict?raw';
 import heaterDict from '../mcu/wasm/heater.dict?raw';
 import { readDisk, writeDisk, type DiskFiles } from './disk';
+import { IMAGE_ENCLOSURE_CFG } from '../c5model';
 
 export type ToKlipper =
-  | { kind: 'start'; pyodide: string; speed: number; motors: 'demo' | 'foc'; plantModel?: boolean; disk?: DiskFiles }
+  | { kind: 'start'; pyodide: string; speed: number; motors: 'demo' | 'foc'; plantModel?: boolean; disk?: DiskFiles; enclosure?: boolean }
   | { kind: 'gcode'; line: string }
   | { kind: 'file'; name: string; text: string }
   | { kind: 'speed'; speed: number }
@@ -215,6 +216,9 @@ async function start(m: Extract<ToKlipper, { kind: 'start' }>) {
   await py.loadPackage(['cffi', 'jinja2']);
   py.unpackArchive(await (await fetch(klippyZip)).arrayBuffer(), 'zip', { extractDir: '/' });
   pyFS = py.FS;
+  // the Model setting (src/c5model.ts): kiln-model writes enclosure.cfg on
+  // a Pro only; the image has the Pro's (py/stage_kiln.sh)
+  if (m.enclosure === false && py.FS.analyzePath(IMAGE_ENCLOSURE_CFG).exists) py.FS.unlink(IMAGE_ENCLOSURE_CFG);
   // back on after a power cut: the disk as the plug left it
   if (m.disk) writeDisk(py.FS, m.disk);
   for (const f of pendingFiles.splice(0)) writeFile(f.name, f.text);

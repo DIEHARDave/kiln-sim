@@ -27,6 +27,7 @@ import { EmulatedDelta } from './emu/emudelta';
 import { carriages } from './sim/delta';
 import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
+import { c5Model, c5Name, enclosureConfig, setC5Model, ENCLOSURE_CFG } from './c5model';
 import { helixSupported } from './helix/helixscreen';
 import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
@@ -148,6 +149,8 @@ if (params.has('debug'))
     for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
     return btoa(s);
   };
+// the Creator 5's model (Simulator Settings): the Pro's enclosure on the view
+scene.setPro(c5Model() === 'pro');
 scene.setPrinter((emu ?? delta) ? ((emu ?? delta) as unknown as SimPrinter) : printer);
 printer.onReset = () => scene.resetPart();
 
@@ -565,6 +568,20 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
   settingRow('Speed', segment(SPEEDS.map((v) => [String(v), `${v}×`] as const),
     () => String(speed), (v) => setSpeed(Number(v)), 'Simulation speed'),
     emulated ? "What the printer's time aims for against the wall clock (it runs as fast as it can when it can't)" : '');
+  // the Creator 5 or the 5 Pro (src/c5model.ts): one Kiln OS image, the
+  // Pro's extras from creator5-pro.cfg; klippy restarts on a change
+  if (profile.id === 'creator5pro') {
+    settingRow('Model', segment([['base', 'Creator 5'], ['pro', 'Creator 5 Pro']] as const,
+      () => c5Model(), (v) => {
+        if (v === c5Model()) return;
+        if (klippy && !periphCanRestart()) return;
+        setC5Model(v as 'base' | 'pro');
+        if (klippy) { location.reload(); return; }
+        scene.setPro(v === 'pro');
+      }, 'Model'),
+      "The Pro adds the enclosure: the door and its switches, the back panel, the hood, the chamber light, "
+      + "fans and temperature sensor (Kiln's creator5-pro.cfg, as kiln-model includes it). Changing it restarts the printer");
+  }
   // the server answered: the printer's screen on its host (screend.py):
   // Kiln OS's HelixScreen for this printer and build, the one running
   // before stopped; none with the stock firmware
@@ -1264,6 +1281,8 @@ if (klipperEngine && emu && klippy && !reloading && !powerOff) {
       disk,
       motors: motorsMode,
       plantModel: params.get('plant') === 'model',
+      // the Model setting: the Pro's enclosure.cfg or none
+      enclosure: c5Model() === 'pro',
       // (the stage stays up until klippy's first status: its start-up, the
       // boards parked meanwhile, isn't the printer's speed)
       onStage: (s) => { if (s) { emuStage = s; klippy.console(s, 'response'); } },
@@ -1361,10 +1380,12 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
       // Kiln OS's own Creator 5 config (the stock firmware: the bare one), the tool changer on
       // (home with G28 X Y; Z can't home without a probe on Kiln's firmware)
       config: kilnConfig ? `/config/${kilnBuild === 'dev' ? 'dev/' : ''}c5-kiln-toolchange-live.cfg` : '/config/c5-stage-b.cfg',
+      // the Model setting: the Pro's extras or none (kiln-model's enclosure.cfg)
+      files: kilnConfig ? { [ENCLOSURE_CFG]: enclosureConfig(c5Model()) } : undefined,
       speed,
       disk,
       bridge,
-      printerName: `${profile.name} (sim)`,
+      printerName: `${c5Name(c5Model())} (sim)`,
       // the Peripherals card's: the VDS in its socket, a LaneTag card reader
       peripherals: periph ? {
         cfg: peripheralsConfig(periph, profile.id),

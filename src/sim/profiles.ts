@@ -102,7 +102,7 @@ const nozzle = (maxTemp: number, pid: HeaterModel['pid']): HeaterModel => ({
 export const PROFILES: PrinterProfile[] = [
   {
     id: 'creator5pro',
-    name: 'Flashforge Creator 5 Pro',
+    name: 'Flashforge Creator 5 / Pro',
     kinematics: 'corexy',
     min: [-5, -5, -10],
     max: [310, 260, 270],

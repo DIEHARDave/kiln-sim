@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The Creator 5 Pro's Kiln OS printer config for the simulator, from a
+# The Creator 5 / Pro's Kiln OS printer config for the simulator, from a
 # Kiln OS tree: its klipper/creator5/*.cfg as they are, in config/kiln/,
 # with only what the emulated printer needs changed, and config/c5-kiln.cfg
-# including them as the printer's printer.cfg does (with the Pro's
-# extras, no probe, and the tool changer's sections).
+# including them as the printer's printer.cfg does (the Pro's extras
+# through kiln-sim-enclosure.cfg, no probe, and the tool changer's
+# sections).
 #
 # Changed:
 #  - creator5.cfg drives the main board through stock's firmware
@@ -124,12 +125,20 @@ for f in COMMON:
         open(os.path.join(OUT, 'kiln', f), 'w').write(text)
         macros = macros or f == 'kiln-macros.cfg'
 
-open(os.path.join(OUT, 'c5-kiln.cfg'), 'w').write('''\
-# The Creator 5 Pro on Kiln OS's printer config (py/kiln_c5_config.py
-# made this and config/kiln/ from a Kiln OS tree): what printer.cfg
-# includes on a Pro without a probe, and the tool changer's sections.
-[include kiln/creator5.cfg]
+# kiln-model's enclosure.cfg for the Pro (the default; the page rewrites it)
+open(os.path.join(OUT, 'kiln-sim-enclosure.cfg'), 'w').write('''\
+# kiln-model: enclosure (model)
 [include kiln/creator5-pro.cfg]
+''')
+open(os.path.join(OUT, 'c5-kiln.cfg'), 'w').write('''\
+# The Creator 5 / Pro on Kiln OS's printer config (py/kiln_c5_config.py
+# made this and config/kiln/ from a Kiln OS tree): what printer.cfg
+# includes without a probe, and the tool changer's sections.
+[include kiln/creator5.cfg]
+# the model's extras, as kiln-model's /run/kiln/klipper/enclosure.cfg:
+# on a Pro it includes creator5-pro.cfg, on a Creator 5 nothing (the
+# page writes it for its Model setting, src/c5model.ts)
+[include kiln-sim-enclosure.cfg]
 [include kiln/z-no-probe.cfg]
 [include kiln/toolchanger.cfg]
 [include kiln/unit.cfg]

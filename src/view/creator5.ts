@@ -296,6 +296,8 @@ export class Creator5Model {
   private docked: THREE.Group[] = [];
   private dockTubes: THREE.Mesh[] = [];
   private chamberFans: THREE.Group[] = [];
+  // the Pro's enclosure: the door, the back panel, the hood (setPro)
+  private proParts = new THREE.Group();
   // the chamber light (Kiln's [led chamber_led]): its bar's glow and the
   // light it throws, as bright as klippy has the LED
   private lightBar!: THREE.MeshStandardMaterial;
@@ -493,13 +495,15 @@ export class Creator5Model {
       b.box(M.black, xo - 0.5, xo + 1, f(0.1), f(0.135), 18, 30);
     }
     slab(b, M.body, X1, OX1, OYf + t, OYb - t, BASE, LOW - 16, this.sideGrilles());
+    // the Pro's enclosure (setPro): the back panel, the door, the hood
+    const p = new Batch();
     const wx0 = OX0 + 6, wx1 = OX1 - t - 46, wh0 = BASE + 18, wh1 = LOW - 56;
-    b.box(M.body, X0, X1, Yb, OYb, BASE, wh0);
-    b.box(M.body, X0, X1, Yb, OYb, wh1, LOW - 16);
-    b.box(M.body, X0, wx0, Yb, OYb, wh0, wh1);
-    b.box(M.body, wx1, X1, Yb, OYb, wh0, wh1);
+    p.box(M.body, X0, X1, Yb, OYb, BASE, wh0);
+    p.box(M.body, X0, X1, Yb, OYb, wh1, LOW - 16);
+    p.box(M.body, X0, wx0, Yb, OYb, wh0, wh1);
+    p.box(M.body, wx1, X1, Yb, OYb, wh0, wh1);
     for (const [a0, a1, c0, c1] of [[wx0, wx1, wh1 - 2, wh1], [wx0, wx1, wh0, wh0 + 2], [wx0, wx0 + 2, wh0, wh1], [wx1 - 2, wx1, wh0, wh1]])
-      b.box(M.black, a0, a1, OYb - 3, OYb, c0, c1);
+      p.box(M.black, a0, a1, OYb - 3, OYb, c0, c1);
     // the door on -Y: dark frame, glass (below), hinges at -X, handle at +X
     const dx0 = OX0;
     const dx1 = OX1 - t - 40; // the stile under the screen is wider
@@ -513,15 +517,15 @@ export class Creator5Model {
     // in the left post, bends around the glass's edge and ends in a clamp
     // block with two screws on its face (photos)
     for (const [a0, a1, c0, c1] of [[dx0, dx1, dh1 - 2, dh1], [dx0, dx1, dh0, dh0 + 2], [dx0, dx0 + 2, dh0, dh1], [dx1 - 2, dx1, dh0, dh1]])
-      b.box(M.black, a0, a1, dy - 4, dy - 1, c0, c1);
+      p.box(M.black, a0, a1, dy - 4, dy - 1, c0, c1);
     for (const h of [dh0 + 40, dh1 - 70]) {
-      b.box(M.hole, dx0 - 2, dx0 + 6, OYf, OYf + 10, h - 4, h + 34); // the pocket
-      b.box(M.black, dx0 - 1, dx0 + 1.5, dy - 6, OYf + 8, h, h + 30); // bracket into the post
-      b.box(M.black, dx0 - 1, dx0 + 14, dy - 7, dy - 5, h, h + 30); // around the edge, over the glass
-      b.box(M.black, dx0 + 4, dx0 + 22, dy - 12, dy - 7, h + 3, h + 27); // clamp block
-      for (const hh of [h + 9, h + 21]) b.place(new THREE.CylinderGeometry(2, 2, 1, 10).rotateX(Math.PI / 2), M.screw, dx0 + 13, hh, -(dy - 12.5));
+      p.box(M.hole, dx0 - 2, dx0 + 6, OYf, OYf + 10, h - 4, h + 34); // the pocket
+      p.box(M.black, dx0 - 1, dx0 + 1.5, dy - 6, OYf + 8, h, h + 30); // bracket into the post
+      p.box(M.black, dx0 - 1, dx0 + 14, dy - 7, dy - 5, h, h + 30); // around the edge, over the glass
+      p.box(M.black, dx0 + 4, dx0 + 22, dy - 12, dy - 7, h + 3, h + 27); // clamp block
+      for (const hh of [h + 9, h + 21]) p.place(new THREE.CylinderGeometry(2, 2, 1, 10).rotateX(Math.PI / 2), M.screw, dx0 + 13, hh, -(dy - 12.5));
     }
-    b.box(M.silver, dx1 - 30, dx1 - 20, dy - 14, dy - 4, (dh0 + dh1) / 2 - 45, (dh0 + dh1) / 2 + 45);
+    p.box(M.silver, dx1 - 30, dx1 - 20, dy - 14, dy - 4, (dh0 + dh1) / 2 - 45, (dh0 + dh1) / 2 + 45);
     // the right side (+X), where the spools hang (photos): a recessed vent
     // strip (the extruder cooling vent, manual) with the four numbered
     // filament inlets, white oval grommets,
@@ -602,14 +606,16 @@ export class Creator5Model {
     // hood: thin dark edges
     const e = 6;
     const HX0 = OX0 - t;
-    for (const x of [HX0, OX1 - e]) for (const y of [OYf, OYb - e]) b.box(M.bodyDark, x, x + e, y, y + e, LOW, TOP);
+    for (const x of [HX0, OX1 - e]) for (const y of [OYf, OYb - e]) p.box(M.bodyDark, x, x + e, y, y + e, LOW, TOP);
     for (const h of [LOW, TOP - e]) {
-      b.box(M.bodyDark, HX0, OX1, OYf, OYf + e, h, h + e);
-      b.box(M.bodyDark, HX0, OX1, OYb - e, OYb, h, h + e);
-      b.box(M.bodyDark, HX0, HX0 + e, OYf, OYb, h, h + e);
-      b.box(M.bodyDark, OX1 - e, OX1, OYf, OYb, h, h + e);
+      p.box(M.bodyDark, HX0, OX1, OYf, OYf + e, h, h + e);
+      p.box(M.bodyDark, HX0, OX1, OYb - e, OYb, h, h + e);
+      p.box(M.bodyDark, HX0, HX0 + e, OYf, OYb, h, h + e);
+      p.box(M.bodyDark, OX1 - e, OX1, OYf, OYb, h, h + e);
     }
     b.into(this.root);
+    p.into(this.proParts);
+    this.root.add(this.proParts);
 
     const g = new Batch();
     const door = glass(0x7d8e9e, 0.12);
@@ -621,7 +627,12 @@ export class Creator5Model {
     g.box(hood, HX0, HX0 + 2, OYf + e, OYb - e, LOW + e, TOP - e);
     g.box(hood, OX1 - 2, OX1, OYf + e, OYb - e, LOW + e, TOP - e);
     g.box(hood, HX0 + e, OX1 - e, OYf + e, OYb - e, TOP - 2, TOP);
-    g.into(this.root, 10);
+    g.into(this.proParts, 10);
+  }
+
+  /** The Creator 5 Pro's enclosure (src/c5model.ts): the door, the back panel and the hood; a Creator 5 has none */
+  setPro(on: boolean): void {
+    this.proParts.visible = on;
   }
 
   // The ledge's ports over the docks (cable and tube of tool i), and the

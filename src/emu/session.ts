@@ -31,6 +31,7 @@ export interface SessionOptions {
   printerName?: string;        // the name Moonraker's clients show (bridged only)
   disk?: DiskFiles;            // back on after a power cut: the disk as the plug left it (disk.ts)
   peripherals?: Peripherals;   // the Peripherals card's: config and card reader
+  files?: Record<string, string>; // files the page writes beside the printer's config (name: text)
   onTagWrite?: (tag: { uid: number[]; memory: Uint8Array }) => void; // klippy wrote the reader's tag
   onHubLanes?: (lanes: HubLane[], head: boolean) => void; // the LaneTag Hub's lanes, twice a second
   onVds?: (v: VdsView) => void; // the VDS dryer's chambers, twice a second
@@ -132,7 +133,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
          config: o.config, speed: o.speed, origin: location.origin, bundle: o.bundle, packages: o.packages,
          bridge: o.bridge, hostname: o.hostname, printerName: o.printerName, disk: o.disk,
-         peripherals: o.peripherals, prof: new URLSearchParams(location.search).has('prof') });
+         peripherals: o.peripherals, files: o.files, prof: new URLSearchParams(location.search).has('prof') });
   return {
     board,
     boards: Object.fromEntries(specs.map((sp, i) => [sp.machine, all[i].board])),
