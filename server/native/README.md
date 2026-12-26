@@ -93,13 +93,21 @@ of PAXX's. The page shows whichever one the server runs.
 ## The Sovol M1D
 
 Sovol's M1D (two heads on one gantry, the right one changing between six
-docked nozzles, and a six-lane feeder) has no page yet. It runs only here:
+docked nozzles, and a six-lane feeder) runs only here, not in the tab:
 
 ```
 server/native/m1dsetup.sh BACKUP.tar.gz     # once; the printer's root file system
 server/native/m1drun.sh                     # Mainsail on :7187, Moonraker on :7125
 server/native/m1drun.sh stop
 ```
+
+The page shows it at `/?engine=emulated&printer=m1d` (the picker's Sovol
+M1D): both heads where the boards' steps put them, the docks, the lanes and
+the lines each nozzle lays. It follows the control port's trail of the motors
+(`GET /path?since=N`) and Sovol's Moonraker, through the page's server
+(`/m1d-native/` and `/m1d-moonraker/` in `vite.config.ts`; `KS_M1D_NATIVE`
+and `KS_M1D_MOONRAKER` for other ports). Its Peripherals card puts filament
+and nozzles in and takes them out.
 
 - **Boards** (`qemu/hw/arm/kiln_m1d.c`): two STM32F407 and four STM32F103
   with Sovol's Klipper firmware, on an emulated CAN bus. The first F407 is

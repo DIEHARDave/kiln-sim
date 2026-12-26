@@ -518,6 +518,10 @@ def _control_server(port, controls):
         def do_GET(self):
             if self.path.rstrip('/') in ('', '/state'):
                 return self._reply(200, controls.state())
+            path, _, query = self.path.partition('?')
+            if path == '/path' and hasattr(controls, 'path'):   # the M1D's
+                since = query.partition('since=')[2]
+                return self._reply(200, controls.path(int(since) if since.isdigit() else None))
             self._reply(404, {'error': 'GET /state'})
 
         def do_POST(self):

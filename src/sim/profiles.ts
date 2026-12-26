@@ -84,6 +84,10 @@ export interface EmulatedBoard {
   // the same on PAXX's Extended Firmware (OS build "PAXX", the U1's
   // default): Snapmaker's klippy with PAXX's patches (py/u1/stage_u1_paxx.sh)
   paxxBundle?: string;
+  // the boards and klippy run only on the server (the M1D:
+  // server/native/m1drun.sh), the page a client: where the page's server has
+  // their controls and their Moonraker
+  server?: { control: string; moonraker: string };
   // Pyodide packages its klippy imports beyond cffi and jinja2
   packages?: string[];
 }
@@ -314,13 +318,52 @@ export const FLSUN_V400: PrinterProfile = {
   screen: { w: 1024, h: 600 },
 };
 
+// The Sovol M1D: two heads on a gantry that flies over a fixed bed, the
+// right one changing between six nozzles. Emulated only, and only on the
+// server (Sovol's printer.cfg, from the printer's backup)
+export const SOVOL_M1D: PrinterProfile = {
+  id: 'm1d',
+  name: 'Sovol M1D',
+  kinematics: 'corexy',        // (its readout; Klipper's is cartesian, dual_carriage)
+  board: {
+    machine: 'kiln-m1d-main', image: '', config: '', hostname: 'SOVOL',
+    server: { control: 'm1d-native/', moonraker: 'm1d-moonraker/' },
+  },
+  min: [-13, -1, -5],
+  max: [373, 305, 355],
+  limits: {
+    maxVelocity: 600,
+    maxAccel: 10000,
+    squareCornerVelocity: 5,
+    maxZVelocity: 10,
+    maxZAccel: 450,
+  },
+  homingSpeed: [60, 60, 5],
+  endstop: [-8.9, 0, 0],
+  extruder: nozzle(300, { kp: 22, ki: 1, kd: 110 }),
+  bed: {
+    name: 'heater_bed',
+    ambient: 25,
+    heatRate: 0.7,
+    lossRate: 0.005,
+    maxTemp: 110,
+    pid: { kp: 70.9594, ki: 1.1064, kd: 1151.932 },
+  },
+  rotationDistance: { ab: 39, z: 4 },
+  fullSteps: 200,
+  microsteps: 16,
+  speedCap: 0,
+  screen: { w: 800, h: 480 },
+  bedCenter: [170, 150],
+};
+
 // The emulated deltas, by ?printer=
 export const FLSUN_DELTAS = [FLSUN_T1, FLSUN_V400];
 // the simulated printers: the deltas as well
 PROFILES.push(FLSUN_T1, FLSUN_V400);
 // the printers the emulated page boots on boards of their own (profile.board)
 export const BOARD_PROFILES: PrinterProfile[] = [...FLSUN_DELTAS, PROFILES.find((p) => p.id === 'ad5x')!,
-  PROFILES.find((p) => p.id === 'u1')!];
+  PROFILES.find((p) => p.id === 'u1')!, SOVOL_M1D];
 
 /** Where a sample print goes: the bed's middle (a delta's is X0 Y0) */
 export function bedCenter(p: PrinterProfile): [number, number] {

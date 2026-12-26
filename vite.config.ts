@@ -77,6 +77,10 @@ const server = {
   // the U1's controls on the server's boards (server/native/: kiln_native.py
   // --control-port): the Peripherals card and the power button, ?boards=server
   '/u1-native/': { target: `http://127.0.0.1:${port('KS_U1_NATIVE', 7183)}`, rewrite: (p: string) => p.replace(/^\/u1-native/, '') },
+  // the Sovol M1D (server/native/m1drun.sh): its world's controls and its
+  // own Moonraker
+  '/m1d-native/': { target: `http://127.0.0.1:${port('KS_M1D_NATIVE', 7184)}`, rewrite: (p: string) => p.replace(/^\/m1d-native/, '') },
+  '/m1d-moonraker/': { target: `http://127.0.0.1:${port('KS_M1D_MOONRAKER', 7125)}`, ws: true, rewrite: (p: string) => p.replace(/^\/m1d-moonraker/, '') },
   // the stack's Moonraker (server/); its websocket for a page that follows
   // it (?boards=server: the boards and klippy on the server, server/native/)
   '/moonraker/': { target: `http://127.0.0.1:${port('KS_MOONRAKER', 7125)}`, ws: true, rewrite: (p: string) => p.replace(/^\/moonraker/, '') },

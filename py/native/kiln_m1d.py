@@ -11,7 +11,7 @@
 #    the feeder's filaments.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import bisect, json, logging, math, os, socket, struct, threading, time, types
+import bisect, collections, json, logging, math, os, socket, struct, threading, time, types
 
 FRAME = struct.Struct('<IBBBB8s')
 FRAME_SIZE = 16
@@ -219,6 +219,12 @@ FEED_GEAR = 30.0        # from the switch to the feed gear
 TUBE_MM = (1250.0, 1150.0, 1100.0, 1050.0, 1000.0, 950.0)
 HEAD_GEAR = 25.0        # from the toolhead's switch to its extruder gear
 
+# The trail of where the motors were (GET /path, the page's 3D view): a
+# sample every PATH_S of the printer's time while something moves
+PATH_S = 0.004
+PATH_KEEP = 20000
+BED_MID = (165.0, 150.0)
+
 
 class M1dWorld:
     def __init__(self, boards, keep=None):
@@ -242,6 +248,10 @@ class M1dWorld:
         self.wheel = [0.0] * 6
         self.dirty = True
         self.unsaved, self.saved_at = False, 0.0
+        self.trail = collections.deque(maxlen=PATH_KEEP)
+        self.trail_n = 0            # samples so far
+        self.trail_t = -1.0
+        self.trail_due = False      # moved since the last sample
         self.load()
 
     # klippy.worker.ts-shaped controls ---------------------------------
@@ -291,6 +301,34 @@ class M1dWorld:
                 'locked': self.turn >= LOCK_AT, 'lanes': self.lanes, 'spool0': self.spool0,
                 'eddy_hz': self.hz}
 
+    def path(self, since=None):
+        # the samples after the first `since` ([time, x, x1, y, z, lift, e0,
+        # e1]: s, mm); without it the last one. "n": where to go on from
+        with self.lock:
+            n = self.trail_n
+            new = 1 if since is None or since > n else n - since
+            new = min(new, len(self.trail))
+            samples = [self.trail[i] for i in range(len(self.trail) - new,
+                                                    len(self.trail))]
+        return {'n': n, 'time': self._time(), 'path': samples, 'state': self.state()}
+
+    def _time(self):
+        return round(self.b['main'].park_time() / 1e9, 4)
+
+    def _record(self, moved):
+        self.trail_due = self.trail_due or bool(moved)
+        p = self.pos
+        if not self.trail_due or len(p) < 13:
+            return
+        t = self._time()
+        if t - self.trail_t < PATH_S:
+            return
+        self.trail_due, self.trail_t = False, t
+        s = (t, p['x'], p['x1'], p['y'], self._z(*BED_MID), p['lift'], p['e0'], p['e1'])
+        with self.lock:
+            self.trail.append([round(v, 4) for v in s])
+            self.trail_n += 1
+
     # the boards ----------------------------------------------------------
     def level(self, board, name, on):
         key = (board, name)
@@ -312,6 +350,7 @@ class M1dWorld:
                     else:
                         moved[m] = 0.0
                     self.pos[m] = v
+        self._record(moved)
         if not moved and not self.dirty:
             self.save_soon()
             return

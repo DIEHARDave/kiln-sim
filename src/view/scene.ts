@@ -17,6 +17,7 @@ import { Creator5Model } from './creator5';
 import { DeltaModel } from './deltaview';
 import { Ad5xModel } from './ad5x';
 import { U1Model } from './u1';
+import { M1dModel } from './m1d';
 
 // A printer-specific model: its parts the scene moves and lights
 type PrinterModel = Pick<Creator5Model, 'root' | 'bed' | 'beam' | 'head' | 'bedHeat' | 'nozzleTip' | 'fanBlades' | 'nozzleY' | 'partY'> & {
@@ -166,6 +167,7 @@ export class PrinterScene {
     else if (this.printer.profile.kinematics === 'delta') this.buildModel(new DeltaModel(this.printer.profile));
     else if (this.printer.profile.id === 'ad5x') this.buildModel(new Ad5xModel(this.printer.profile));
     else if (this.printer.profile.id === 'u1') this.buildModel(new U1Model(this.printer.profile));
+    else if (this.printer.profile.id === 'm1d') this.buildModel(new M1dModel(this.printer.profile));
     else this.buildGeneric();
     // the extruded part
     this.active = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), this.mat(this.filamentColor, { roughness: 0.5 }));
