@@ -35,7 +35,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { addonsCard, adxlSetup, bleSetup, hubSetup, ifsSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import { addonsCard, adxlSetup, bleSetup, cameraCard, hubSetup, ifsSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, USB_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { store, stored } from './storage';
@@ -1116,6 +1116,15 @@ function periphCanRestart(): boolean {
     || confirm('A print is running. This restarts the printer and ends it. Go on?');
 }
 if (periph) {
+  // Kiln OS serves the U1's case camera; stock's goes through Snapmaker's
+  // unisrv (MQTT), not modeled
+  if (USB_PRINTERS.includes(profile.id) || (HAT_PRINTERS.includes(profile.id) && kilnOs)) {
+    cameraCard(cards.add('camera', 'Camera', ICONS.camera), periph, {
+      printer: profile.id,
+      setCamera: (on) => { session?.setCamera(on); cameraFeed(on && !powerOff); },
+      server: serverReady,
+    });
+  }
   // two cards: the maker's own parts, and LaneTag's devices (third party)
   periphCard = cards.add('peripherals', 'Official peripherals', ICONS.peripherals);
   const thirdCard = cards.add('peripherals-3p', 'Third-party peripherals', ICONS.peripherals);
@@ -1126,7 +1135,6 @@ if (periph) {
     setTag: (tag) => session?.setTag(tag),
     setWeight: (grams) => session?.setWeight(grams),
     setBlePresent: (on) => session?.setBlePresent(on),
-    setCamera: (on) => { session?.setCamera(on); cameraFeed(on && cameraHere); },
     plugHub: (on) => session?.plugHub(on),
     setHubSpool: (lane, on) => session?.setHubSpool(lane, on),
     setHubUnit: (unit, on) => session?.setHubUnit(unit, on),
@@ -1140,14 +1148,10 @@ if (periph) {
     setU1Tag: (lane, tag) => { session?.setU1Tag(lane, tag); void nativeSet({ tagLane: lane, tag: nativeTag(tag) }); },
     u1Spools: (colors) => scene.setSpools(colors),
     u1Lanetag: kilnOs,
-    // Kiln OS serves the U1's case camera; stock's goes through Snapmaker's
-    // unisrv (MQTT), not modeled
-    u1Camera: kilnOs,
     plugIfs: (on) => session?.plugIfs(on),
     setIfsPower: (on) => session?.setIfsPower(on),
     setIfsFault: (fault) => session?.setIfsFault(fault),
     setIfsSpool: (lane, on) => session?.setIfsSpool(lane, on),
-    server: serverReady,
     setPurgeBin: (on) => scene.setPurgeBin(on),
   }, thirdCard);
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera && cameraHere); });
@@ -1179,9 +1183,9 @@ if (!periph && PURGE_PRINTERS.includes(profile.id)) {
   const noop = () => {};
   peripheralsCard(cards.add('peripherals-3p', 'Third-party peripherals', ICONS.peripherals), viewPeriph, {
     printer: profile.id, canRestart: () => true, viewOnly: true,
-    plug: noop, setTag: noop, setWeight: noop, setBlePresent: noop, setCamera: noop, plugHub: noop, setHubSpool: noop,
+    plug: noop, setTag: noop, setWeight: noop, setBlePresent: noop, plugHub: noop, setHubSpool: noop,
     setHubUnit: noop, plugIfs: noop, setIfsPower: noop, setIfsFault: noop, setIfsSpool: noop, plugVds: noop, setVdsFault: noop, setVdsRoom: noop, setVdsRate: noop, setHat: noop, setPlate: noop,
-    setU1Lane: noop, setU1Tag: noop, u1Spools: noop, server: serverReady,
+    setU1Lane: noop, setU1Tag: noop, u1Spools: noop,
     setPurgeBin: (on) => scene.setPurgeBin(on),
   });
 }

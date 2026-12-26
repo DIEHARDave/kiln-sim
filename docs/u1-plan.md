@@ -227,7 +227,7 @@ tags; on Kiln OS the plugin does.
    - the camera, on Kiln OS. The case camera is behind /webcam/
      (server/camera.py, the page's frames: the 3D view from the camera's
      place, 960x540, brightened as the camera exposes for the dark
-     chamber): /webcam/stream, /webcam/snapshot.jpg, 16:9. The Peripherals card's Case camera row
+     chamber): /webcam/stream, /webcam/snapshot.jpg, 16:9. The Camera card
      turns it on or off (Moonraker's entry enabled or disabled) and shows
      the stream. Its place (under the roof, front left, over the gantry)
      is a guess. Stock 2.2.0 serves its camera through Snapmaker's unisrv

@@ -91,7 +91,8 @@ localhost); where neither works the sim's own touchscreen takes its place.
   `docs/protocol.md`, protocol 2: BridgeInfo, Get/SetConfig, and an HX711
   scale's ScaleStatus and ScaleControl), and the weight on the scale set
   live from the card; the plugin finds the bridge and its scale itself.
-  And a USB camera (live): the chamber from the 3D view, served as Kiln
+  A USB camera has a card of its own, Camera (live, its switch in the
+  header): the chamber from the 3D view, served as Kiln
   serves a camera (`server/camera.py`: ustreamer's `/webcam/stream` and
   `/webcam/snapshot`, in Moonraker's network) and in Moonraker's webcams
   as Kiln registers it ("Chamber/Bed"), so HelixScreen and slicers show

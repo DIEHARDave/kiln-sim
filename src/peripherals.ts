@@ -6,9 +6,7 @@
 // same emulator with the bridge's own commands) and the weight on its
 // scale, and a tag to lay on it. Adding the reader puts the plugin's section in
 // the printer's config (kiln-sim-peripherals.cfg), so it restarts the
-// printer; plugging it in and out and the tag are live. And a USB camera:
-// the chamber from the 3D view, served as Kiln serves a camera (server/
-// camera.py, ustreamer's /webcam/) and registered with Moonraker; live. And a LaneTag Hub (lanetag-hub: its
+// printer; plugging it in and out and the tag are live. And a LaneTag Hub (lanetag-hub: its
 // firmware's own multiplexer, src/emu/lanetag_hub.js) with two Flashforge
 // IFS units behind it, set up as on a real T1: AFC with the hub's AFC_IFS
 // unit and the [ifs] module (lanetag-hub-klipper), the T1's runout switch
@@ -103,7 +101,7 @@ function whileShown(img: HTMLImageElement, on: () => boolean): () => void {
   return refresh;
 }
 
-// the printers with a USB camera row (Kiln's camera feature as the FLSun
+// the printers with a USB camera (the Camera card; Kiln's camera feature as the FLSun
 // images run it); the LaneTag card reader and Bridge are on every printer's
 // card (lanetag_klipper runs on all of them)
 export const USB_PRINTERS = ['flsunt1', 'flsunv400'];
@@ -464,7 +462,6 @@ export interface PeripheralsHooks {
   setTag(tag: TagImage | null): void;    // live
   setWeight(grams: number): void;        // live: the bridge's scale, the Bluetooth scale
   setBlePresent(on: boolean): void;      // live: the Bluetooth scale on or off
-  setCamera(on: boolean): void;          // live
   plugHub(on: boolean): void;            // live
   setHubSpool(lane: number, on: boolean): void; // live
   setHubUnit(unit: number, on: boolean): void;  // live
@@ -478,12 +475,10 @@ export interface PeripheralsHooks {
   setU1Tag(lane: number, tag: U1Tag | null): void; // live: the tag on a U1 lane's spool
   u1Spools(colors: (number | null)[]): void;      // the model's spools
   u1Lanetag?: boolean;                   // the U1 on Kiln OS, with lanetag-klipper: its Filament Detection row
-  u1Camera?: boolean;                    // the U1 on Kiln OS: its case camera served at /webcam/ (the Case camera row)
   plugIfs(on: boolean): void;            // live
   setIfsPower(on: boolean): void;        // live
   setIfsFault(fault: string): void;      // live
   setIfsSpool(lane: number, on: boolean): void; // live
-  server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
   setPurgeBin?(on: boolean): void;       // live: the purge bin on the model
   viewOnly?: boolean;                    // no emulated printer to plug parts into: the model's rows only
 }
@@ -512,8 +507,61 @@ export interface PeripheralsView {
 }
 
 /**
+ * The Camera card: the printer's camera (the deltas' USB camera, the U1's
+ * case camera on Kiln OS) as Kiln serves it: the chamber from the 3D view,
+ * through server/'s camera.py (ustreamer's /webcam/) and in Moonraker's
+ * webcams. The picture is that stream, what HelixScreen gets. The switch in
+ * the header turns the camera on or off, live, also while the card is folded.
+ */
+export function cameraCard(card: Card, state: PeripheralState, h: {
+  printer: string;
+  setCamera(on: boolean): void;          // live
+  server: Promise<boolean>;              // server/ runs (its camera.py serves the stream)
+}): void {
+  const builtIn = HAT_PRINTERS.includes(h.printer);
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'set-button cam-switch';
+  toggle.setAttribute('role', 'switch');
+  toggle.setAttribute('aria-label', 'Camera');
+  toggle.title = builtIn ? 'Turn the case camera on or off' : 'Plug the USB camera in or out';
+  toggle.disabled = true;
+  const img = document.createElement('img');
+  img.className = builtIn ? 'cam-view wide' : 'cam-view';
+  img.alt = 'The camera\'s stream, as Moonraker\'s clients get it';
+  const note = document.createElement('small');
+  note.className = 'cam-note';
+  let server: boolean | null = null; // not known yet
+  const stream = whileShown(img, () => state.camera && !!server);
+  const paint = () => {
+    const live = state.camera && !!server;
+    toggle.disabled = !server;
+    toggle.textContent = state.camera ? 'On' : 'Off';
+    toggle.classList.toggle('on', live);
+    toggle.setAttribute('aria-checked', String(state.camera));
+    img.hidden = !live;
+    note.textContent = server === false ? 'Needs server/ (its camera.py serves the stream): it isn\'t running'
+      : !state.camera ? 'The camera is off'
+      : builtIn ? 'The camera built into the chamber, "case" in Moonraker\'s webcams. The picture is the 3D view from the camera\'s place'
+      : 'A USB camera in the chamber, "Chamber/Bed" in Moonraker\'s webcams. The picture is the 3D view';
+    card.setStatus(server === false ? 'needs server/' : state.camera ? 'on' : 'off');
+    stream();
+  };
+  toggle.addEventListener('click', () => {
+    state.camera = !state.camera;
+    save(h.printer, state);
+    h.setCamera(state.camera);
+    paint();
+  });
+  card.tools.appendChild(toggle);
+  card.body.append(img, note);
+  paint();
+  void h.server.then((on) => { server = on; paint(); });
+}
+
+/**
  * The Peripherals cards: `card` has the printer maker's own parts (official:
- * cameras, the U1's top cover and feeders, the AD5X's IFS, the VDS in the Creator 5's socket, the level
+ * the U1's top cover and feeders, the AD5X's IFS, the VDS in the Creator 5's socket, the level
  * switch, the U1's Filament Detection), `third` LaneTag's devices and what
  * maps to them (card readers, the Bridge's and Bluetooth scales, the LaneTag
  * Hub) and parts on adapters (a VDS on USB to RS-485).
@@ -542,7 +590,6 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       if (!state.plate) parts.push('plate off');
       if (h.u1Lanetag && state.u1Detect === 'lanetag') parts.push('LaneTag');
     }
-    if (state.camera && (!HAT_PRINTERS.includes(h.printer) || h.u1Camera)) parts.push('camera');
     if (state.vds && VDS_PRINTERS.includes(h.printer))
       (VDS_OFFICIAL.includes(h.printer) ? parts : theirs).push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) theirs.push(state.hubPlugged ? 'hub' : 'hub unplugged');
@@ -605,7 +652,6 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     feederRows();
     plateRow();
     hatRows();
-    if (h.u1Camera) caseCamRow();
     vdsRows();
     status();
     return api;
@@ -655,40 +701,6 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       location.reload();
     }, 'Card reader'),
     'An NFC reader for spool tags, read by LaneTag for Klipper (lanetag_klipper): a PN532 on a USB-serial adapter, or a LaneTag Bridge (a PN532 and a scale on USB). Changing it restarts the printer');
-
-  // the camera, live: before the reader's rows, which stop here without one
-  official();
-  const camRow = !USB_PRINTERS.includes(h.printer) ? null : row('Camera', seg([['off', 'None'], ['usb', 'USB camera']],
-    () => (state.camera ? 'usb' : 'off'), (v) => {
-      state.camera = v === 'usb';
-      save(h.printer, state);
-      h.setCamera(state.camera);
-      preview();
-      status();
-    }, 'Camera'), 'A UVC camera in the chamber: Kiln serves it at /webcam/ and adds it to Moonraker\'s webcams (HelixScreen, slicers)');
-  const view = document.createElement('img');
-  view.className = 'periph-cam';
-  view.alt = 'The camera\'s stream, as Moonraker\'s clients get it';
-  // the stream itself, through server/'s camera: what HelixScreen gets
-  const previewSrc = whileShown(view, () => state.camera);
-  const preview = () => {
-    view.hidden = !state.camera;
-    previewSrc();
-  };
-  if (camRow) {
-  camRow.appendChild(view);
-  camRow.hidden = true;
-  void h.server.then((on) => {
-    camRow.hidden = false;
-    if (!on) {
-      (camRow.querySelector('.card-seg') as HTMLElement).hidden = true;
-      (camRow.querySelector('small') as HTMLElement).textContent = 'Needs server/ (its camera.py serves the stream): it isn\'t running';
-      return;
-    }
-    // the picture comes a moment after the frames start
-    setTimeout(preview, 1500);
-  });
-  }
 
   official();
   if (IFS_PRINTERS.includes(h.printer)) ifsRows();
@@ -999,30 +1011,6 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         + 'chips, a coil per spool) reads the tag: only MIFARE Classic tags signed by Snapmaker. An unsigned or OpenSpool tag shows as no spool, as on the printer');
     }
     api.u1Lanes = (lanes) => lanes.forEach((on, i) => { if (sw[i]) sw[i].textContent = on ? 'at the head' : 'clear of the head'; });
-  }
-
-  // The U1's case camera on Kiln OS: on or off, and its picture
-  function caseCamRow() {
-    const camLine = row('Case camera', seg([['off', 'Off'], ['on', 'On']], () => (state.camera ? 'on' : 'off'), (v) => {
-      if ((v === 'on') === state.camera) return;
-      state.camera = v === 'on';
-      save(h.printer, state);
-      h.setCamera(state.camera);
-      paint();
-      status();
-    }, 'Case camera'),
-    'The camera built into the chamber: at /webcam/ and in Moonraker\'s webcams as "case" (Mainsail, Fluidd, '
-      + 'HelixScreen), 16:9. The picture is the 3D view from the camera\'s place');
-    const img = document.createElement('img');
-    img.className = 'periph-cam';
-    img.alt = 'The case camera\'s stream, as Moonraker\'s clients get it';
-    const stream = whileShown(img, () => state.camera);
-    const paint = () => {
-      img.hidden = !state.camera;
-      stream();
-    };
-    camLine.appendChild(img);
-    paint();
   }
 
   // The U1's build plate: on the bed, or taken off for the XYZ offset calibration

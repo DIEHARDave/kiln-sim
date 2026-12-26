@@ -982,12 +982,21 @@ body.dropping::after {
   opacity: 0.45;
   cursor: default;
 }
-.periph-cam {
-  grid-column: 2;
-  width: 320px;
-  max-width: 100%;
+.cam-view {
+  width: 100%;
   aspect-ratio: 4 / 3;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: #12151a;
+}
+.cam-view.wide {
+  aspect-ratio: 16 / 9;
+}
+.cam-note {
+  align-self: stretch;
+  color: var(--ink-2);
+}
+.cam-switch.on {
+  border-color: var(--accent);
+  color: var(--accent);
 }
