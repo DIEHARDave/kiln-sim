@@ -16,10 +16,10 @@
 #    page's server (/moonraker/), with the worker's fetch.
 #
 # The add-ons' modules (PATCHED: AFC, ifs.py, ..., the plugins' packages)
-# get these in place of time, threading, queue, select, termios and fcntl whenever they import
-# them, by "import" or "from ... import", at their top or in a function
-# (install(), from py/kiln_lockstep.py). Klipper's and Kiln's other modules
-# stay as they are.
+# get these in place of time, threading, queue, select, termios and fcntl
+# whenever they import them, by "import" or "from ... import", at their top
+# or in a function (install(), from py/kiln_lockstep.py). Klipper's and
+# Kiln's other modules stay as they are.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import builtins, importlib.abc, importlib.util, io, logging, os, sys, types

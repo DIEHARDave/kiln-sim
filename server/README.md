@@ -194,7 +194,9 @@ Moonraker's host, `http://moonraker/webcam/...`, as on the printer.
 Unplugged, the webcam is disabled and the URLs answer 502. The picture is
 the page's: 640x480 JPEG frames of the chamber from the 3D view, POSTed
 to `/kiln-camera/frame` (:7129, the test stack's :7229) five times a
-second.
+second while someone watches, else once every five. Frames are taken from
+the sim's own page only (`origins.py`), up to 4 MB each. The printer host's
+limits leave this container alone: it renders nothing a printer would.
 
 ## Sleigh the Demons
 
@@ -251,5 +253,6 @@ containers only (by compose project).
   a `.local` or `.lan` name. For another name set `KS_HOSTS` (comma-separated)
   for both `docker compose` and `npm run dev`.
 
-`npm run test:py` (`python3 -m unittest discover server`) tests `limits.py`, `bridge.py` and
-`origins.py` (the bridge's need `tornado`).
+`npm run test:py` (`python3 -m unittest discover server`) tests `limits.py`, `camera.py`,
+`bridge.py` and `origins.py` (the bridge's need `tornado`), and `py/`'s
+Python on this machine's.

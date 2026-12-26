@@ -14,7 +14,7 @@ export interface HostLimits {
 }
 
 interface Stat {
-  role: 'moonraker' | 'helix';
+  role: 'moonraker' | 'camera' | 'helix';
   cpu_pct: number;                    // % of one of the server's cores
   cpu_of_limit: number | null;        // % of its limit
   memory_mb: number;

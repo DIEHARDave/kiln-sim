@@ -105,8 +105,15 @@ def containers():
         name = c['Names'][0].lstrip('/')
         if not ours(name, c.get('Labels')):
             continue
-        out[name] = 'moonraker' if 'moonraker' in name else 'helix'
+        out[name] = role_of(name)
     return out
+
+
+def role_of(name):
+    '''What a container is on the printer. The camera (camera.py) stands in
+    for ustreamer, on frames the page renders: its load isn't the printer's,
+    so it has no limits'''
+    return next((r for r in ('moonraker', 'camera') if r in name), 'helix')
 
 
 def put_file(name, folder, filename, text):
@@ -197,7 +204,7 @@ def save_state():
 def apply(host, only=None):
     applied = {}
     for name, role in containers().items():
-        if only and name != only:
+        if role == 'camera' or (only and name != only):
             continue
         cpus, cpuset, mem = limits_for(host, role)
         status, res = docker('POST', '/containers/%s/update' % name, {
@@ -365,7 +372,9 @@ class Handler(BaseHTTPRequestHandler):
             on = body.get('on')
             if not isinstance(on, bool):
                 return self._send(400, {'error': 'on: true or false'})
-            names = sorted(all_containers())
+            # Moonraker on first and off last: the camera is in its network
+            names = sorted(all_containers(), key=lambda n: (role_of(n) != 'moonraker', n),
+                           reverse=not on)
             for name in names:
                 docker('POST', '/containers/%s/%s' % (name, 'start' if on else 'kill'))
             self._send(200, {'on': on, 'containers': names})

@@ -45,6 +45,9 @@ services:
     command: ["python3", "/server/camera.py"]
     volumes:
       - ./camera.py:/server/camera.py:ro
+      - ./origins.py:/server/origins.py:ro
+    environment:
+      KS_HOSTS: ${KS_HOSTS:-}
   moonraker:
     build:
       context: .
