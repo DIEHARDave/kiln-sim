@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Kiln simulator, the Sovol M1D on native boards (kiln_native.py --m1d):
-# what is between its six boards (qemu/hw/arm/kiln_m1d.c).
+# what is between its seven boards (qemu/hw/arm/kiln_m1d.c).
 #
 #  - CanLink: the CAN bus that joins them, and Linux's end of the USB-to-CAN
 #    bridge (can0): klippy's CAN sockets. The boards' byte rings carry
@@ -90,8 +90,12 @@ class CanLink:
         self.sockets = []
         self.into = {b: b'' for b in boards}    # frames their rings had no room for
         self.frames = {b.name: 0 for b in boards}
+        self.off = set()        # boards that aren't plugged in (M1dWorld)
 
     def _put(self, board, data):
+        if board.name in self.off:
+            self.into[board] = b''
+            return
         data = self.into[board] + data
         n = board.write_rx(data) if data else 0
         self.into[board] = data[n:]
@@ -119,6 +123,8 @@ class CanLink:
             if not b.tx_pending():
                 continue
             data = b.read_tx()
+            if b.name in self.off:
+                continue
             self.frames[b.name] += len(data) // FRAME_SIZE
             bus = []
             for i in range(0, len(data), FRAME_SIZE):
@@ -155,7 +161,7 @@ def can_module(link):
 # The printer
 ######################################################################
 
-EV_POSITION = 20
+EV_RESET, EV_POSITION, EV_AIR = 4, 20, 21
 IN_GPIO_LEVEL, IN_VALUE = 0x81, 0x84
 IV_MOTOR, IV_EDDY, IV_AMBIENT = 0, 1, 2
 
@@ -238,9 +244,18 @@ PATH_KEEP = 20000
 BED_MID = (165.0, 150.0)
 
 
+# The boards the printer runs without (their [mcu] is `optional`), and
+# whether a new one has them
+OPTIONAL = {'feed': True, 'chamber': False}
+
+
 class M1dWorld:
-    def __init__(self, boards, keep=None):
+    def __init__(self, boards, keep=None, link=None):
         self.b = {b.name: b for b in boards}
+        self.link = link
+        self.plugged = {n: on for n, on in OPTIONAL.items() if n in self.b}
+        self.powered = dict.fromkeys(self.plugged, True)    # as QEMU starts them
+        self.air = 25.0
         self.keep = keep
         self.lock = threading.Lock()
         self.pos = {}
@@ -266,6 +281,7 @@ class M1dWorld:
         self.trail_t = -1.0
         self.trail_due = False      # moved since the last sample
         self.load()
+        self._plugs()
 
     # klippy.worker.ts-shaped controls ---------------------------------
     def load(self):
@@ -278,6 +294,8 @@ class M1dWorld:
         self.head, self.turn = kept['head'], kept['turn']
         self.lanes, self.spool0 = kept['lanes'], kept['spool0']
         self.nozzles = kept.get('nozzles', self.nozzles)
+        for n in self.plugged:
+            self.plugged[n] = kept.get('boards', {}).get(n, self.plugged[n])
 
     def save(self):
         if not self.keep:
@@ -285,7 +303,7 @@ class M1dWorld:
         with open(self.keep + '.tmp', 'w') as f:
             json.dump({'docked': self.docked, 'head': self.head, 'turn': self.turn,
                        'lanes': self.lanes, 'spool0': self.spool0,
-                       'nozzles': self.nozzles}, f)
+                       'nozzles': self.nozzles, 'boards': self.plugged}, f)
         os.replace(self.keep + '.tmp', self.keep)
 
     def save_soon(self):
@@ -297,9 +315,14 @@ class M1dWorld:
     def set(self, msg):
         # {"lane": 0 (T0's spool) or 1-6, "in": bool}: filament put in or
         # pulled out; {"dock": 1-6, "in": bool}: a nozzle put in or taken
-        # out; {"nozzle": 0-6, "offset": [x, y, z]}: how it sits (NOZZLE_OFF)
+        # out; {"nozzle": 0-6, "offset": [x, y, z]}: how it sits (NOZZLE_OFF);
+        # {"board": "chamber" or "feed", "in": bool}: its cable
         with self.lock:
             on = bool(msg.get('in', True))
+            if 'board' in msg:
+                if msg['board'] not in self.plugged:
+                    raise ValueError("board: %s" % " or ".join(sorted(self.plugged)))
+                self.plugged[msg['board']] = on
             if 'lane' in msg:
                 n = int(msg['lane'])
                 if n == 0:
@@ -320,6 +343,7 @@ class M1dWorld:
         return {'pos': {k: round(v, 4) for k, v in self.pos.items()},
                 'docked': self.docked, 'head': None if self.head is None else self.head + 1,
                 'locked': self.turn >= LOCK_AT, 'lanes': self.lanes, 'spool0': self.spool0,
+                'boards': dict(self.plugged), 'air': round(self.air, 1),
                 'eddy_hz': self.hz, 'nozzles': self.nozzles, 'camera': self._in_view(),
                 'sensor': self.levels.get(('main', 'E9'), False)}
 
@@ -386,10 +410,31 @@ class M1dWorld:
         if self.b[board].input(IN_GPIO_LEVEL, port, n, 1 if on else 0):
             self.levels[key] = on
 
+    def _plugs(self):
+        # a cable pulled takes the board's supply and its wires
+        for n, on in self.plugged.items():
+            if self.powered[n] != on and self.b[n].power(on):
+                self.powered[n] = on
+                if self.link is not None:
+                    (self.link.off.discard if on else self.link.off.add)(n)
+
+    def _air(self):
+        # the chamber's air, from its heater's board to what stands in it
+        b = self.b.get('chamber')
+        for _, typ, _, _, value in b.read_events() if b else ():
+            if typ == EV_AIR:
+                self.air = struct.unpack('<f', struct.pack('<I', value))[0]
+                for n in ('main', 't0', 'nozzle'):
+                    self.b[n].input(IN_VALUE, IV_AMBIENT, 0, value)
+
     def update(self):
+        self._plugs()
+        self._air()
         moved = {}
         for name, names in MOTORS.items():
             for _, typ, _, index, value in self.b[name].read_events():
+                if typ == EV_RESET:
+                    logging.info("kiln: m1d: %s: reset", name)
                 if typ == EV_POSITION and index < len(names):
                     v = struct.unpack('<f', struct.pack('<I', value))[0]
                     m = names[index]

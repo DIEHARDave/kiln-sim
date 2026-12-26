@@ -109,7 +109,7 @@ the lines each nozzle lays. It follows the control port's trail of the motors
 and `KS_M1D_MOONRAKER` for other ports). Its Peripherals card puts filament
 and nozzles in and takes them out.
 
-- **Boards** (`qemu/hw/arm/kiln_m1d.c`): two STM32F407 and four STM32F103
+- **Boards** (`qemu/hw/arm/kiln_m1d.c`): two STM32F407 and five STM32F103
   with Sovol's Klipper firmware, on an emulated CAN bus. The first F407 is
   the USB-CAN adapter, as on the printer. `m1dsetup.sh` builds the firmware
   from the Klipper source on the printer.
@@ -123,6 +123,13 @@ and nozzles in and takes them out.
   (`{"lane": 1, "in": false}`; lane 0 is the left head's spool) and takes a
   nozzle out of its dock (`{"dock": 1, "in": false}`). It is kept over a
   restart in `<run dir>/world.json`.
+- **Optional boards**: the chamber heater (`chamber_hot.cfg`) isn't fitted at
+  first, the feeder is. `POST /peripherals` with
+  `{"board": "chamber", "in": true}` (or `"feed"`) puts its cable in or pulls
+  it out; klippy looks for them when it starts, so follow it with
+  `FIRMWARE_RESTART`. The heater warms the chamber's air, and with it the bed
+  and the hotends: 25 to 45 C in about six minutes. Those figures are a
+  guess, not measured.
 - **Card reader** (`usbreader.py`): a PN532 on a USB-serial adapter
   (`/dev/ttyUSB0`) or a LaneTag Bridge with its scale (`/dev/ttyACM0`), the
   page's chip model on a real tty with a USB port's sysfs entries. None is
@@ -165,5 +172,4 @@ all six nozzles within 0.03 mm of where they were put. It runs at about real tim
 0.8x while it probes the bed.
 
 Not modeled: the bootloaders, the other cameras (the webcam, the two of the
-X rotation check), Wi-Fi, Bluetooth, USB sticks and the optional heated
-chamber board.
+X rotation check), Wi-Fi, Bluetooth and USB sticks.

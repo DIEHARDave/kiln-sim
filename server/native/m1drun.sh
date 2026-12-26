@@ -1,5 +1,5 @@
 #!/bin/bash
-# The emulated Sovol M1D on this machine: six native QEMU boards
+# The emulated Sovol M1D on this machine: seven native QEMU boards
 # (qemu/hw/arm/kiln_m1d.c) in lockstep with Sovol's klippy
 # (py/native/kiln_native.py --m1d), Sovol's Moonraker and Mainsail behind the
 # printer's own nginx site. They see the printer's paths (/home/sovol,
@@ -32,7 +32,8 @@ SCREEN_PORT=${SCREEN_PORT-7188}
 # board, machine, firmware, and the core's speed (icount's shift: 2^n ns an
 # instruction, about what a 168 MHz M4 and a 72 MHz M3 take)
 BOARDS=(mcu:mcu:mcu:3 main:main:main_mcu:3 t0:t0:extruder_mcu:4 flex:flex:flexible_extruder_mcu:4
-        nozzle:nozzle:nozzle_heater_mcu:4 feed:feed:auxiliary_feed_mcu:4)
+        nozzle:nozzle:nozzle_heater_mcu:4 feed:feed:auxiliary_feed_mcu:4
+        chamber:chamber:chamber_hot_mcu:4)
 
 # the printer's own view of its files; none of this machine's D-Bus (Moonraker
 # would find this machine's services there)
@@ -92,7 +93,7 @@ start_klipper() {
     done
 }
 
-stop_klipper() { stop_pid host mcu main t0 flex nozzle feed; }
+stop_klipper() { stop_pid host mcu main t0 flex nozzle feed chamber; }
 
 start_moonraker() {
     setsid "${NS[@]}" "$D/moonraker-env/bin/python" /home/sovol/moonraker/moonraker/moonraker.py \
@@ -217,7 +218,7 @@ case "${1:-start}" in
         docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
         ;;
     status)
-        for n in host mcu main t0 flex nozzle feed moonraker reader camera screen services; do
+        for n in host mcu main t0 flex nozzle feed chamber moonraker reader camera screen services; do
             if running "$n"; then echo "$n: running"
             else echo "$n: stopped"; fi
         done

@@ -30,7 +30,8 @@ export interface M1dPath {
   n: number;
   time: number;
   path: M1dSample[];
-  state: { head: number | null; docked: boolean[]; lanes: (number | null)[]; spool0: boolean };
+  state: { head: number | null; docked: boolean[]; lanes: (number | null)[]; spool0: boolean;
+    boards?: Record<string, boolean>; air?: number };
 }
 
 const POLL_MS = 200;
