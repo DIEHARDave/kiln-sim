@@ -368,11 +368,11 @@ function showScreen(): void {
       + `recovery, whatever runs on it. To watch only: touch comes with ${stockName}'s Remote Screen once its system is up.`;
   } else if (stock) {
     stockFrame = frame(stockFrame, `${stockName} screen`, STOCK_SCREEN);
-    screenNote.textContent = profile.stockScreen
+    screenNote.textContent = profile.stockScreen?.note ?? (profile.stockScreen
       ? `${stockName}'s own screen program (gui), on the maker's stock system on a QEMU board (server/u1stock/), `
         + "talking to this printer's Moonraker and klippy, seen and touched from here. "
       : `${stockName}, the printer's own system, running on a QEMU board (server/stock/) `
-        + "with the maker's firmware on the emulated mainboard, seen and touched through the Remote Screen. ";
+        + "with the maker's firmware on the emulated mainboard, seen and touched through the Remote Screen. ");
     screenNote.append(openLink(STOCK_SCREEN), '.');
   } else {
     screenNote.textContent = SIM_NOTE;
@@ -434,7 +434,7 @@ function showBoard(bezel: HTMLElement): HTMLImageElement {
 // always there, the Remote Screen when its system answers, else the
 // board's display (checked every 3 s: it comes and goes as the board
 // reboots)
-if ((profile.stock || profile.stockScreen) && osBuild === 'stock') {
+if ((profile.stock || profile.stockScreen) && (osBuild === 'stock' || onServer)) {
   stockReady = true;
   (screenSeg.querySelector('[data-v="stock"]') as HTMLElement).hidden = false;
   screenSeg.hidden = false;
@@ -446,6 +446,9 @@ if ((profile.stock || profile.stockScreen) && osBuild === 'stock') {
       remoteUp = up;
       if (stockFrame && up) stockFrame.src = STOCK_SCREEN; // a fresh page for the new boot
       showScreen();
+      // (its panel's size, not the page's screen's; the switch marks it)
+      layout();
+      paceListeners.forEach((f) => f());
     }
   };
   void check();

@@ -47,7 +47,7 @@ export interface PrinterProfile {
   // board beside the sim's Moonraker; the U1: server/u1stock/), shown on the
   // Screen card with the stock firmware picked: its name, and where the
   // page gets it
-  stockScreen?: { name: string; src: string };
+  stockScreen?: { name: string; src: string; note?: string };
   // A tool changer the simulation runs (T0-Tn): where each tool parks
   // (Klipper's xy_park_position), how far in front of its dock the head
   // lines up, and the speed it goes there at (mm/s)
@@ -353,7 +353,10 @@ export const SOVOL_M1D: PrinterProfile = {
   fullSteps: 200,
   microsteps: 16,
   speedCap: 0,
-  screen: { w: 800, h: 480 },
+  screen: { w: 854, h: 480 },
+  stockScreen: { name: 'Sovol', src: '/m1d-screen/screen/',
+    note: "Sovol's own screen program (sovol_ui), from the printer's file system on the server (server/native/), "
+      + "talking to this printer's Moonraker and klippy, seen and touched from here. " },
   bedCenter: [170, 150],
 };
 

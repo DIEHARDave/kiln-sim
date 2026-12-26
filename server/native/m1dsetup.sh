@@ -9,12 +9,15 @@
 #    macros run (OpenCV and the nozzle detector, the versions it has)
 #  - run/photos/printer: the printer's calibration photos of its nozzles, for
 #    the emulated nozzle camera
+#  - run/screen-root, run/screen-hw: the printer's root file system for its
+#    touchscreen's programs (arm64), and the drivers they get (m1dscreen/)
 #  - qemu-kiln: QEMU with the kiln machines (qemu/setup.sh)
 # usage: m1dsetup.sh BACKUP.tar.gz [DIR]      (DIR default /data/dev/m1d)
 #        BACKUP: the printer's root file system, e.g. from
 #        ssh sovol@PRINTER sudo tar cz -C / --one-file-system . > BACKUP.tar.gz
 # Sovol's files stay in DIR: none of them belong in this repo.
-# Needs arm-none-eabi-gcc, gcc, bubblewrap and docker (the nginx image).
+# Needs arm-none-eabi-gcc, gcc, bubblewrap, qemu-user (binfmt) and docker (the
+# nginx image, and Debian's arm64 one to build m1dscreen/).
 set -euo pipefail
 [ $# -ge 1 ] || { sed -n '2,/^set /p' "$0" | sed '$d'; exit 2; }
 SIM=$(cd "$(dirname "$0")/../.." && pwd)
@@ -117,6 +120,22 @@ if [ ! -d "$D/photos/printer" ]; then
     cp "$D/root/home/sovol/klipper/imgs"/{nozzle_[0-6].jpg,mm_per_px_calib_result.json,mm_per_px_calib_result_[1-6].json} \
         "$D/photos/printer/" || echo "not every nozzle has a photo in the backup: those are drawn" >&2
 fi
+if [ ! -d "$D/screen-root" ]; then
+    P=$( (tar tzf "$BACKUP" 2>/dev/null || true) | head -1)
+    [[ "$P" == ./* ]] && P=./ || P=
+    rm -rf "$D/screen-root.new"
+    mkdir -p "$D/screen-root.new"
+    # (devices can't be made here, and none are used)
+    tar xzf "$BACKUP" -C "$D/screen-root.new" --no-same-owner --exclude="${P}dev/*" --exclude="${P}root/*" \
+        --exclude="${P}var/cache/*" --exclude="${P}var/log/*" --exclude="${P}usr/share/doc/*" \
+        --exclude="${P}opt/qt5.12-arm64_back" --exclude="${P}opt/qt5.12-arm64/include" \
+        --exclude="${P}home/sovol/[!m]*" --exclude="${P}home/sovol/.[!.]*" \
+        --exclude="${P}home/sovol/mainsail*" --exclude="${P}home/sovol/moonraker" \
+        --exclude="${P}home/sovol/moonraker-timelapse"
+    [ -x "$D/screen-root.new/opt/sovol_ui" ] || { echo "no /opt/sovol_ui in $BACKUP" >&2; exit 1; }
+    mv "$D/screen-root.new" "$D/screen-root"
+fi
+[ -d "$D/screen-hw/kiln-gpu" ] || "$SIM/server/native/m1dscreen/build.sh" "$D/screen-hw"
 rm -f "$D/root/klippy/chelper/c_helper.so"
 bash "$SIM/py/native/build_chelper_native.sh" "$D/root/klippy" >/dev/null
 if [ ! -x "$M/qemu-kiln/build/qemu-system-arm" ]; then

@@ -15,8 +15,9 @@
 #        CONTROL_PORT (7184: /state, /peripherals), WEB_PORT (7187; "" = no
 #        nginx), READER_PORT (7185: /reader, a card reader on the printer's
 #        USB, usbreader.py; none is plugged in at first), CAMERA_PORT (7186:
-#        /camera, the nozzle camera, nozzlecam.py). Moonraker's port is its
-#        moonraker.conf's (7125).
+#        /camera, the nozzle camera, nozzlecam.py), SCREEN_PORT (7188:
+#        /screen/, the printer's touchscreen, m1dpanel.py; "" = no screen).
+#        Moonraker's port is its moonraker.conf's (7125).
 set -euo pipefail
 SIM=$(cd "$(dirname "$0")/../.." && pwd)
 D=${D:-/data/dev/m1d/run}
@@ -27,6 +28,7 @@ ROOT=$D/root
 HOMEDIR=$ROOT/home/sovol
 WEB_PORT=${WEB_PORT-7187}
 WEB_NAME=kiln-m1d-web
+SCREEN_PORT=${SCREEN_PORT-7188}
 # board, machine, firmware, and the core's speed (icount's shift: 2^n ns an
 # instruction, about what a 168 MHz M4 and a 72 MHz M3 take)
 BOARDS=(mcu:mcu:mcu:3 main:main:main_mcu:3 t0:t0:extruder_mcu:4 flex:flex:flexible_extruder_mcu:4
@@ -41,7 +43,7 @@ for n in null zero full random urandom tty pts shm; do NS+=(--dev-bind "/dev/$n"
 NS+=(--dev-bind /dev /dev/.host --bind "$R/tty" /sys/class/tty --tmpfs /home --bind "$HOMEDIR" /home/sovol
     --bind "$ROOT/stock/usr/local/etc" /usr/local/etc
     --bind "$ROOT/udev" /etc/udev/rules.d --tmpfs /run/dbus
-    --ro-bind "$D/klippy-env" /home/sovol/klippy-env
+    --ro-bind "$D/klippy-env" /home/sovol/klippy-env --bind "$D/moonraker-env" /home/sovol/moonraker-env
     --bind "$R/thermal" /sys/class/thermal --chdir /home/sovol
     --setenv HOME /home/sovol --setenv USER sovol --setenv LOGNAME sovol
     --setenv KILN_M1D_RUN "$R" --setenv KILN_M1D_CAMERA "${CAMERA_PORT:-7186}"
@@ -111,6 +113,45 @@ start_camera() {
     echo $! > "$R/camera.pid"
 }
 
+# The touchscreen: Sovol's own arm64 programs under qemu-aarch64, root in a
+# view of the printer's whole root file system. Theirs alone: the network
+# (Moonraker only: they would register this printer at Sovol's), processes
+# (they pkill by name) and /sys (no USB stick, no Wi-Fi)
+start_screen() {
+    [ -n "$SCREEN_PORT" ] && [ -d "$D/screen-root" ] && [ -d "$D/screen-hw" ] || return 0
+    local S=$SIM/server/native HW=$D/screen-hw P=$R/screen
+    mkdir -p "$P"
+    # what the wrapper looks for the touch panel in, and the SoC's id
+    printf '%s\n' 'I: Bus=0018 Vendor=dead Product=beef Version=28bb' 'N: Name="gt9xx_ts"' \
+        'P: Phys=input/goodix-ts' 'S: Sysfs=/devices/virtual/input/input4' 'U: Uniq=' \
+        'H: Handlers=event4 ' 'B: PROP=2' 'B: EV=b' 'B: KEY=400 0 0 0 0 0' \
+        'B: ABS=265000000000000' '' > "$P/devices"
+    printf '%-18s: %s\n' sunxi_platform sun50iw9 sunxi_secure normal \
+        sunxi_chipid 00000000000000000000000000000000 sunxi_serial 00000000000000000000000000000000 \
+        sunxi_chiptype 00007c00 sunxi_batchno 0x18230002 > "$P/sys_info"
+    echo /usr/lib/libkilnpanel.so > "$P/preload"
+    : > "$P/resolv.conf"
+    setsid python3 "$S/m1dpanel.py" "$R" "$SCREEN_PORT" 7125 -- \
+        bwrap --unshare-user --uid 0 --gid 0 --unshare-net --unshare-pid --unshare-ipc --die-with-parent \
+        --bind "$D/screen-root" / --dev /dev --proc /proc --tmpfs /sys --tmpfs /run --tmpfs /tmp \
+        --bind "$P/fb0" /dev/fb0 --bind "$P/touch" /dev/input/event4 \
+        --ro-bind "$P/devices" /proc/bus/input/devices \
+        --ro-bind "$P/sys_info" /sys/class/sunxi_info/sys_info \
+        --bind "$R/thermal" /sys/class/thermal \
+        --ro-bind "$P/preload" /etc/ld.so.preload --ro-bind "$P/resolv.conf" /etc/resolv.conf \
+        --ro-bind "$HW/libkilnpanel.so" /usr/lib/libkilnpanel.so \
+        --ro-bind "$HW/libmali.so.0" /usr/lib/libmali.so.0.20.0 --ro-bind "$HW/kiln-gpu" /usr/lib/kiln-gpu \
+        --ro-bind /usr/bin/qemu-aarch64 /usr/bin/qemu-aarch64 \
+        --bind "$HOMEDIR" /home/sovol \
+        --ro-bind "$D/screen-root/home/sovol/moonraker-env" /home/sovol/moonraker-env \
+        --bind "$R" /run/kiln --ro-bind "$S/m1dscreen/init.sh" /run/init.sh \
+        --ro-bind "$S/m1dbin/systemctl" /usr/bin/systemctl --ro-bind "$S/m1dbin/sudo" /usr/bin/sudo \
+        --clearenv --setenv HOME /root --setenv KILN_M1D_RUN /run/kiln \
+        --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        --chdir / bash /run/init.sh </dev/null >"$R/screen.out" 2>&1 &
+    echo $! > "$R/screen.pid"
+}
+
 start_web() {
     [ -n "$WEB_PORT" ] && [ -d "$ROOT/nginx" ] || return 0
     docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
@@ -122,17 +163,26 @@ start_web() {
         nginx:alpine >/dev/null
 }
 
+running() { [ -e "$R/$1.pid" ] && kill -0 "$(cat "$R/$1.pid")" 2>/dev/null; }
+
 services() {        # the stand-in systemctl's requests: "ID VERB UNIT"
-    local id verb unit
+    local id verb unit rc
     [ -p "$R/ctl" ] || mkfifo "$R/ctl"
     while read -r id verb unit <&3; do
+        rc=0
         case "$verb $unit" in
+            "is-active klipper") running host || rc=3 ;;
+            "is-active moonraker") running moonraker || rc=3 ;;
+            "is-active "*) running screen || rc=3 ;;
             "stop klipper") stop_klipper ;;
             "start klipper" | "restart klipper") stop_klipper; start_klipper ;;
             "stop moonraker") stop_pid moonraker ;;
             "start moonraker" | "restart moonraker") stop_pid moonraker; start_moonraker ;;
+            "stop sovol_"*) stop_pid screen ;;
+            "start sovol_"* | "restart sovol_"*) stop_pid screen; start_screen ;;
         esac
-        : > "$R/ctl.$id"
+        echo $rc > "$R/ctl.$id.new"
+        mv "$R/ctl.$id.new" "$R/ctl.$id"
     done 3<>"$R/ctl"
 }
 
@@ -147,11 +197,12 @@ case "${1:-start}" in
         stop_pid services
         rm -f "$R"/ctl*
         stop_klipper
-        stop_pid moonraker reader camera
+        stop_pid screen moonraker reader camera
         start_reader
         start_camera
         start_klipper
         start_moonraker
+        start_screen
         start_web
         mkfifo "$R/ctl"
         setsid "$0" services </dev/null >"$R/services.out" 2>&1 &
@@ -162,12 +213,12 @@ case "${1:-start}" in
     stop)
         stop_pid services
         stop_klipper
-        stop_pid moonraker reader camera
+        stop_pid screen moonraker reader camera
         docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
         ;;
     status)
-        for n in host mcu main t0 flex nozzle feed moonraker reader camera services; do
-            if [ -e "$R/$n.pid" ] && kill -0 "$(cat "$R/$n.pid")" 2>/dev/null; then echo "$n: running"
+        for n in host mcu main t0 flex nozzle feed moonraker reader camera screen services; do
+            if running "$n"; then echo "$n: running"
             else echo "$n: stopped"; fi
         done
         ;;

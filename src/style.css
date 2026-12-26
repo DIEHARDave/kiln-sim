@@ -695,6 +695,7 @@ body.dropping::after {
   justify-content: center;
   gap: 14px;
 }
+.helix-frame { display: block; border: 0; }
 .bezel.unpowered > #screen,
 .bezel.unpowered > .helix-frame {
   display: none !important;

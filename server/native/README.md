@@ -141,6 +141,17 @@ and nozzles in and takes them out.
   7186, `GET /nozzle.jpg` is the camera's picture now, and `POST /camera`
   takes `{"plugged": false}` or `{"photos": "NAME"}`, another folder of
   photos: another printer's, or a calibration's that failed.
+- **Touchscreen** (`m1dpanel.py`, `m1dscreen/`): Sovol's own arm64 programs,
+  `sovol_app` and `sovol_ui`, unchanged under `qemu-aarch64` on the printer's
+  root file system. They get the panel's drivers: a 480x854 framebuffer, a
+  gt9xx touch panel, the backlight's register, and a `libmali.so.0` that draws
+  with Mesa. `/screen/` on port 7188 shows it and takes touches (the page's
+  Screen card has it as Stock). It is up about 30 seconds after a start. It
+  asks for its first setup once, in a new `<run dir>/screen-root`.
+  `m1drun.sh sh systemctl restart sovol_ui` restarts it.
+  Moonraker is the only network it has: `sovol_app` would register the
+  printer at Sovol's servers and look for updates there. So its Wi-Fi page
+  finds nothing, and it sees no USB sticks.
 - **Programs**: klippy starts the printer's own (`gcode_shell_command`), as
   on the printer. In the tab it can't.
 - **Add-ons**: `m1drun.sh sh` is a shell on the emulated printer. `~` is
@@ -154,4 +165,5 @@ all six nozzles within 0.03 mm of where they were put. It runs at about real tim
 0.8x while it probes the bed.
 
 Not modeled: the bootloaders, the other cameras (the webcam, the two of the
-X rotation check), Sovol's touchscreen and the optional heated chamber board.
+X rotation check), Wi-Fi, Bluetooth, USB sticks and the optional heated
+chamber board.
