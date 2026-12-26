@@ -7,6 +7,7 @@
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
+import { store, stored } from './storage';
 import type { Transport } from './sim/moonraker';
 import type { ConsoleLine } from './sim/printer';
 
@@ -16,7 +17,7 @@ interface CardState { off: string[]; folded: string[]; order: string[] }
 
 function load(): CardState {
   try {
-    const s = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    const s = JSON.parse(stored(KEY) ?? '{}');
     return { off: s.off ?? [], folded: s.folded ?? [], order: s.order ?? [] };
   } catch {
     return { off: [], folded: [], order: [] };
@@ -47,7 +48,7 @@ export class Cards {
   }
 
   private save(): void {
-    localStorage.setItem(KEY, JSON.stringify(this.state));
+    store(KEY, JSON.stringify(this.state));
   }
 
   // the saved order first, then cards it doesn't know yet, as added

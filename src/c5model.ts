@@ -10,21 +10,19 @@
 // Klipper (py/stage_kiln.sh). The model's view shows the door, the back
 // panel and the hood only on a Pro.
 
+import { store, stored } from './storage';
+
 export type C5Model = 'base' | 'pro';
 
 const KEY = 'kiln-sim.c5model';
 
 /** The model picked (default the Pro, the page's printer before there was a choice) */
 export function c5Model(): C5Model {
-  try {
-    return localStorage.getItem(KEY) === 'base' ? 'base' : 'pro';
-  } catch {
-    return 'pro';
-  }
+  return stored(KEY) === 'base' ? 'base' : 'pro';
 }
 
 export function setC5Model(m: C5Model): void {
-  localStorage.setItem(KEY, m);
+  store(KEY, m);
 }
 
 /** The model's name, as Moonraker's clients show the printer */

@@ -6,6 +6,7 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 import type { Card } from './cards';
+import { store, stored } from './storage';
 
 const KEY = 'kiln-sim.test';
 
@@ -182,11 +183,11 @@ function tests(page: TestPage): Test[] {
 }
 
 function load(): Run | null {
-  try { return JSON.parse(localStorage.getItem(KEY) ?? 'null'); } catch { return null; }
+  try { return JSON.parse(stored(KEY) ?? 'null'); } catch { return null; }
 }
 function save(r: Run | null): void {
-  if (r) localStorage.setItem(KEY, JSON.stringify(r));
-  else localStorage.removeItem(KEY);
+  if (r) store(KEY, JSON.stringify(r));
+  else store(KEY, null);
 }
 
 export function testsCard(card: Card, page: TestPage): void {

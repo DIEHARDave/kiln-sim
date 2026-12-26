@@ -8,6 +8,7 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 import type { DiskFiles } from './emu/disk';
+import { store, stored } from './storage';
 
 const DB = 'kiln-sim';
 const STORE = 'disk';
@@ -37,23 +38,31 @@ async function tx<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRe
 
 /** Is this printer (engine and printer: the page's key for it) unplugged? */
 export function isOff(printer: string): boolean {
-  return localStorage.getItem(offKey(printer)) !== null;
+  return stored(offKey(printer)) !== null;
 }
 
-/** The plug pulled: keep the disk as it was, and mark the printer off */
-export async function pullPlug(printer: string, disk: DiskFiles): Promise<void> {
-  await tx('readwrite', (s) => s.put(disk, printer));
-  localStorage.setItem(offKey(printer), new Date().toISOString());
+/**
+ * The plug pulled: keep the disk as it was, and mark the printer off. False
+ * when the browser keeps no site data: the printer then comes back on, a
+ * fresh one, with the reload
+ */
+export async function pullPlug(printer: string, disk: DiskFiles): Promise<boolean> {
+  try {
+    await tx('readwrite', (s) => s.put(disk, printer));
+  } catch {
+    return false; // no IndexedDB
+  }
+  return store(offKey(printer), new Date().toISOString());
 }
 
 /** When the plug was pulled (ISO time), or null */
 export function offSince(printer: string): string | null {
-  return localStorage.getItem(offKey(printer));
+  return stored(offKey(printer));
 }
 
 /** The power back: the printer boots on the disk it had (takeDisk) */
 export function plugIn(printer: string): void {
-  localStorage.removeItem(offKey(printer));
+  store(offKey(printer), null);
 }
 
 /**

@@ -16,6 +16,8 @@
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
+import { store, stored } from './storage';
+
 const API = '/stock-media';
 
 type Kind = 'sticks' | 'cards' | 'mcucards';
@@ -176,7 +178,7 @@ export function stockMediaRows(body: HTMLElement): void {
 
   function kindRows(k: Kind): (m: Media) => void {
     const K = KINDS[k];
-    let selected = localStorage.getItem(K.key) ?? '';
+    let selected = stored(K.key) ?? '';
     let shown = selected; // the item the notes were written for
     const path = (...p: string[]) => `/${k}/${p.map(encodeURIComponent).join('/')}`;
 
@@ -308,7 +310,7 @@ export function stockMediaRows(body: HTMLElement): void {
     });
     pick.addEventListener('change', () => {
       selected = pick.value;
-      localStorage.setItem(K.key, selected);
+      store(K.key, selected);
       itemNote.textContent = '';
       render();
     });
@@ -316,7 +318,7 @@ export function stockMediaRows(body: HTMLElement): void {
     return (m: Media) => {
       const s = m.kinds[k];
       if (!s.items.some((x) => x.name === selected)) selected = s.inserted?.name ?? s.items[0]?.name ?? '';
-      localStorage.setItem(K.key, selected);
+      store(K.key, selected);
       if (selected !== shown) { shown = selected; itemNote.textContent = ''; }
       const item = s.items.find((x) => x.name === selected) ?? null;
       const isIn = !!s.inserted && s.inserted.name === selected;
