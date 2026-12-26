@@ -24,6 +24,8 @@ import type { Transport } from './sim/moonraker';
 import { EmulatedPrinter, KlippyTransport, withActiveExtruder } from './emu/emuprinter';
 import { connectStock } from './emu/stockprinter';
 import { EmulatedDelta } from './emu/emudelta';
+import { EmulatedM1d } from './emu/m1dfollow';
+import { m1dCard, m1dSystemRow } from './m1dcard';
 import { carriages } from './sim/delta';
 import { startSession, type Session } from './emu/session';
 import { klipperSupported, startKlipperSession, type KlipperSession } from './emu/klippersession';
@@ -105,7 +107,10 @@ let speed = Number(params.get('speed')) || (emulated ? 1 : 5);
 let printer = makePrinter(profile);
 const moon = new SimMoonraker(printer);
 const emu = emulated && !boardProfile ? new EmulatedPrinter(profile) : null;
-const delta = boardProfile ? new EmulatedDelta(profile) : null;
+// the M1D's boards and klippy run only on the server (server/native/m1drun.sh)
+const onServer = boardProfile?.board?.server;
+const m1d = onServer ? new EmulatedM1d(profile, `${import.meta.env.BASE_URL}${onServer.control}`) : null;
+const delta = m1d ?? (boardProfile ? new EmulatedDelta(profile) : null);
 const klippy = emulated ? new KlippyTransport() : null;
 const transport: Transport = klippy ?? moon;
 // the simulation held (the Simulator Settings card): every engine's clock
@@ -121,7 +126,7 @@ const diskReady = emulated && !powerOff && !reloading ? power.takeDisk(powerKey)
 // emulated printers' klippy serves them (self-hosted runs only). Known
 // once the server answers: until then (and without one) the page's own
 let serverMode = false;
-const serverReady: Promise<boolean> = !SITE && emulated && !klipperEngine
+const serverReady: Promise<boolean> = !SITE && emulated && !klipperEngine && !onServer
   ? fetch('/moonraker/server/info').then((r) => r.ok, () => false) : Promise.resolve(false);
 let session: Session | null = null;
 let ksession: KlipperSession | null = null;
@@ -245,16 +250,16 @@ const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev']
 const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev', ad5x: 'release', u1: 'dev' };
 // the board runs its maker's own klippy too (the U1: Snapmaker's), the
 // stock firmware emulated (the others' isn't here)
-const makerKlippy = !!boardProfile?.board?.bundle;
+const makerKlippy = !!boardProfile?.board?.bundle || !!onServer;
 // ?boards=server: the maker's emulated printer (the U1) with its boards and
 // klippy on the server (server/native/: native QEMU in lockstep with
 // klippy, the stack's Moonraker on it); the tab follows that Moonraker
-const serverBoards = makerKlippy && params.get('boards') === 'server';
+const serverBoards = !!onServer || (makerKlippy && params.get('boards') === 'server');
 // the server's U1 controls (server/native/: kiln_native.py --control-port,
 // /u1-native/): GET state, POST peripherals and power; null when not there
 async function nativeControl(path: string, body?: unknown): Promise<Record<string, unknown> | null> {
   try {
-    const r = await fetch(`${import.meta.env.BASE_URL}u1-native/${path}`, body === undefined ? { cache: 'no-store' }
+    const r = await fetch(`${import.meta.env.BASE_URL}${onServer?.control ?? 'u1-native/'}${path}`, body === undefined ? { cache: 'no-store' }
       : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     return r.ok ? await r.json() : null;
   } catch {
@@ -282,6 +287,7 @@ const osBuild: OsBuild = (() => {
   const has = BUILDS_OF[profile.id] ?? ['release'];
   const dflt = DEFAULT_BUILD[profile.id] ?? has[0];
   const want = params.get('build') ?? (params.get('config') === 'stock' ? 'stock' : null);
+  if (onServer) return 'stock'; // the M1D: Sovol's own, on the server
   // simulated, the U1 has its maker's screen only
   if (profile.id === 'u1' && !boardProfile) return 'release';
   if (want === 'stock') return hasStock ? 'stock' : dflt;
@@ -362,11 +368,11 @@ function showScreen(): void {
       + `recovery, whatever runs on it. To watch only: touch comes with ${stockName}'s Remote Screen once its system is up.`;
   } else if (stock) {
     stockFrame = frame(stockFrame, `${stockName} screen`, STOCK_SCREEN);
-    screenNote.textContent = profile.stockScreen
+    screenNote.textContent = profile.stockScreen?.note ?? (profile.stockScreen
       ? `${stockName}'s own screen program (gui), on the maker's stock system on a QEMU board (server/u1stock/), `
         + "talking to this printer's Moonraker and klippy, seen and touched from here. "
       : `${stockName}, the printer's own system, running on a QEMU board (server/stock/) `
-        + "with the maker's firmware on the emulated mainboard, seen and touched through the Remote Screen. ";
+        + "with the maker's firmware on the emulated mainboard, seen and touched through the Remote Screen. ");
     screenNote.append(openLink(STOCK_SCREEN), '.');
   } else {
     screenNote.textContent = SIM_NOTE;
@@ -428,7 +434,7 @@ function showBoard(bezel: HTMLElement): HTMLImageElement {
 // always there, the Remote Screen when its system answers, else the
 // board's display (checked every 3 s: it comes and goes as the board
 // reboots)
-if ((profile.stock || profile.stockScreen) && osBuild === 'stock') {
+if ((profile.stock || profile.stockScreen) && (osBuild === 'stock' || onServer)) {
   stockReady = true;
   (screenSeg.querySelector('[data-v="stock"]') as HTMLElement).hidden = false;
   screenSeg.hidden = false;
@@ -440,6 +446,9 @@ if ((profile.stock || profile.stockScreen) && osBuild === 'stock') {
       remoteUp = up;
       if (stockFrame && up) stockFrame.src = STOCK_SCREEN; // a fresh page for the new boot
       showScreen();
+      // (its panel's size, not the page's screen's; the switch marks it)
+      layout();
+      paceListeners.forEach((f) => f());
     }
   };
   void check();
@@ -616,7 +625,9 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
     showScreen();
     layout();
   });
-  if (emulated && !klipperEngine) {
+  if (onServer) {
+    // Sovol's own firmware, on the server: nothing to pick
+  } else if (emulated && !klipperEngine) {
     // a printer with only the development build: one Kiln OS
     const oneKiln = (BUILDS_OF[profile.id] ?? []).length === 1 && !!boardProfile?.board?.kiln;
     const row = settingRow('OS build', segment(oneKiln ? [['dev', 'Kiln OS'], ['stock', 'Stock firmware']]
@@ -808,7 +819,7 @@ async function hostPower(on: boolean): Promise<boolean> {
 // back in and it boots on that disk (Kiln's power-loss recovery)
 {
   const btn = document.getElementById('power') as HTMLButtonElement;
-  btn.hidden = !emulated;
+  btn.hidden = !emulated || !!onServer; // (m1drun.sh starts and stops the M1D)
   const mark = (on: boolean) => {
     btn.classList.toggle('off', !on);
     btn.setAttribute('aria-pressed', String(on));
@@ -959,6 +970,16 @@ function updateDeltaReadout(d: EmulatedDelta): void {
   const state = emuStage || String(st?.state ?? 'starting');
   const p = d.livePosition();
   const [a, b, c] = d.carriages;
+  if (m1d) {
+    const s = m1d.m1d;
+    readout.innerHTML = `
+    <div><span>Firmware</span><b>6 MCUs, on the server</b><small>${state}</small></div>
+    <div><span>Left head</span><b>X ${(s?.x ?? 0).toFixed(1)}</b><small>T0</small></div>
+    <div><span>Right head</span><b>X ${(s?.x1 ?? 0).toFixed(1)}</b><small>${s?.head == null ? 'no nozzle' : `T${s.head + 1}`}</small></div>
+    <div><span>Gantry</span><b>Y ${(s?.y ?? 0).toFixed(1)} Z ${(s?.z ?? 0).toFixed(2)}</b></div>
+    <div><span>Printer time</span><b>${d.time.toFixed(1)} s</b><small>${speedText()}</small></div>`;
+    return;
+  }
   if (profile.kinematics === 'corexy') {
     readout.innerHTML = `
     <div><span>Firmware</span><b>${1 + (profile.board?.boards?.length ?? 0)} MCUs, emulated</b><small>${state}</small></div>
@@ -1041,6 +1062,7 @@ function frame(now: number): void {
     // the toolhead board's events come from the world (onWorld below)
     session.boards['kiln-c5-heaterboard']?.readEvents(); // drained (klippy reports the temperatures)
   }
+  m1d?.advance(dt);
   while (simDt > 0) {
     const h = Math.min(0.05, simDt);
     printer.tick(h);
@@ -1281,8 +1303,28 @@ if (delta && klippy && osBuild === 'stock' && !makerKlippy && !powerOff) {
 // The boards and klippy on the server (server/native/): the page a client
 // of the stack's Moonraker, as with the stock host's
 if (delta && klippy && serverBoards && !powerOff) {
-  const link = connectStock(klippy, delta, { base: `${import.meta.env.BASE_URL}moonraker/`,
+  const link = connectStock(klippy, delta, onServer ? {
+    base: `${import.meta.env.BASE_URL}${onServer.moonraker}`, label: `the ${profile.name}`,
+    where: 'server/native/m1drun.sh, its own Moonraker',
+    objects: ['fan_generic fan0', ...[1, 2, 3, 4, 5, 6].map((i) => `heater_generic Nozzle_${i}`)],
+  } : { base: `${import.meta.env.BASE_URL}moonraker/`,
     label: 'the boards on the server', where: "native boards and klippy, the stack's Moonraker" });
+  if (m1d) {
+    const card = cards.add('peripherals', 'Peripherals', ICONS.peripherals);
+    m1d.onState = m1dCard(card, nativeSet);
+    m1dSystemRow(card, 'm1d-system/');
+    m1d.start();
+    // a print starts on a clean plate
+    let was: unknown;
+    setInterval(() => {
+      const now = klippy.statusOf('print_stats')?.state;
+      if (now === 'printing' && was !== undefined && was !== 'printing' && was !== 'paused') {
+        m1d.deposits.length = 0;
+        scene.resetPart();
+      }
+      was = now ?? was;
+    }, 500);
+  }
   const tick = () => { emuStage = link.ready() ? '' : link.stage(); };
   setInterval(tick, 1000);
   tick();

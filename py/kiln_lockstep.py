@@ -298,6 +298,9 @@ class LockstepReactor(reactor.PollReactor):
         return self._poll_now()
     def _sys_pause(self, waketime):
         self._pay()
+        # (what klippy just queued goes out now, not after the pause: a
+        # firmware restart sends "reset", pauses and closes the port)
+        self._pump()
         while self.monotonic() < waketime:
             self._advance(waketime)
             self._pump()
@@ -320,7 +323,9 @@ class LockstepReactor(reactor.PollReactor):
 # serialhdl: the session without its background thread
 ######################################################################
 
-def _start_session(self, serial_dev, serial_fd_type=b'u', client_id=0):
+def _start_session(self, serial_dev, serial_fd_type=b'u', client_id=0,
+                   identify_timeout=5.):
+    # (the timeout: Sovol's klippy passes its own)
     self.serial_dev = serial_dev
     self.serialqueue = self.ffi_main.gc(
         self.ffi_lib.serialqueue_alloc(serial_dev.fileno(), serial_fd_type,
@@ -332,7 +337,7 @@ def _start_session(self, serial_dev, serial_fd_type=b'u', client_id=0):
         self.ffi_lib.serialqueue_free)
     self.kiln_response = self.ffi_main.new('struct pull_queue_message *')
     self.reactor.serial_readers.append(self)
-    return _orig_start_session_rest(self, serial_fd_type)
+    return _orig_start_session_rest(self, serial_fd_type, identify_timeout)
 
 def kiln_pump(self):
     # The background thread's loop, for the messages waiting now
@@ -364,11 +369,11 @@ def kiln_pump(self):
                               self.warn_prefix)
     return next_t
 
-def _orig_start_session_rest(self, serial_fd_type):
+def _orig_start_session_rest(self, serial_fd_type, identify_timeout):
     # serialhdl.SerialReader._start_session after its thread start
     import msgproto
     completion = self.reactor.register_callback(self._get_identify_data)
-    identify_data = completion.wait(self.reactor.monotonic() + 5.)
+    identify_data = completion.wait(self.reactor.monotonic() + identify_timeout)
     if identify_data is None:
         logging.info("%sTimeout on connect", self.warn_prefix)
         self.disconnect()

@@ -1,0 +1,9 @@
+[Unit]
+Description=Kiln simulator: the network around the emulated printer
+DefaultDependencies=no
+After=systemd-udevd.service systemd-udev-trigger.service local-fs.target
+Before=network-pre.target wpa_supplicant.service systemd-networkd.service nginx.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 /run/kiln/sim/link.py

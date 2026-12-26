@@ -1,0 +1,11 @@
+#!/bin/bash
+# udevadm on the emulated M1D: the nozzle camera's USB ids (nozzlecam.py);
+# nothing else there has any.
+for a in "$@"; do
+    if [[ "$a" == /dev/video* && -e "$a" ]]; then
+        printf '%s\n' "DEVNAME=$a" SUBSYSTEM=video4linux ID_BUS=usb ID_VENDOR_ID=05a3 ID_MODEL_ID=9230
+        exit 0
+    fi
+done
+[ "${1:-}" = info ] && { echo "Unknown device: no udev on the emulated printer" >&2; exit 1; }
+exit 0

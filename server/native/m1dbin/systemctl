@@ -1,0 +1,39 @@
+#!/bin/bash
+# systemctl on the emulated M1D (m1drun.sh sh): start, stop and restart of
+# klipper, moonraker and the touchscreen's programs go to m1drun.sh, which
+# also knows if they run.
+verb=; units=()
+for a in "$@"; do
+    case "$a" in
+        -*) ;;
+        *) if [ -z "$verb" ]; then verb=$a; else units+=("${a%.service}"); fi ;;
+    esac
+done
+rc=0
+for u in "${units[@]}"; do
+    case "$u" in
+        klipper | moonraker | sovol_app | sovol_ui) ;;
+        crowsnest)      # the webcam's streamer: stopped for the calibration
+            [ "$verb" = is-active ] && rc=3
+            continue ;;
+        *)
+            case "$verb" in
+                is-active) rc=3 ;;
+                *) echo "systemctl: no $u on the emulated printer" >&2; rc=5 ;;
+            esac
+            continue ;;
+    esac
+    case "$verb" in
+        is-active | start | stop | restart)
+            [ -p "$KILN_M1D_RUN/ctl" ] || { rc=3; continue; }
+            id=$$.$RANDOM
+            echo "$id $verb $u" > "$KILN_M1D_RUN/ctl"
+            for i in $(seq 300); do [ -e "$KILN_M1D_RUN/ctl.$id" ] && break; sleep 0.1; done
+            if [ -e "$KILN_M1D_RUN/ctl.$id" ]; then
+                read -r r < "$KILN_M1D_RUN/ctl.$id"
+                [ "$r" = 0 ] || rc=$r
+                rm "$KILN_M1D_RUN/ctl.$id"
+            else echo "systemctl: $verb $u: no answer" >&2; rc=1; fi ;;
+    esac
+done
+exit $rc

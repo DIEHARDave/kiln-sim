@@ -34,6 +34,8 @@ export interface FollowOptions {
   label?: string;
   /** where it runs, for the console when it's connected */
   where?: string;
+  /** more of its objects to follow */
+  objects?: string[];
 }
 
 /** Follow the stock host's Moonraker (or `base`'s: the boards on the
@@ -41,8 +43,10 @@ export interface FollowOptions {
  * G-code and files from the page to it */
 export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | null,
                              { base = STOCK_BASE, label = 'the stock firmware',
-                               where = 'its own Moonraker, on the stock host' }: FollowOptions = {}): StockLink {
+                               where = 'its own Moonraker, on the stock host',
+                               objects = [] }: FollowOptions = {}): StockLink {
   const BASE = base;
+  const wanted = { ...OBJECTS, ...Object.fromEntries(objects.map((o) => [o, null])) };
   const Label = label[0].toUpperCase() + label.slice(1);
   let ws: WebSocket | null = null;
   let id = 0;
@@ -62,7 +66,7 @@ export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | nul
     if (live && delta) delta.follow([live[0], live[1], live[2], live[3]], performance.now() / 1000);
     // the tool on the carriage (a toolchanger's: the U1's extruder, extruder1-3)
     const ex = st.toolhead?.extruder;
-    if (typeof ex === 'string' && delta) delta.activeTool = ex === 'extruder' ? 0 : Number(ex.slice(8)) || 0;
+    if (typeof ex === 'string' && delta && /^extruder\d*$/.test(ex)) delta.activeTool = ex === 'extruder' ? 0 : Number(ex.slice(8)) || 0;
     const wh = st.webhooks?.state;
     if (wh) {
       ready = wh === 'ready';
@@ -76,7 +80,7 @@ export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | nul
       stage = '';
       try {
         await rpc('server.connection.identify', { client_name: 'kiln-sim', version: '1', type: 'web', url: location.href });
-        const r = await rpc('printer.objects.subscribe', { objects: OBJECTS }) as { status: Status };
+        const r = await rpc('printer.objects.subscribe', { objects: wanted }) as { status: Status };
         status(r.status);
         klippy.console(`Connected to ${label} (${where})`, 'response');
       } catch (e) {
@@ -95,7 +99,7 @@ export function connectStock(klippy: KlippyTransport, delta: EmulatedDelta | nul
           break;
         }
         case 'notify_klippy_ready':
-          void rpc('printer.objects.subscribe', { objects: OBJECTS }).then((r) => status((r as { status: Status }).status), () => undefined);
+          void rpc('printer.objects.subscribe', { objects: wanted }).then((r) => status((r as { status: Status }).status), () => undefined);
           break;
         case 'notify_klippy_shutdown':
         case 'notify_klippy_disconnected':
