@@ -11,6 +11,10 @@
 #    klipper/ and the editable macros at printer_data/config/macros/;
 #    here they are next to each other (kiln-flsun/, kiln-flsun/macros/);
 #  - [mcu] serial: the emulated board's (/dev/kiln);
+#  - the V400's [kiln_flsun_mcu] and its /run/kiln/adxl/*.cfg stay when
+#    the simulator has Kiln's accelerometer firmware (KILN_ADXL_FW,
+#    py/stage.sh): its accelerometer board is emulated, and py/kiln_adxl.py
+#    does the system's part of its flash;
 #  - what talks to the host's hardware is left out: [kiln_t1_mcu] or
 #    [kiln_flsun_mcu] (the
 #    board firmware's flash) and the T1's /run/kiln/t1-mcu.cfg,
@@ -47,6 +51,9 @@ KILN, OUT = sys.argv[1], sys.argv[2]
 K = os.path.join(KILN, 'klipper')
 D = os.path.join(OUT, 'kiln-flsun')
 PRINTERS = {'t1': 'flsunt1', 'v400': 'flsunv400'}
+ADXL_CFG = '[include /run/kiln/adxl/*.cfg]\n'
+ADXL = bool(os.environ.get('KILN_ADXL_FW')) and ADXL_CFG in open(
+    os.path.join(K, 'flsunv400', 'flsunv400.cfg')).read()
 LOCAL = os.environ.get('KILN_SIM_LOCAL') or os.path.expanduser('~/workspace/kiln-sim-local')
 SAVE_MARK = re.compile(r'^#\*# <-+ SAVE_CONFIG -+>$', re.M)
 
@@ -134,10 +141,12 @@ for p in PRINTERS.values():
 for m in glob.glob(os.path.join(K, 'flsun', 'macros', '*.cfg')):
     files['macros/' + os.path.basename(m)] = m
 for name, src in files.items():
-    text = local(open(src).read())
+    text = open(src).read()
+    adxl = ADXL and name == 'flsunv400.cfg'
+    text = ADXL_CFG.join(map(local, text.split(ADXL_CFG))) if adxl else local(text)
     if name == 'flsun.cfg':
         text = drop_sections(text, ('temperature_sensor Armv7 mcu',))
-    if name in ('flsunt1.cfg', 'flsunv400.cfg'):
+    if name in ('flsunt1.cfg', 'flsunv400.cfg') and not adxl:
         text = drop_sections(text, ('kiln_t1_mcu', 'kiln_flsun_mcu'))
     if name == 'flsunt1.cfg':
         text = drop_sections(text, ('t1_box_light',))
@@ -150,7 +159,10 @@ for name, src in files.items():
             '  RESPOND MSG="chamber light {params.S|default(1)}"\n\n'
             '[gcode_macro LED_ON]', 1)
     open(os.path.join(D, name), 'w').write(text)
+MCU_EXTRA = os.path.join(KILN, 'buildroot', 'package', 'kiln-flsun-mcu', 'src',
+                         'klippy', 'kiln_flsun_mcu.py')
 for src in (glob.glob(os.path.join(K, 'common', 'extras', '*.py'))
+            + ([MCU_EXTRA] if ADXL else [])
             + [f for p in PRINTERS.values()
                for f in glob.glob(os.path.join(K, p, 'extras', '*.py'))]):
     text = open(src).read()
@@ -184,6 +196,8 @@ for short, p in PRINTERS.items():
                              capture_output=True, text=True).stdout
         open(os.path.join(D, 'device-%s.json' % short), 'w').write(out)
         device = '# kiln-sim: device kiln-flsun/device-%s.json\n' % short
+    if ADXL and short == 'v400':
+        device += '# kiln-sim: system kiln_adxl\n'
     head = ('# kiln-sim: extras kiln-flsun/extras\n' + device +
             '# The FLSun %s on Kiln OS\'s printer config '
             '(py/kiln_flsun_config.py made\n# this and config/kiln-flsun/ '

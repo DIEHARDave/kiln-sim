@@ -54,6 +54,45 @@ jq -n --arg rn "${KILN_RELEASE_NAME:-v1.3.0}" \
         dev: {name: $dn, commit: $dc, printers: ["creator5pro", "flsunt1", "flsunv400", "ad5x"]}}
        | .release.printers += ["ad5x"]' \
       > "$SIM/public/klippy/builds.json"
+# The V400's accelerometer board (emulated: qemu/hw/arm/kiln_adxl.c): Kiln
+# OS's firmware for it and its flashing tool, where the image has them, and
+# the image's settings. KILN_ADXL_FW: a build's klipper.bin, klipper.dict,
+# ramflash.bin and shim.bin (kiln-flsun-mcu's mcu/adxl/). FLSun's own
+# firmware, which a board comes with, is a dump of a real one (128 KB:
+# KILN_ADXL_FLASH), copied to public/fw/v400-adxl-flash.bin. Without the
+# two the board is Klipper's code in WebAssembly, already set up.
+AFWD=${KILN_ADXL_FW-$HOME/workspace/kiln-adxl-fw}
+MCUP=$KDEV/buildroot/package/kiln-flsun-mcu/src
+unset KILN_ADXL_FW
+mkdir -p "$SIM/public/fw"
+if [ -n "$AFWD" ] && [ -f "$AFWD/klipper.bin" ] && [ -f "$MCUP/kiln_flsun_adxl.py" ]; then
+    export KILN_ADXL_FW=$AFWD
+    L=$T/usr/lib/kiln-flsun-mcu
+    mkdir -p "$L/mcu/adxl" "$L/mcu/firmware" "$T/data/ad5x"
+    cp "$MCUP/kiln_flsun_adxl.py" "$L/"
+    cp "$AFWD"/{klipper.bin,klipper.dict,ramflash.bin,shim.bin} "$L/mcu/adxl/"
+    cp "$KDEV/buildroot/board/flsunv400/t1-mcu.conf" "$T/data/ad5x/"
+    # the mainboard here runs this simulator's build (t1-flash.bin), which
+    # stands for the one Kiln OS ships: no prompt to flash it
+    python3 - "$SIM/public/fw/t1-flash.bin" "$L/mcu/firmware/klipper.dict" <<'PY'
+import json, sys, zlib
+image, version = open(sys.argv[1], 'rb').read(), None
+for i in range(len(image) - 1):
+    if image[i] == 0x78 and image[i + 1] in (0x01, 0x9c, 0xda):
+        try:
+            version = json.loads(zlib.decompressobj().decompress(image[i:]))['version']
+        except (zlib.error, ValueError, KeyError, TypeError):
+            continue
+json.dump({'version': version}, open(sys.argv[2], 'w'))
+PY
+    cp "$HERE/kiln_adxl.py" "$T/home/pyodide/"
+    FLASH=${KILN_ADXL_FLASH:-$AFWD/stock.bin}
+    if [ -f "$FLASH" ]; then cp "$FLASH" "$SIM/public/fw/v400-adxl-flash.bin"; fi
+    echo "V400 accelerometer board: Kiln's firmware from $AFWD"
+else
+    echo "no accelerometer firmware (${AFWD:-off}) or tool in $KDEV: the V400's board comes set up"
+    rm -f "$SIM/public/fw/v400-adxl-flash.bin"
+fi
 # Kiln OS's FLSun T1 and V400 configs (config/t1-kiln.cfg, v400-kiln.cfg,
 # config/kiln-flsun/), from a Kiln OS tree with the FLSun printers
 python3 "$HERE/kiln_flsun_config.py" "${KILN_FLSUN:-$HOME/workspace/kiln-flsunt1}" "$T/config"

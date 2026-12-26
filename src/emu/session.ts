@@ -23,6 +23,12 @@ export interface SessionOptions {
   image: string;               // the main board's firmware image (URL)
   machine?: string;            // the main board's QEMU machine (default kiln-c5-mainboard)
   boards?: { machine: string; image: string; path: string; name?: string }[]; // the printer's other MCUs
+  // a board on the printer's USB that keeps its flash (its whole one: `flash`), powered or unplugged
+  usbBoard?: { machine: string; path: string; flash: Uint8Array; plugged: boolean };
+  onUsbBoard?: (on: boolean) => void;       // its port came or went
+  onAdxlState?: (json: string) => void;     // what Kiln's check of the accelerometer board found
+  onAdxlFiles?: (files: DiskFiles) => void; // the printer's backup of its firmware, once written
+  onScreenLog?: (title: string, line: string | null) => void; // a system job's output on the touchscreen (null: over)
   config: string;              // klippy's config, a path in the bundle
   bundle?: string;             // klippy's tree, a zip in public/klippy/ (default klippy.zip)
   packages?: string[];         // Pyodide packages beyond cffi and jinja2
@@ -98,6 +104,12 @@ export interface Session {
   setIfsFault(fault: string): void;
   /** ... a spool into a channel (1-4), or run out there */
   setIfsSpool(lane: number, on: boolean): void;
+  /** The USB board's cable in or out */
+  plugUsbBoard(on: boolean): void;
+  /** The USB board's flash as it is now */
+  usbBoardFlash(): Uint8Array | null;
+  /** Ask the printer's root agent for something (a file in its folder) */
+  agentRequest(name: string): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
 }
@@ -121,6 +133,17 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     all.push({ board: bd, path: spec.path });
   }
   const board = all[0].board;
+  let usbBoard: KilnBoard | null = null;
+  if (o.usbBoard) {
+    const { machine, flash, plugged } = o.usbBoard;
+    usbBoard = await KilnBoard.boot({
+      factory, firmware: flash, flags: LOCKSTEP, machine, keepsFlash: true,
+      instantiate: (imports: WebAssembly.Imports) =>
+        WebAssembly.instantiateStreaming(fetch(new URL('qemu-system-arm.wasm', qemuUrl)), imports),
+      log: (s: string) => console.log(`[${machine}]`, s),
+    });
+    if (!plugged) usbBoard.power(false);
+  }
 
   const worker = new Worker(new URL('./klippy.worker.ts', import.meta.url), { type: 'module' });
   const send = (m: ToWorker) => worker.postMessage(m);
@@ -139,9 +162,14 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'hub-lanes') o.onHubLanes?.(m.lanes, m.head);
     else if (m.kind === 'vds') o.onVds?.(m.view);
     else if (m.kind === 'u1-tag-write') o.onU1TagWrite?.(m.lane, m.tag);
+    else if (m.kind === 'usb-board') o.onUsbBoard?.(m.on);
+    else if (m.kind === 'adxl-state') o.onAdxlState?.(m.json);
+    else if (m.kind === 'adxl-files') o.onAdxlFiles?.(m.files);
+    else if (m.kind === 'screen-log') o.onScreenLog?.(m.title, m.line);
   };
   let onDisk: ((f: DiskFiles) => void) | null = null;
   send({ kind: 'start', boards: all.map((b) => ({ memory: b.board.memory, base: b.board.base, path: b.path })),
+         usbBoard: usbBoard && o.usbBoard ? { memory: usbBoard.memory, base: usbBoard.base, path: o.usbBoard.path, plugged: o.usbBoard.plugged } : undefined,
          config: o.config, speed: o.speed, origin: location.origin, bundle: o.bundle, packages: o.packages,
          bridge: o.bridge, hostname: o.hostname, printerName: o.printerName, disk: o.disk,
          peripherals: o.peripherals, files: o.files, prof: new URLSearchParams(location.search).has('prof') });
@@ -175,6 +203,9 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     setIfsPower: (on) => send({ kind: 'ifs-power', on }),
     setIfsFault: (fault) => send({ kind: 'ifs-fault', fault }),
     setIfsSpool: (lane, on) => send({ kind: 'ifs-spool', lane, on }),
+    plugUsbBoard: (on) => { usbBoard?.power(on); },
+    usbBoardFlash: () => (usbBoard as unknown as { flash?(): Uint8Array } | null)?.flash?.() ?? null,
+    agentRequest: (name) => send({ kind: 'agent-request', name }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

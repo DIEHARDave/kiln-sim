@@ -1,5 +1,6 @@
-// The FLSun V400's accelerometer (an ADXL345 on its own USB board, the
-// board in WebAssembly: mcu/board/sim_adxl345.c) on the effector: what it
+// The FLSun V400's accelerometer (an ADXL345 on its own USB board: emulated,
+// qemu/hw/arm/kiln_adxl.c, or Klipper's code in WebAssembly,
+// mcu/board/sim_adxl345.c) on the effector: what it
 // feels is the effector's acceleration, from the carriages' heights the
 // main board publishes (delta kinematics), plus gravity. Brought up to date
 // before each run of the boards (klippyhost.js world.update, every 2 ms of
@@ -19,6 +20,16 @@ export const ADXL_PATH = '/dev/serial/by-id/usb-Klipper_stm32f103xe_45AF31333634
 
 interface MainBoard { motorAngles(n: number): number[]; parkTime(): number }
 interface AccelBoard { setAccel(x: number, y: number, z: number): void }
+
+/** The emulated board's chip: its three axes as inputs, when they change */
+export function chipOn(board: { setValue(unit: number, index: number, value: number): boolean }): AccelBoard {
+  const last = [0, 0, 256]; // the machine's own start: at rest, 1 g on Z
+  return {
+    setAccel(...axes) {
+      axes.forEach((v, i) => { if (v !== last[i] && board.setValue(0, i, v)) last[i] = v; });
+    },
+  };
+}
 
 export class AdxlFeed {
   private hist: { t: number; p: number[] }[] = [];

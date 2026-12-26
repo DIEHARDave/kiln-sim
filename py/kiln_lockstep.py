@@ -16,7 +16,7 @@
 #
 # Copyright (C) 2026  Hunter Laux
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, os, sys, time, types
+import importlib, logging, os, sys, time, types
 
 import js
 from pyodide.ffi import run_sync
@@ -310,6 +310,10 @@ class LockstepReactor(reactor.PollReactor):
             self._pump()
         return self.monotonic()
     def finalize(self):
+        # Ports others opened on it (a flashing tool's: kiln_adxl.py) close
+        # with it: left open, what comes in on them would wait forever
+        for sr in list(self.serial_readers):
+            sr.disconnect()
         # The reactor is dropped (a firmware restart makes a new one): its
         # greenlets are left suspended rather than each sent GreenletExit.
         # On JSPI a finished greenlet wakes its parent, often another of
@@ -550,6 +554,9 @@ def _config_extras(config_file):
     # tab's FS only):
     #   extras <dir>   Kiln extras, over klippy's
     #   device <file>  the printer's /etc/kiln/device.json
+    #   system <module>  what the printer's system does around klippy:
+    #                  boot(reactor) once before it starts, attach(printer)
+    #                  for each klippy (returned)
     import shutil
     here = os.path.dirname(config_file)
     with open(config_file) as f:
@@ -559,8 +566,11 @@ def _config_extras(config_file):
             if words[:2] != ['#', 'kiln-sim:'] or len(words) < 4:
                 break
             lines.append(words[2:4])
+    system = []
     for what, arg in lines:
         src = os.path.join(here, arg)
+        if what == 'system':
+            system.append(arg)
         if what == 'extras':
             dst = os.path.join(os.path.dirname(klippy.__file__), 'extras')
             for name in sorted(os.listdir(src)):
@@ -571,12 +581,13 @@ def _config_extras(config_file):
             os.makedirs('/etc/kiln', exist_ok=True)
             shutil.copy(src, '/etc/kiln/device.json')
             logging.info("kiln: /etc/kiln/device.json from %s", src)
+    return system
 
 def run(config_file, hostname=None):
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format='%(message)s')
     _no_resource()
-    _config_extras(config_file)
+    system = _config_extras(config_file)
     # add-ons that run as they are (AFC, ifs.py): the simulator's threads,
     # clock and ports as they load (py/kiln_shims.py)
     import kiln_shims
@@ -594,11 +605,18 @@ def run(config_file, hostname=None):
                   'gcode_fd': gcode_fd, 'software_version': 'kiln-sim',
                   'cpu_info': 'Pyodide', 'device': 'browser',
                   'linux_version': '?'}
+    system = [importlib.import_module(name) for name in system]
+    for s in system:
+        r = LockstepReactor()
+        s.boot(r)
+        r.finalize()
     while True:
         r = LockstepReactor()
         kiln_shims.attach(r)
         printer = klippy.Printer(r, None, start_args)
         _publish_status(printer)
+        for s in system:
+            s.attach(printer)
         if api_fd is not None:
             # a new klippy: a real Moonraker's connection ends, it connects
             # again (the page's bridge, when there is one)

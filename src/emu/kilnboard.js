@@ -28,11 +28,14 @@ export class KilnBoard {
    * @param {(s: string) => void} [o.log]
    * @param {string} [o.machine]  QEMU's machine: kiln-c5-mainboard (default), kiln-c5-heaterboard, kiln-c5-eboard
    * @param {string} [o.name]  QEMU's -name: which of several alike boards (the U1's heads: e0-e3)
+   * @param {boolean} [o.keepsFlash]  the image is the chip's whole flash and the board keeps what is
+   *   written to it, over its resets (machines with a "flash" property); flash() reads it back
    */
-  static async boot({ factory, instantiate, firmware, flags = 0, log = () => {}, machine = 'kiln-c5-mainboard', name }) {
+  static async boot({ factory, instantiate, firmware, flags = 0, log = () => {}, machine = 'kiln-c5-mainboard', name, keepsFlash = false }) {
     let memory;
     const M = await factory({
-      arguments: ['-M', machine, ...(name ? ['-name', name] : []), '-kernel', '/fw.bin', '-display', 'none',
+      arguments: ['-M', keepsFlash ? `${machine},flash=/fw.bin` : machine, ...(name ? ['-name', name] : []),
+                  ...(keepsFlash ? [] : ['-kernel', '/fw.bin']), '-display', 'none',
                   '-icount', 'shift=0,sleep=off', '-d', 'guest_errors',
                   // the translated code's buffer in the 256 MiB heap (qemu/wasm/0003-*.patch)
                   '-accel', 'tcg,tb-size=32',
@@ -51,7 +54,9 @@ export class KilnBoard {
       print: (s) => log(s),
       printErr: (s) => { if (s && !s.includes('unsupported syscall')) log(s); },
     });
-    return new KilnBoard(memory, Number(M._kiln_bridge()));
+    const board = new KilnBoard(memory, Number(M._kiln_bridge()));
+    if (keepsFlash) board.flash = () => M.FS.readFile('/fw.bin').slice();
+    return board;
   }
 
   constructor(memory, base) {

@@ -52,6 +52,7 @@ export interface PeripheralState {
   probe: boolean;           // the level switch (Z probe) plugged in (PROBE_PRINTERS)
   ble: boolean;             // a Bluetooth scale near the printer (BLE_PRINTERS)
   adxl: boolean;            // the accelerometer board plugged in (ADXL_PRINTERS)
+  adxlPlugged: boolean;     // ... its USB cable in (the emulated board)
   blePresent: boolean;      // ... switched on
   kernel: string;           // the pad's kernel: 'mainline' (Bluetooth) or 'flsun' (4.9, none)
   vds: boolean;             // a Flashforge VDS dryer is part of this printer (ff-vds configured)
@@ -140,10 +141,13 @@ const PROBE_UNPLUGGED = ['flsunv400'];
 export const BLE_PRINTERS = ['flsunv400'];
 // printers with an accelerometer board to plug in: the V400's ADXL345 sits on
 // a USB board of its own (an STM32F103 running Klipper, the chip on SPI1,
-// PA4 its chip select: mcu/build.sh adxl), not on the mainboard
+// PA4 its chip select), not on the mainboard. With a dump of FLSun's
+// firmware (src/adxlflash.ts) the board is emulated: Kiln OS checks it at
+// start, offers its own firmware and flashes it, as on the printer. Without
+// one it is Klipper's code in WebAssembly (mcu/build.sh adxl), set up below
 export const ADXL_PRINTERS = ['flsunv400'];
 // where klippy opens it (src/emu/adxlfeed.ts ADXL_PATH)
-const ADXL_SERIAL = '/dev/serial/by-id/usb-Klipper_stm32f103xe_45AF313336340F0036343231-if00';
+export const ADXL_SERIAL = '/dev/serial/by-id/usb-Klipper_stm32f103xe_45AF313336340F0036343231-if00';
 // Sleigh the Demons: an 800x480 game (the AD5X's screen; the Creator 5's is
 // the same size). The AD5X here has no klippy to run its macros
 export const SLEIGH_PRINTERS = ['creator5pro', 'ad5x'];
@@ -278,7 +282,7 @@ export function loadPeripherals(printer: string): PeripheralState {
     hubSpools: Array.from({ length: HUB_UNITS }, (_, i) => (Number(spools[i]) || 0) & 15),
     hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false),
     probe: typeof s.probe === 'boolean' ? s.probe : !PROBE_UNPLUGGED.includes(printer),
-    adxl: !!s.adxl, ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
+    adxl: !!s.adxl, adxlPlugged: s.adxlPlugged !== false, ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
     vds: !!s.vds, vdsPlugged: s.vdsPlugged !== false, vdsRoom: Number(s.vdsRoom) || 45, vdsFast: !!s.vdsFast,
     vdsFaults: [0, 1].map((i) => text(faults[i]) ?? ''),
     sleigh: !!s.sleigh, hat: !!s.hat, plate: s.plate !== false, purgeBin: s.purgeBin !== false,
@@ -321,7 +325,7 @@ function vdsConfig(s: PeripheralState, printer: string): string[] {
 }
 
 /** kiln-sim-peripherals.cfg for these peripherals ('' : none) */
-export function peripheralsConfig(s: PeripheralState, printer: string): string {
+export function peripheralsConfig(s: PeripheralState, printer: string, adxlEmulated = false): string {
   const out: string[] = [];
   // the maker's own klippy: its printer.cfg has the cover's [purifier]
   // already. On Kiln OS (its printer.cfg includes this file,
@@ -366,7 +370,7 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
     '',
   );
   out.push(...vdsConfig(s, printer));
-  if (s.adxl && ADXL_PRINTERS.includes(printer)) out.push(
+  if (s.adxl && !adxlEmulated && ADXL_PRINTERS.includes(printer)) out.push(
     '# The page\'s Peripherals card: the accelerometer board plugged in, set up as',
     '# FLSun\'s adxl345.cfg has it (Kiln\'s flsunv400.cfg leaves it to printer.cfg)',
     '[mcu adxl345Mcu]',
@@ -480,6 +484,10 @@ export interface PeripheralsHooks {
   setIfsFault(fault: string): void;      // live
   setIfsSpool(lane: number, on: boolean): void; // live
   setPurgeBin?(on: boolean): void;       // live: the purge bin on the model
+  adxlEmulated?: Promise<boolean>;       // the accelerometer board is emulated (its cable and firmware rows)
+  plugAdxl?(on: boolean): void;          // live
+  rollbackAdxl?(): void;                 // Kiln's own rollback to FLSun's firmware, from its backup
+  renewAdxl?(): Promise<void>;           // the board as shipped, its flash and Kiln's backup forgotten
   viewOnly?: boolean;                    // no emulated printer to plug parts into: the model's rows only
 }
 
@@ -491,6 +499,8 @@ export interface VdsView { version: string; boot: boolean; chambers: VdsChamberV
 
 export interface IfsLaneView { lane: number; loaded: boolean; ranOut: boolean; tip: number; state: number; chan: number }
 
+export interface AdxlState { present?: boolean; version?: string; state?: string }
+
 export interface PeripheralsView {
   /** The hub's lanes as its IFS units report them (session.onHubLanes) */
   hubLanes(lanes: HubLaneView[], head: boolean): void;
@@ -500,6 +510,10 @@ export interface PeripheralsView {
   tagWritten(tag: TagImage): void;
   /** The VDS's chambers as the dryer sees them (session.onVds) */
   vds(v: VdsView): void;
+  /** What Kiln's check of the accelerometer board found (/run/kiln/adxl.json) */
+  adxl(state: AdxlState): void;
+  /** Its flash's output on the touchscreen (null: over) */
+  adxlLog(line: string | null): void;
   /** The top cover's fans (rpm: exhaust, inner) as the board turns them */
   hatFans(rpm: number[]): void;
   /** The U1's lanes: filament at each head's switch (session.onWorld) */
@@ -568,7 +582,9 @@ export function cameraCard(card: Card, state: PeripheralState, h: {
  * Without `third` all rows go to `card`
  */
 export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks, third: Card | null = null): PeripheralsView {
-  const api: PeripheralsView = { tagWritten: () => {}, hubLanes: () => {}, ifs: () => {}, vds: () => {}, hatFans: () => {}, u1Lanes: () => {} };
+  const api: PeripheralsView = { tagWritten: () => {}, hubLanes: () => {}, ifs: () => {}, vds: () => {}, adxl: () => {}, adxlLog: () => {}, hatFans: () => {}, u1Lanes: () => {} };
+  let adxlSeen: AdxlState | null = null;
+  api.adxl = (s) => { adxlSeen = s; };
   const body = card.body;
   body.classList.add('periph');
   third?.body.classList.add('periph');
@@ -598,7 +614,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       parts.push(!state.ifsPlugged ? 'IFS unplugged' : !state.ifsPowered ? 'IFS off' : `IFS, ${n} spool${n === 1 ? '' : 's'}${state.ifsFault ? ', fault' : ''}`);
     }
     if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
-    if (state.adxl && ADXL_PRINTERS.includes(h.printer)) parts.push('ADXL345');
+    if (state.adxl && ADXL_PRINTERS.includes(h.printer)) parts.push(state.adxlPlugged ? 'ADXL345' : 'ADXL345 unplugged');
     if (state.purgeBin && PURGE_PRINTERS.includes(h.printer)) theirs.push('purge bin');
     if (BLE_PRINTERS.includes(h.printer)) {
       if (state.kernel === 'flsun') parts.push('FLSun 4.9 kernel');
@@ -774,8 +790,63 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         location.reload();
       }, 'Accelerometer'),
       'FLSun\'s accelerometer: an ADXL345 on a USB board of its own (an STM32F103 running Klipper) that clips '
-      + 'to the effector. Plugged in, klippy has [mcu adxl345Mcu], [adxl345] and [resonance_tester]: '
+      + 'to the effector. With it set up, Klipper has [adxl345] and [resonance_tester]: '
       + 'ACCELEROMETER_QUERY, TEST_RESONANCES, SHAPER_CALIBRATE. It feels the effector\'s moves. Changing it restarts the printer');
+    const here = into;
+    if (state.adxl) void h.adxlEmulated?.then((on) => { if (on) adxlBoardRows(here); });
+  }
+
+  // ... emulated: its cable, and the firmware on it (as Kiln OS found it)
+  function adxlBoardRows(where: HTMLElement) {
+    const was = into;
+    const after = [...where.children].find((c) => c.textContent?.startsWith('Accelerometer'));
+    into = where;
+    const from = where.children.length;
+    row('Its USB cable', seg([['in', 'In'], ['out', 'Out']], () => (state.adxlPlugged ? 'in' : 'out'), (v) => {
+      state.adxlPlugged = v === 'in';
+      save(h.printer, state);
+      h.plugAdxl?.(state.adxlPlugged);
+      status();
+    }, 'Accelerometer cable'), 'The board\'s cable to the pad. Kiln OS looks for the board when the printer starts; plugged in later, '
+      + 'the KILN_ADXL macro\'s Check sets it up');
+    const box = document.createElement('span');
+    box.className = 'periph-tagbox';
+    const what = document.createElement('span');
+    const button = (label: string, title: string, run: () => void) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'set-button';
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener('click', run);
+      return b;
+    };
+    const back = button('Roll back', 'Kiln\'s own rollback (kiln-flsun-adxl rollback, over SSH on the printer): FLSun\'s firmware '
+      + 'from the backup it took, over USB. Klipper restarts', () => { if (h.canRestart()) h.rollbackAdxl?.(); });
+    const renew = button('As shipped', 'Another board, with FLSun\'s firmware as shipped; the printer forgets this one\'s backup. '
+      + 'Restarts the printer', () => { if (h.canRestart()) void h.renewAdxl?.().then(() => location.reload()); });
+    let found: AdxlState | null = null;
+    let line: string | null = null;
+    const paint = () => {
+      what.textContent = line !== null ? line
+        : !found ? 'not checked yet'
+          : !found.present ? 'no board found'
+            : `${found.state === 'stock' ? 'FLSun\'s' : found.state === 'current' ? 'Kiln OS\'s' : found.state === 'old' ? 'Kiln OS\'s, older' : 'unknown'}`;
+      what.title = found?.version ?? '';
+      back.disabled = line !== null || !found?.present || found.state === 'stock' || found.state === 'unknown';
+      renew.disabled = line !== null;
+    };
+    box.append(what, back, renew);
+    row('Its firmware', box, 'What the board runs. It comes with FLSun\'s (Klipper v0.10), which Kiln OS\'s Klipper can\'t use: '
+      + 'Kiln OS asks at start, and flashes its own over USB (KILN_ADXL). The board keeps it across reloads');
+    api.adxl = (s) => { found = s; paint(); };
+    api.adxlLog = (l) => { line = l; paint(); };
+    if (adxlSeen) found = adxlSeen;
+    paint();
+    // next to the board's row
+    const rows = [...where.children].slice(from);
+    if (after) after.after(...rows);
+    into = was;
   }
 
   // The AD5X's IFS: its cable (its port answers, or not), its power, its

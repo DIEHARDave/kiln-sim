@@ -7,6 +7,12 @@
 
 export const DISK_DIRS = ['/home/klipper/printer_data', '/home/pyodide/printer_data', '/gcodes'];
 
+// ... and what Kiln keeps about the V400's accelerometer board: the backup
+// of FLSun's firmware (kiln-flsun-adxl) and "Keep stock" at its prompt, kept
+// with the board's flash (src/adxlflash.ts)
+export const ADXL_DIRS = ['/data/kiln-mcu-backup'];
+export const ADXL_KEEP = '/home/klipper/printer_data/.kiln-adxl-keep';
+
 export type DiskFiles = [string, Uint8Array][];
 
 interface PyFS {

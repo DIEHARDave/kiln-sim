@@ -35,7 +35,8 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { addonsCard, adxlSetup, bleSetup, cameraCard, hubSetup, ifsSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, USB_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import * as adxl from './adxlflash';
+import { addonsCard, adxlSetup, ADXL_SERIAL, bleSetup, cameraCard, hubSetup, ifsSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, USB_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { store, stored } from './storage';
@@ -1090,6 +1091,9 @@ Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer
 const periph = (delta && kilnConfig && boardProfile?.board) || (!delta && emulated && !klipperEngine && kilnConfig)
   || HAT_PRINTERS.includes(profile.id)
   ? loadPeripherals(profile.id) : null;
+// the V400's accelerometer board, emulated: the flash it kept (null: none plugged in, or no image
+// of FLSun's firmware here: the board in WebAssembly then)
+const adxlReady = periph && delta && !powerOff && !serverBoards && adxlSetup(periph, profile.id) ? adxl.board() : Promise.resolve(null);
 // the U1's top cover on the model from the start
 if (periph && HAT_PRINTERS.includes(profile.id)) { scene.setHat(periph.hat); scene.setPlate(periph.plate); scene.setSpools(u1SpoolColors(periph)); }
 // the purge bin on the model (the Creator 5's: third party, drawing only)
@@ -1153,6 +1157,10 @@ if (periph) {
     setIfsFault: (fault) => session?.setIfsFault(fault),
     setIfsSpool: (lane, on) => session?.setIfsSpool(lane, on),
     setPurgeBin: (on) => scene.setPurgeBin(on),
+    adxlEmulated: adxlReady.then((b) => !!b),
+    plugAdxl: (on) => session?.plugUsbBoard(on),
+    rollbackAdxl: () => session?.agentRequest('adxl-rollback'),
+    renewAdxl: () => adxl.forget(),
   }, thirdCard);
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera && cameraHere); });
   // the boards on the server: its world follows this card (kiln_native.py
@@ -1258,9 +1266,20 @@ function cameraFeed(on: boolean): void {
 if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osBuild !== 'stock' || makerKlippy)) {
   const board = boardProfile.board;
   void (async () => {
-    const [disk, bridge] = await Promise.all([diskReady, serverReady]);
+    const [disk, bridge, adxlBoard] = await Promise.all([diskReady, serverReady, adxlReady]);
     startSession({
       ...board,
+      // the V400's accelerometer board, emulated: it keeps its flash
+      usbBoard: adxlBoard && periph ? { machine: 'kiln-flsun-v400-adxl', path: ADXL_SERIAL, flash: adxlBoard.flash, plugged: periph.adxlPlugged } : undefined,
+      onUsbBoard: () => { const flash = session?.usbBoardFlash(); if (flash) void adxl.keep({ flash }); },
+      onAdxlState: (json) => {
+        try { periphView?.adxl(JSON.parse(json)); } catch { /* half written */ }
+      },
+      onAdxlFiles: (files) => { const flash = session?.usbBoardFlash() ?? undefined; void adxl.keep(flash ? { flash, files } : { files }); },
+      onScreenLog: (title, line) => {
+        periphView?.adxlLog(line);
+        if (line !== null) klippy.console(`${title.split(' - ')[0]}: ${line}`, 'response');
+      },
       // a printer with a bundle of its own: Kiln OS's, with its firmware on the boards
       ...(kilnOs && board.kiln ? { bundle: board.kiln.bundle, image: board.kiln.images[0], hostname: 'snapmakeru1',
         boards: board.boards?.map((b, i) => ({ ...b, image: board.kiln!.images[i + 1] })) } : {}),
@@ -1274,14 +1293,14 @@ if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osB
       packages: periph && adxlSetup(periph, profile.id) ? [...(board.packages ?? []), 'numpy'] : board.packages,
       printerName: `${boardProfile.name} (sim)`,
       peripherals: periph ? {
-        cfg: peripheralsConfig(periph, profile.id),
+        cfg: peripheralsConfig(periph, profile.id, !!adxlBoard),
         reader: readerSetup(periph),
         camera: periph.camera,
         hub: hubSetup(periph, profile.id),
         ifs: ifsSetup(periph, profile.id),
         ble: bleSetup(periph, profile.id),
         vds: vdsSetup(periph, profile.id),
-        adxl: adxlSetup(periph, profile.id) && profile.delta ? { delta: profile.delta } : undefined,
+        adxl: adxlSetup(periph, profile.id) && profile.delta ? { delta: profile.delta, files: adxlBoard?.files } : undefined,
         hat: periph.hat,
         u1: u1Setup(periph, profile.id),
       } : undefined,

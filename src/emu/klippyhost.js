@@ -11,6 +11,9 @@ const EAGAIN = 6, POLLIN = 1, POLLOUT = 4;
 // klippy's clock: the emulated one, from 1000 s (as native klippy's)
 const T0 = 1000;
 
+// A USB board's port on the host: there (1) or gone (0) (qemu/hw/arm/kiln_adxl.c EV_USB)
+const EV_USB = 22;
+
 // Several boards run to the host's time together in steps of at most
 // this (s): a board's bytes reach klippy within one step
 const QUANTUM = 0.002;
@@ -20,8 +23,9 @@ const QUANTUM = 0.002;
  * @param {object} o
  * @param {any} o.py  a loaded Pyodide (cffi and jinja2 loaded)
  * @param {import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard} [o.board]  one board, on /dev/kiln
- * @param {{ board: import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard, path: string }[]} [o.boards]  several, each
- *   on its device (the printer's MCUs); they run in lockstep together, a quantum at a time
+ * @param {{ board: import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard, path: string, usb?: (on: boolean) => void }[]} [o.boards]  several, each
+ *   on its device (the printer's MCUs); they run in lockstep together, a quantum at a time. `usb`: a
+ *   board on the printer's USB, whose device comes and goes with its connection (told each time)
  * @param {Record<string, Uint8Array>} o.files  path -> contents: the klippy tree under /klippy,
  *   /klippy/chelper/c_helper.so, /home/pyodide/greenlet.py, /home/pyodide/kiln_lockstep.py and
  *   kiln_shims.py, the config
@@ -54,7 +58,8 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
   // closed is lost, as on a UART nobody reads (the U1's tool heads talk
   // before klippy opens them, and a board with bytes waiting parks)
   const opened = boards.map(() => 0);
-  boards.forEach(({ board: bd, path }, i) => {
+  const ports = []; // the USB boards'
+  boards.forEach(({ board: bd, path, usb }, i) => {
     let rxq = new Uint8Array(0);
     const fill = () => {
       const more = bd.readTx();
@@ -83,7 +88,26 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
     });
     // a USB board's name sits in a folder (the U1's heads: /dev/serial/by-path/)
     FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
-    FS.mkdev(path, uart);
+    if (!usb) {
+      FS.mkdev(path, uart);
+      return;
+    }
+    let there = false;
+    ports.push(() => {
+      for (const [, type, , , value] of bd.readEvents()) {
+        if (type !== EV_USB || !!value === there) continue;
+        there = !!value;
+        if (there) {
+          FS.mkdev(path, uart);
+        } else {
+          // what the board still said is lost with the port
+          bd.readTx();
+          rxq = new Uint8Array(0);
+          FS.unlink(path);
+        }
+        usb(there);
+      }
+    });
   });
 
   // Klippy's G-code terminal
@@ -199,6 +223,7 @@ export async function setupKlippyHost({ py, board, boards, files, onResponse = (
         } else {
           for (let i = 0; i < boards.length; i++) seqs[i] = await boards[i].board.parked(seqs[i]);
         }
+        ports.forEach((look) => look());
         boards.forEach(({ board: bd }, i) => { if (!opened[i] && bd.txPending()) bd.readTx(); });
         if (now() >= target - 1e-9 || boards.some(({ board: bd }, i) => opened[i] && bd.txPending())) break;
       }
