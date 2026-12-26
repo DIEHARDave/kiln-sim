@@ -12,12 +12,16 @@
 #  - run/screen-root, run/screen-hw: the printer's root file system for its
 #    touchscreen's programs (arm64), and the drivers they get (m1dscreen/)
 #  - qemu-kiln: QEMU with the kiln machines (qemu/setup.sh)
+#  - with KERNEL_CONFIG=FILE (the printer's /proc/config.gz, unpacked), the
+#    printer's whole system in a VM (server/m1dstock/README.md): kernel,
+#    system, run/radio-env and QEMU for arm64
 # usage: m1dsetup.sh BACKUP.tar.gz [DIR]      (DIR default /data/dev/m1d)
 #        BACKUP: the printer's root file system, e.g. from
 #        ssh sovol@PRINTER sudo tar cz -C / --one-file-system . > BACKUP.tar.gz
 # Sovol's files stay in DIR: none of them belong in this repo.
 # Needs arm-none-eabi-gcc, gcc, bubblewrap, qemu-user (binfmt) and docker (the
-# nginx image, and Debian's arm64 one to build m1dscreen/).
+# nginx image, and Debian's arm64 one to build m1dscreen/). The VM: also
+# libslirp-dev, libpixman-1-dev, libattr1-dev, libcap-ng-dev and mtools.
 set -euo pipefail
 [ $# -ge 1 ] || { sed -n '2,/^set /p' "$0" | sed '$d'; exit 2; }
 SIM=$(cd "$(dirname "$0")/../.." && pwd)
@@ -146,5 +150,21 @@ if [ ! -x "$M/qemu-kiln/build/qemu-system-arm" ]; then
     (cd "$M/qemu-kiln/build" && ../configure --target-list=arm-softmmu --disable-docs --disable-tools --disable-pixman \
         --disable-sdl --disable-gtk --disable-vnc --disable-slirp --disable-werror >configure.log 2>&1 && ninja qemu-system-arm >ninja.log 2>&1) \
         || { tail -20 "$M"/qemu-kiln/build/*.log >&2; exit 1; }
+fi
+if [ -n "${KERNEL_CONFIG:-}" ] || [ -f "$M/kernel/Image" ]; then
+    S=$SIM/server/m1dstock
+    [ -f "$M/kernel/Image" ] || "$S/build-kernel.sh" "$M/kernel" "$KERNEL_CONFIG"
+    [ -f "$M/system/disk.img" ] || "$S/make-disk.sh" "$BACKUP" "$M/kernel" "$M/system"
+    if [ ! -x "$D/radio-env/bin/python" ]; then
+        python3 -m venv "$D/radio-env"
+        "$D/radio-env/bin/pip" -q install bumble==0.0.236 opencv-python-headless numpy
+    fi
+    if [ ! -x "$M/qemu-kiln/build-a64/qemu-system-aarch64" ]; then
+        bash "$SIM/qemu/setup.sh" "$M/qemu-kiln"
+        mkdir -p "$M/qemu-kiln/build-a64"
+        (cd "$M/qemu-kiln/build-a64" && ../configure --target-list=aarch64-softmmu --enable-slirp --enable-virtfs --disable-docs \
+            --disable-tools --disable-sdl --disable-gtk --disable-vnc --disable-werror >configure.log 2>&1 \
+            && ninja qemu-system-aarch64 >ninja.log 2>&1) || { tail -20 "$M"/qemu-kiln/build-a64/*.log >&2; exit 1; }
+    fi
 fi
 echo "M1D set up in $M: D=$D FW=$M/fw QEMU=$M/qemu-kiln/build/qemu-system-arm $SIM/server/native/m1drun.sh"

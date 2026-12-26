@@ -11,6 +11,9 @@
 #
 # m1dpanel.py RUN_DIR PORT MOONRAKER_PORT -- BWRAP ARGS...
 #   (m1drun.sh has the bwrap command; RUN_DIR/screen holds the panel)
+# m1dpanel.py RUN_DIR PORT vm
+#   The programs run in the printer's VM (server/m1dstock/), which has fb0 as
+#   a PCI device's memory and the touches on a virtio port.
 #   GET  /screen/           a page with the panel, to see and touch
 #   GET  /screen/snapshot   the panel now (PNG)
 #   POST /screen/touch      {"type": "down"|"move"|"up", "x", "y"}, of 854x480
@@ -22,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 W, H, PAGES = 480, 854, 2       # (the panel is mounted turned a quarter)
 MEM = W * H * PAGES * 4         # panel.c: the picture, then struct shown
+FB_SIZE = 4 << 20               # (a power of two, for the VM)
 SHOWN = struct.Struct('=IIII')
 LIT = 0x1ff                     # port H, pin 3: the backlight
 
@@ -86,23 +90,27 @@ img.addEventListener('pointercancel', up);
 
 
 class Panel:
-    def __init__(self, d):
+    def __init__(self, d, vm=None):
         os.makedirs(d, exist_ok=True)
         fb = os.path.join(d, 'fb0')
-        with open(fb, 'wb') as f:
-            f.truncate(MEM + mmap.PAGESIZE)
+        self.vm = vm
+        if not vm or not os.path.exists(fb) or os.path.getsize(fb) != FB_SIZE:
+            with open(fb, 'wb') as f:
+                f.truncate(FB_SIZE)
         with open(fb, 'r+b') as f:
             self.mem = mmap.mmap(f.fileno(), 0)
         SHOWN.pack_into(self.mem, MEM, 0, 0, LIT, 0)
+        self.lock = threading.Lock()
+        self.png = (None, b'')
+        self.down_at = 0.0
+        if vm:
+            return
         touch = os.path.join(d, 'touch')
         if os.path.exists(touch):
             os.unlink(touch)
         os.mkfifo(touch)
         # (both ends: a write never waits for the screen's program)
         self.touch_fd = os.open(touch, os.O_RDWR | os.O_NONBLOCK)
-        self.lock = threading.Lock()
-        self.png = (None, b'')
-        self.down_at = 0.0
 
     def shown(self):
         return SHOWN.unpack_from(self.mem, MEM)
@@ -155,7 +163,22 @@ class Panel:
             ev = [(1, 0x14a, 1), (3, 0x35, x), (3, 0x36, y), (3, 0x30, 40), (3, 0x32, 40),
                   (3, 0x39, 0), (0, 2, 0), (0, 0, 0)]
         t = time.time()
-        os.write(self.touch_fd, b''.join(struct.pack('<qqHHi', int(t), int(t % 1 * 1e6), *e) for e in ev))
+        ev = b''.join(struct.pack('<qqHHi', int(t), int(t % 1 * 1e6), *e) for e in ev)
+        if not self.vm:
+            os.write(self.touch_fd, ev)
+            return
+        with self.lock:
+            if self.vm is True or not self._to_vm(ev):
+                self.vm = socket.socket(socket.AF_UNIX)
+                self.vm.connect(self.touch_path)
+                self._to_vm(ev)
+
+    def _to_vm(self, ev):
+        try:
+            self.vm.sendall(ev)
+            return True
+        except OSError:
+            return False
 
 
 def listener_in(pid, port):
@@ -234,9 +257,14 @@ def start(bwrap, moonraker):
 
 
 def main():
-    run, port, moonraker = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    panel = Panel(os.path.join(run, 'screen'))
-    proc = start(sys.argv[sys.argv.index('--') + 1:], moonraker)
+    run, port = sys.argv[1], int(sys.argv[2])
+    vm = sys.argv[3] == 'vm'
+    panel = Panel(os.path.join(run, 'screen'), vm)
+    panel.touch_path = os.path.join(run, 'system-touch.sock')
+    proc = None if vm else start(sys.argv[sys.argv.index('--') + 1:], int(sys.argv[3]))
+
+    def alive():
+        return os.path.exists(panel.touch_path) if vm else proc.poll() is None
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -265,7 +293,7 @@ def main():
                 self._send(200, png, 'image/png', ETag=tag)
             elif path == '/screen/state':
                 self._send(200, json.dumps({'frames': panel.shown()[1], 'backlight': panel.lit(),
-                                            'running': proc.poll() is None}).encode())
+                                            'running': alive()}).encode())
             else:
                 self._send(404, b'not here', 'text/plain')
 
@@ -281,7 +309,7 @@ def main():
             except (OSError, ValueError, KeyError, TypeError) as e:
                 self._send(400, json.dumps({'error': str(e)}).encode())
 
-    signal.signal(signal.SIGTERM, lambda *a: (proc.kill(), os._exit(0)))
+    signal.signal(signal.SIGTERM, lambda *a: (proc and proc.kill(), os._exit(0)))
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer(('0.0.0.0', port), Handler).serve_forever()
 

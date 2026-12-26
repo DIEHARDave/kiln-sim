@@ -1,0 +1,6 @@
+#!/bin/bash
+# Sovol's hostctl (the toolhead cameras' pictures), for klippy: the program
+# itself, talking to soc_ble_host_service in the VM (m1dsystem.py's socket)
+D=$(dirname "$KILN_M1D_RUN")
+[ -S "$KILN_M1D_RUN/ble_host.sock" ] || { echo "hostctl: the printer's system isn't running (m1drun.sh system)" >&2; exit 1; }
+exec qemu-aarch64 -L "$D/screen-root" "$D/screen-root/usr/bin/hostctl" "$@" --socket-path "$KILN_M1D_RUN/ble_host.sock"

@@ -1,0 +1,12 @@
+#!/usr/bin/python3
+# ctl VERB UNIT: klipper and moonraker run on the host, in step with the
+# emulated boards. Their units here (system/) ask it over a virtio port.
+import fcntl, os, sys
+fd = os.open('/dev/virtio-ports/kiln.ctl', os.O_RDWR)
+with open('/run/kiln/ctl.lock', 'w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    os.write(fd, (' '.join(sys.argv[1:]) + '\n').encode())
+    got = b''
+    while not got.endswith(b'\n'):
+        got += os.read(fd, 64)
+sys.exit(int(got))

@@ -10,6 +10,8 @@
 #        m1drun.sh sh [COMMAND...]    a shell on the "printer" as its user:
 #            ~ is /home/sovol; sudo and systemctl (klipper, moonraker) work,
 #            so an add-on's own installer runs as on the printer
+#        m1drun.sh system [start|stop]    the printer's own Debian in a VM
+#            on top (server/m1dstock/): ssh, USB, udev, systemd, Wi-Fi
 # env:   D (setup's directory), R (the run's, D/r), QEMU, FW (the boards'
 #        firmware: mcu.bin ...), PACE (1.0; "" = as fast as it goes), QUANTUM,
 #        CONTROL_PORT (7184: /state, /peripherals), WEB_PORT (7187; "" = no
@@ -17,6 +19,10 @@
 #        USB, usbreader.py; none is plugged in at first), CAMERA_PORT (7186:
 #        /camera, the nozzle camera, nozzlecam.py), SCREEN_PORT (7188:
 #        /screen/, the printer's touchscreen, m1dpanel.py; "" = no screen).
+#        For `system`: SYSTEM_PORT (7189: /system, what is plugged in),
+#        SSH_PORT (7122), HTTP_PORT (7180), INTERNET (1: the VM reaches the
+#        internet), SYSTEM (make-disk.sh's files, D/../system), IMAGE (the
+#        kernel, D/../kernel/Image), QEMU64.
 #        Moonraker's port is its moonraker.conf's (7125).
 set -euo pipefail
 SIM=$(cd "$(dirname "$0")/../.." && pwd)
@@ -43,7 +49,7 @@ for n in null zero full random urandom tty pts shm; do NS+=(--dev-bind "/dev/$n"
 # (ptmx must have its pts next to it on its own mount: a link into .host)
 NS+=(--dev-bind /dev /dev/.host --bind "$R/tty" /sys/class/tty --tmpfs /home --bind "$HOMEDIR" /home/sovol
     --bind "$ROOT/stock/usr/local/etc" /usr/local/etc
-    --bind "$ROOT/udev" /etc/udev/rules.d --tmpfs /run/dbus
+    --bind "$ROOT/udev" /etc/udev/rules.d --bind "$R/dbus" /run/dbus
     --ro-bind "$D/klippy-env" /home/sovol/klippy-env --bind "$D/moonraker-env" /home/sovol/moonraker-env
     --bind "$R/thermal" /sys/class/thermal --chdir /home/sovol
     --setenv HOME /home/sovol --setenv USER sovol --setenv LOGNAME sovol
@@ -61,8 +67,8 @@ stop_pid() {        # NAME...: each one's whole session (setsid made it)
             pkill -s "$p" 2>/dev/null || true
             for i in $(seq 50); do pgrep -s "$p" >/dev/null || break; sleep 0.1; done
         fi
-        pkill -9 -s "$p" 2>/dev/null || true
-        for i in $(seq 50); do pgrep -s "$p" >/dev/null || break; sleep 0.1; done
+        # (again until none is left: one may be starting another)
+        for i in $(seq 50); do pkill -9 -s "$p" 2>/dev/null || break; sleep 0.1; done
         rm -f "$R/$n.pid"
     done
 }
@@ -119,6 +125,11 @@ start_camera() {
 # (Moonraker only: they would register this printer at Sovol's), processes
 # (they pkill by name) and /sys (no USB stick, no Wi-Fi)
 start_screen() {
+    if running system && [ -S "$R/system-touch.sock" ]; then
+        setsid python3 "$SIM/server/native/m1dpanel.py" "$R" "$SCREEN_PORT" vm </dev/null >"$R/screen.out" 2>&1 &
+        echo $! > "$R/screen.pid"
+        return
+    fi
     [ -n "$SCREEN_PORT" ] && [ -d "$D/screen-root" ] && [ -d "$D/screen-hw" ] || return 0
     local S=$SIM/server/native HW=$D/screen-hw P=$R/screen
     mkdir -p "$P"
@@ -151,6 +162,20 @@ start_screen() {
         --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         --chdir / bash /run/init.sh </dev/null >"$R/screen.out" 2>&1 &
     echo $! > "$R/screen.pid"
+}
+
+# (the boards, klippy and Moonraker run in step with the clock and come first:
+# the touchscreen's software GPU takes every core it gets)
+start_system() {
+    local SYSTEM=${SYSTEM:-$D/../system} IMAGE=${IMAGE:-$D/../kernel/Image}
+    [ -f "$SYSTEM/disk.img" ] && [ -f "$IMAGE" ] || { echo "no system: server/m1dstock/README.md" >&2; return 1; }
+    rm -f "$R/ble_host.sock" "$R/dbus/system_bus_socket"
+    KILN_M1D_RADIO=$D/radio-env/bin/python KILN_M1D_PAIR=$ROOT/stock/usr/local/etc/ble_pair.txt \
+        KILN_M1D_SCREEN_HW=$D/screen-hw KILN_M1D_SYSTEM=$(realpath "$SYSTEM") KILN_M1D_IMAGE=$(realpath "$IMAGE") KILN_M1D_HOME=$HOMEDIR \
+        KILN_M1D_QEMU64=${QEMU64:-$(dirname "$Q")/../build-a64/qemu-system-aarch64} WORLD_PORT=${CONTROL_PORT:-7184} \
+        setsid nice -n 19 "$D/klippy-env/bin/python" "$SIM/server/m1dstock/m1dsystem.py" "$R" "${SYSTEM_PORT:-7189}" \
+        </dev/null >"$R/system.out" 2>&1 &
+    echo $! > "$R/system.pid"
 }
 
 start_web() {
@@ -189,7 +214,7 @@ services() {        # the stand-in systemctl's requests: "ID VERB UNIT"
 
 case "${1:-start}" in
     start)
-        mkdir -p "$R"/{thermal,dev,tty} "$ROOT/udev" "$HOMEDIR/klippy-env" "$HOMEDIR"/printer_data/{gcodes,logs,comms}
+        mkdir -p "$R"/{thermal,dev,tty,dbus} "$ROOT/udev" "$HOMEDIR/klippy-env" "$HOMEDIR"/printer_data/{gcodes,logs,comms}
         ln -sfn "$HOMEDIR/printer_data/comms/klippy.sock" "$R/klippy.sock"
         ln -sfn /proc/self/fd "$R/dev/fd"
         ln -sfn .host/ptmx "$R/dev/ptmx"
@@ -211,14 +236,24 @@ case "${1:-start}" in
         echo "M1D on native boards: $R (klippy.sock, klippy.log), Mainsail on port $WEB_PORT"
         ;;
     services) services ;;
+    system)
+        stop_pid system screen
+        rm -f "$R/system-touch.sock" "$R/ble_host.sock" "$R/dbus/system_bus_socket"
+        if [ "${2:-start}" != stop ]; then
+            start_system
+            # (without a touchscreen of its own, the namespace's stays)
+            for i in $(seq 100); do [ -S "$R/system-touch.sock" ] && break; sleep 0.1; done
+        fi
+        start_screen
+        ;;
     stop)
-        stop_pid services
+        stop_pid system services
         stop_klipper
         stop_pid screen moonraker reader camera
         docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
         ;;
     status)
-        for n in host mcu main t0 flex nozzle feed chamber moonraker reader camera screen services; do
+        for n in host mcu main t0 flex nozzle feed chamber moonraker reader camera screen services system; do
             if running "$n"; then echo "$n: running"
             else echo "$n: stopped"; fi
         done
