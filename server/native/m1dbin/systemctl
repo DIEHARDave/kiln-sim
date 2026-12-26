@@ -13,6 +13,9 @@ for u in "${units[@]}"; do
     case "$u" in
         klipper) pid=host ;;
         moonraker) pid=moonraker ;;
+        crowsnest)      # the webcam's streamer: stopped for the calibration
+            [ "$verb" = is-active ] && rc=3
+            continue ;;
         *)
             case "$verb" in
                 is-active) rc=3 ;;

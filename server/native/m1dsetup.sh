@@ -5,6 +5,10 @@
 #  - run/root: the printer's files (/home/sovol, /usr/local/etc, its nginx
 #    site), klippy with the native chelper and this checkout's lockstep glue
 #  - run/venv, run/moonraker-env: their Python on this machine
+#  - run/klippy-env: the printer's own ~/klippy-env for the scripts its
+#    macros run (OpenCV and the nozzle detector, the versions it has)
+#  - run/photos/printer: the printer's calibration photos of its nozzles, for
+#    the emulated nozzle camera
 #  - qemu-kiln: QEMU with the kiln machines (qemu/setup.sh)
 # usage: m1dsetup.sh BACKUP.tar.gz [DIR]      (DIR default /data/dev/m1d)
 #        BACKUP: the printer's root file system, e.g. from
@@ -97,6 +101,21 @@ if [ ! -x "$D/moonraker-env/bin/python" ]; then
     "$D/moonraker-env/bin/pip" -q install tornado pyserial pyserial-asyncio pillow \
         streaming-form-data distro inotify-simple libnacl paho-mqtt==1.6.1 zeroconf \
         preprocess-cancellation jinja2 dbus-next apprise ldap3 python-periphery importlib_metadata
+fi
+if [ ! -x "$D/klippy-env/bin/python" ]; then
+    # Python 3.9, as the printer's: tflite-runtime has no newer wheels
+    python3 -m venv "$D/uv"
+    "$D/uv/bin/pip" -q install uv
+    export UV_PYTHON_INSTALL_DIR=$D/python
+    "$D/uv/bin/uv" venv -q --python 3.9 "$D/klippy-env"
+    "$D/uv/bin/uv" pip install -q --python "$D/klippy-env/bin/python" numpy==1.26.4 \
+        opencv-python-headless==4.11.0.86 tflite-runtime==2.13.0 requests
+fi
+if [ ! -d "$D/photos/printer" ]; then
+    # (a copy: each calibration on the emulated printer takes new ones)
+    mkdir -p "$D/photos/printer"
+    cp "$D/root/home/sovol/klipper/imgs"/{nozzle_[0-6].jpg,mm_per_px_calib_result.json,mm_per_px_calib_result_[1-6].json} \
+        "$D/photos/printer/" || echo "not every nozzle has a photo in the backup: those are drawn" >&2
 fi
 rm -f "$D/root/klippy/chelper/c_helper.so"
 bash "$SIM/py/native/build_chelper_native.sh" "$D/root/klippy" >/dev/null

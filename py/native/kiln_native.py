@@ -664,7 +664,14 @@ def main():
     import urllib.request
     real_urlopen = urllib.request.urlopen
     kl_klippy = os.environ['KILN_KLIPPY'] = os.path.join(root, 'klippy')
+    import subprocess
+    programs = {n: getattr(subprocess, n) for n in ('Popen', 'run', 'check_output', 'call')}
     import kiln_lockstep as kl
+    if args.m1d:
+        # its macros run the printer's own scripts (the nozzle camera's), in
+        # m1drun.sh's view of the printer: programs start here
+        for n, f in programs.items():
+            setattr(subprocess, n, f)
     import kiln_shims
     kiln_shims.install()
     # a real Moonraker on this machine: urllib as it is
@@ -694,8 +701,29 @@ def main():
         r = getattr(host, 'reactor', None)
         if r is None:
             return []
-        return [fd for fd in r._fds if fd not in serial_fds]
+        return [fd for fd in r._fds if fd not in serial_fds and fd not in hung]
     host.watch = watch
+
+    # A program's pipe it closed says so at every poll (POLLHUP) until klippy's
+    # next timer sees the program ended. klippy's clock only moves when nothing
+    # is ready, so that timer never came: a hang-up counts once.
+    hung = set()
+    orig_poll = kl.LockstepReactor._poll_now
+    orig_unregister = kl.LockstepReactor.unregister_fd
+
+    def poll_now(self):
+        res = orig_poll(self)
+        ended = {fd for fd, ev in res if not ev & (select.POLLIN | select.POLLOUT)}
+        res = [(fd, ev) for fd, ev in res if fd not in ended or fd not in hung]
+        hung.clear()
+        hung.update(ended)
+        return res
+
+    def unregister_fd(self, handler):
+        hung.discard(handler.fd)
+        return orig_unregister(self, handler)
+    kl.LockstepReactor._poll_now = poll_now
+    kl.LockstepReactor.unregister_fd = unregister_fd
     orig_init = kl.LockstepReactor.__init__
 
     def reactor_init(self):

@@ -14,8 +14,9 @@
 #        firmware: mcu.bin ...), PACE (1.0; "" = as fast as it goes), QUANTUM,
 #        CONTROL_PORT (7184: /state, /peripherals), WEB_PORT (7187; "" = no
 #        nginx), READER_PORT (7185: /reader, a card reader on the printer's
-#        USB, usbreader.py; none is plugged in at first). Moonraker's port is
-#        its moonraker.conf's (7125).
+#        USB, usbreader.py; none is plugged in at first), CAMERA_PORT (7186:
+#        /camera, the nozzle camera, nozzlecam.py). Moonraker's port is its
+#        moonraker.conf's (7125).
 set -euo pipefail
 SIM=$(cd "$(dirname "$0")/../.." && pwd)
 D=${D:-/data/dev/m1d/run}
@@ -40,9 +41,10 @@ for n in null zero full random urandom tty pts shm; do NS+=(--dev-bind "/dev/$n"
 NS+=(--dev-bind /dev /dev/.host --bind "$R/tty" /sys/class/tty --tmpfs /home --bind "$HOMEDIR" /home/sovol
     --bind "$ROOT/stock/usr/local/etc" /usr/local/etc
     --bind "$ROOT/udev" /etc/udev/rules.d --tmpfs /run/dbus
+    --ro-bind "$D/klippy-env" /home/sovol/klippy-env
     --bind "$R/thermal" /sys/class/thermal --chdir /home/sovol
     --setenv HOME /home/sovol --setenv USER sovol --setenv LOGNAME sovol
-    --setenv KILN_M1D_RUN "$R"
+    --setenv KILN_M1D_RUN "$R" --setenv KILN_M1D_CAMERA "${CAMERA_PORT:-7186}"
     --setenv PATH "$SIM/server/native/m1dbin:/usr/local/bin:/usr/bin:/bin")
 
 stop_pid() {        # NAME...: each one's whole session (setsid made it)
@@ -102,6 +104,13 @@ start_reader() {
     echo $! > "$R/reader.pid"
 }
 
+start_camera() {
+    # (the printer's Python: it has OpenCV)
+    setsid "$D/klippy-env/bin/python" "$SIM/server/native/nozzlecam.py" "$R/dev" "$D/photos" \
+        "${CAMERA_PORT:-7186}" "${CONTROL_PORT:-7184}" "$R/camera.json" </dev/null >"$R/camera.out" 2>&1 &
+    echo $! > "$R/camera.pid"
+}
+
 start_web() {
     [ -n "$WEB_PORT" ] && [ -d "$ROOT/nginx" ] || return 0
     docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
@@ -129,7 +138,7 @@ services() {        # the stand-in systemctl's requests: "ID VERB UNIT"
 
 case "${1:-start}" in
     start)
-        mkdir -p "$R"/{thermal,dev,tty} "$ROOT/udev" "$HOMEDIR"/printer_data/{gcodes,logs,comms}
+        mkdir -p "$R"/{thermal,dev,tty} "$ROOT/udev" "$HOMEDIR/klippy-env" "$HOMEDIR"/printer_data/{gcodes,logs,comms}
         ln -sfn "$HOMEDIR/printer_data/comms/klippy.sock" "$R/klippy.sock"
         ln -sfn /proc/self/fd "$R/dev/fd"
         ln -sfn .host/ptmx "$R/dev/ptmx"
@@ -138,8 +147,9 @@ case "${1:-start}" in
         stop_pid services
         rm -f "$R"/ctl*
         stop_klipper
-        stop_pid moonraker reader
+        stop_pid moonraker reader camera
         start_reader
+        start_camera
         start_klipper
         start_moonraker
         start_web
@@ -152,11 +162,11 @@ case "${1:-start}" in
     stop)
         stop_pid services
         stop_klipper
-        stop_pid moonraker reader
+        stop_pid moonraker reader camera
         docker rm -f "$WEB_NAME" >/dev/null 2>&1 || true
         ;;
     status)
-        for n in host mcu main t0 flex nozzle feed moonraker reader services; do
+        for n in host mcu main t0 flex nozzle feed moonraker reader camera services; do
             if [ -e "$R/$n.pid" ] && kill -0 "$(cat "$R/$n.pid")" 2>/dev/null; then echo "$n: running"
             else echo "$n: stopped"; fi
         done
