@@ -49,7 +49,7 @@ const RACK = { x0: 510, x1: 778, y0: -60, y1: 150, h: 420 };
 const SPOOL_R = 94, SPOOL_W = 64;
 // the feeder, behind the right back post: its ports on the outer side
 const FEEDER = { x0: X1 - 58, x1: X1 + 4, y0: Y1 + 2, y1: Y1 + 58, h0: 292, h1: 520 };
-const LANE = { y: FEEDER.y0 + 38, h: (i: number) => FEEDER.h1 - 26 - i * 35 };  // T1-T6's ports, top down
+const LANE = { y: FEEDER.y0 + 38, h: (i: number) => FEEDER.h1 - 201 + i * 35 };  // T1-T6's ports, 1 at the bottom
 // where a filament's tube runs up the connector box's back
 const RISER = { x: (i: number) => PLUGS.x(i) - 14, y: BOX.y1 + 3 };
 
