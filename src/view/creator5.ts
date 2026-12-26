@@ -296,8 +296,11 @@ export class Creator5Model {
   private docked: THREE.Group[] = [];
   private dockTubes: THREE.Mesh[] = [];
   private chamberFans: THREE.Group[] = [];
-  // the Pro's enclosure: the door, the back panel, the hood (setPro)
+  // the Pro's enclosure: the door, the back panel, the hood, the chamber
+  // fans (setPro)
   private proParts = new THREE.Group();
+  // the owner's purge bin and wiper pad (setPurgeBin)
+  private purgeParts = new THREE.Group();
   // the chamber light (Kiln's [led chamber_led]): its bar's glow and the
   // light it throws, as bright as klippy has the LED
   private lightBar!: THREE.MeshStandardMaterial;
@@ -544,14 +547,15 @@ export class Creator5Model {
     // (sideGrilles): the perforation over a cavity through the panel and
     // the bay's outer skin, the fan in it
     const len = OYb - OYf, f = (u: number) => OYf + u * len;
-    for (const [y0, y1, z0, z1, r] of this.sideGrilles()) {
+    for (const [gi, [y0, y1, z0, z1, r]] of this.sideGrilles().entries()) {
       let row = 0;
       for (let z = z0 + 2; z < z1 - 4; z += 6, row++) for (let y = y0 + 2 + (row % 2 ? 3 : 0); y < y1 - 4; y += 6)
         b.box(M.body, OX1 - 1, OX1, y, y + 1.6, z, z + 1.6);
       const fan = makeFan(r, M.black, M.fanBlade);
       fan.fan.rotation.z = Math.PI / 2;
       fan.fan.position.set(X1 - 6, (z0 + z1) / 2, -(y0 + y1) / 2);
-      this.root.add(fan.fan);
+      // the chamber exhaust fan (the first) on a Pro only; the power supply's on both
+      (gi === 0 ? this.proParts : this.root).add(fan.fan);
       this.chamberFans.push(fan.rotor);
     }
     // along the bottom: the communication (network) port toward the front,
@@ -635,6 +639,11 @@ export class Creator5Model {
     this.proParts.visible = on;
   }
 
+  /** The owner's purge bin and wiper pad (Peripherals, third party): hung under the docks or not */
+  setPurgeBin(on: boolean): void {
+    this.purgeParts.visible = on;
+  }
+
   // The ledge's ports over the docks (cable and tube of tool i), and the
   // filament inlet i on the right side, evenly along the side
   private portX(): number {
@@ -674,7 +683,8 @@ export class Creator5Model {
       const f = makeFan(Math.min(y1 - y0, h1 - h0) / 2 - 3, M.black, M.fanBlade);
       f.fan.rotation.z = Math.PI / 2;
       f.fan.position.set(x + 7, (h0 + h1) / 2, -(y0 + y1) / 2);
-      this.root.add(f.fan);
+      // the chamber's exhaust and heater fans: a Pro's (setPro)
+      this.proParts.add(f.fan);
       this.chamberFans.push(f.rotor);
     }
   }
@@ -1518,7 +1528,7 @@ export class Creator5Model {
     this.setGeom(this.headCable, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 64, 4, 8, false));
   }
 
-  // An owner's add-on, not stock: a purge bin with a nozzle wiper pad beside
+  // An owner's add-on, not stock (Peripherals, third party: setPurgeBin): a purge bin with a nozzle wiper pad beside
   // the purge spot, hung on a hanger on the electronics bay's face under the
   // docks. A generic stand-in, plain boxes, not any published model:
   // - the hanger: a 3 mm plate 100 mm along Y, flush with the back glass,
@@ -1572,7 +1582,8 @@ export class Creator5Model {
     b.box(print, bx1 - w, bx1, by0, by1, bot, top);
     b.box(print, bx0, bx1, by0, by0 + w, bot, top);
     b.box(print, bx0, bx1, by1 - w, by1, bot, top);
-    b.into(this.root);
+    b.into(this.purgeParts);
+    this.root.add(this.purgeParts);
   }
 
   private buildHeads(): void {

@@ -33,7 +33,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { U1_LANETAG, addonsCard, adxlSetup, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import { U1_LANETAG, addonsCard, adxlSetup, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
@@ -1068,6 +1068,8 @@ const periph = (delta && kilnConfig && boardProfile?.board) || (!delta && emulat
   ? loadPeripherals(profile.id) : null;
 // the U1's top cover on the model from the start
 if (periph && HAT_PRINTERS.includes(profile.id)) { scene.setHat(periph.hat); scene.setPlate(periph.plate); scene.setSpools(u1SpoolColors(periph)); }
+// the purge bin on the model (the Creator 5's: third party, drawing only)
+if (PURGE_PRINTERS.includes(profile.id)) scene.setPurgeBin(loadPeripherals(profile.id).purgeBin);
 let periphView: PeripheralsView | null = null;
 let periphCard: Card | null = null;
 // Sleigh the Demons installed: its game takes the screen while it runs
@@ -1118,6 +1120,7 @@ if (periph) {
     // unisrv (MQTT), not modeled
     u1Camera: kilnOs,
     server: serverReady,
+    setPurgeBin: (on) => scene.setPurgeBin(on),
   }, thirdCard);
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera && cameraHere); });
   // the boards on the server: its world follows this card (kiln_native.py
@@ -1138,6 +1141,21 @@ if (periph) {
   // Kiln OS plugins (add-ons) the printer can run here
   if (SLEIGH_PRINTERS.includes(profile.id))
     addonsCard(cards.add('addons', 'Add-ons', ICONS.addons), periph, { printer: profile.id, canRestart: periphCanRestart });
+}
+
+// no emulated printer to plug parts into (Kiln OS's Klipper, the
+// simulated engine): the Third-party card with the model's rows only (the
+// Creator 5's purge bin)
+if (!periph && PURGE_PRINTERS.includes(profile.id)) {
+  const viewPeriph = loadPeripherals(profile.id);
+  const noop = () => {};
+  peripheralsCard(cards.add('peripherals-3p', 'Third-party peripherals', ICONS.peripherals), viewPeriph, {
+    printer: profile.id, canRestart: () => true, viewOnly: true,
+    plug: noop, setTag: noop, setWeight: noop, setBlePresent: noop, setCamera: noop, plugHub: noop, setHubSpool: noop,
+    setHubUnit: noop, plugVds: noop, setVdsFault: noop, setVdsRoom: noop, setVdsRate: noop, setHat: noop, setPlate: noop,
+    setU1Lane: noop, setU1Tag: noop, u1Spools: noop, server: serverReady,
+    setPurgeBin: (on) => scene.setPurgeBin(on),
+  });
 }
 
 // The Storage card: the stock host's removable media and flash

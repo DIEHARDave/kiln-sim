@@ -188,6 +188,12 @@ export class PrinterScene {
     (this.model as { setHat?: (on: boolean) => void } | null)?.setHat?.(on);
   }
   private pro = true;
+  private purgeBin = true;
+  /** The Creator 5's purge bin and wiper (Peripherals, third party) */
+  setPurgeBin(on: boolean): void {
+    this.purgeBin = on;
+    (this.model as { setPurgeBin?: (on: boolean) => void } | null)?.setPurgeBin?.(on);
+  }
   /** The Creator 5's model (src/c5model.ts): the door, back panel and hood on a Pro only */
   setPro(on: boolean): void {
     this.pro = on;
@@ -222,6 +228,7 @@ export class PrinterScene {
     (m as { setPowered?: (on: boolean) => void }).setPowered?.(this.powered);
     (m as { setHat?: (on: boolean) => void }).setHat?.(this.hat);
     (m as { setPro?: (on: boolean) => void }).setPro?.(this.pro);
+    (m as { setPurgeBin?: (on: boolean) => void }).setPurgeBin?.(this.purgeBin);
     (m as { setPlate?: (on: boolean) => void }).setPlate?.(this.plate);
     (m as { setFans?: (r: number[]) => void }).setFans?.(this.fans);
     if (this.spools) (m as { setSpools?: (c: (number | null)[]) => void }).setSpools?.(this.spools);

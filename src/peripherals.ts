@@ -59,6 +59,7 @@ export interface PeripheralState {
   vdsFaults: string[];      // each chamber's fault (src/emu/vds.js FAULTS, '' none)
   sleigh: boolean;          // the plugin Sleigh the Demons installed (SLEIGH_PRINTERS)
   hat: boolean;             // the top cover on the printer (HAT_PRINTERS)
+  purgeBin: boolean;        // the owner's purge bin and wiper pad under the docks (PURGE_PRINTERS)
   plate: boolean;           // the U1's build plate on the bed (off for its XYZ offset calibration)
   u1Lanes: string[];        // the U1's lanes (T0-T3): 'loaded' (to the head), 'in' (at the port), 'out'
   u1Tags: (string | null)[]; // the tag on each lane's spool: U1_TAGS' id, 'dump' (u1Dumps), null none
@@ -138,6 +139,10 @@ const ADXL_SERIAL = '/dev/serial/by-id/usb-Klipper_stm32f103xe_45AF313336340F003
 // Sleigh the Demons: an 800x480 game (the AD5X's screen; the Creator 5's is
 // the same size). The AD5X here has no klippy to run its macros
 export const SLEIGH_PRINTERS = ['creator5pro', 'ad5x'];
+// The printers with an owner's purge bin and wiper pad on the model (the
+// Creator 5's, under the docks: src/view/creator5.ts buildPurgeWiper);
+// drawing only, no config
+export const PURGE_PRINTERS = ['creator5pro'];
 // The Snapmaker U1's top cover: a clear hood over the rim with its own
 // airflow, a recirculation fan through a three-stage filter (G3 pre-filter,
 // coconut-shell activated carbon, H12 HEPA) and an exhaust fan out of the
@@ -268,7 +273,7 @@ export function loadPeripherals(printer: string): PeripheralState {
              adxl: !!s.adxl, ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
              vds: !!s.vds, vdsPlugged: s.vdsPlugged !== false, vdsRoom: Number(s.vdsRoom) || 45, vdsFast: !!s.vdsFast,
              vdsFaults: [0, 1].map((i) => (Array.isArray(s.vdsFaults) && typeof s.vdsFaults[i] === 'string' ? s.vdsFaults[i] : '')),
-             sleigh: !!s.sleigh, hat: !!s.hat, plate: s.plate !== false,
+             sleigh: !!s.sleigh, hat: !!s.hat, plate: s.plate !== false, purgeBin: s.purgeBin !== false,
              u1Lanes: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Lanes) && ['loaded', 'in', 'out'].includes(s.u1Lanes[i]) ? s.u1Lanes[i] : 'loaded')),
              u1Tags: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Tags) ? (typeof s.u1Tags[i] === 'string' ? s.u1Tags[i] : null) : U1_DEFAULT_TAGS[i])),
              u1Dumps: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Dumps) && typeof s.u1Dumps[i] === 'string' ? s.u1Dumps[i] : null)),
@@ -277,7 +282,7 @@ export function loadPeripherals(printer: string): PeripheralState {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: HAT_PRINTERS.includes(printer), hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
              adxl: false, ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
-             vdsFaults: ['', ''], sleigh: false, hat: false, plate: true,
+             vdsFaults: ['', ''], sleigh: false, hat: false, plate: true, purgeBin: true,
              u1Lanes: ['loaded', 'loaded', 'loaded', 'loaded'], u1Tags: U1_DEFAULT_TAGS.slice(), u1Dumps: [null, null, null, null],
              u1Detect: 'snapmaker' };
   }
@@ -443,6 +448,8 @@ export interface PeripheralsHooks {
   u1Lanetag?: boolean;                   // the U1 on Kiln OS, with lanetag-klipper: its Filament Detection row
   u1Camera?: boolean;                    // the U1 on Kiln OS: its case camera served at /webcam/ (the Case camera row)
   server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
+  setPurgeBin?(on: boolean): void;       // live: the purge bin on the model
+  viewOnly?: boolean;                    // no emulated printer to plug parts into: the model's rows only
 }
 
 export interface HubLaneView { lane: number; loaded: boolean; tip: number; present: boolean; state: number; chan: number }
@@ -503,6 +510,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     }
     if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
     if (state.adxl && ADXL_PRINTERS.includes(h.printer)) parts.push('ADXL345');
+    if (state.purgeBin && PURGE_PRINTERS.includes(h.printer)) theirs.push('purge bin');
     if (BLE_PRINTERS.includes(h.printer)) {
       if (state.kernel === 'flsun') parts.push('FLSun 4.9 kernel');
       if (state.ble) theirs.push(state.blePresent ? `BT scale${state.bridge && state.reader ? '' : `, ${state.weight} g`}` : 'BT scale off');
@@ -560,6 +568,22 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     status();
     return api;
   }
+
+  // the owner's purge bin and wiper (the model only): third party
+  if (PURGE_PRINTERS.includes(h.printer)) {
+    thirdParty();
+    row('Purge bin', seg([['off', 'None'], ['on', 'Bin + wiper pad']], () => (state.purgeBin ? 'on' : 'off'), (v) => {
+      if ((v === 'on') === state.purgeBin) return;
+      state.purgeBin = v === 'on';
+      save(h.printer, state);
+      h.setPurgeBin?.(state.purgeBin);
+      status();
+    }, 'Purge bin'),
+      'An owner\'s add-on, not stock: a printed purge bin with a silicone wiper pad, hung under the docks by the purge spot '
+      + '(X 274, Y 255). On the model only: nothing collides with it, and no config names it. Put on or taken off live');
+    official();
+  }
+  if (h.viewOnly) { status(); return api; }
 
   // the level switch: part of the printer, so first
   if (PROBE_PRINTERS.includes(h.printer)) {
