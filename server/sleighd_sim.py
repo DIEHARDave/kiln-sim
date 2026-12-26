@@ -42,6 +42,8 @@ import struct
 import sys
 import time
 
+import origins
+
 PLUGIN = os.environ.get("SLEIGH_PLUGIN", "/data/ad5x/plugins/sleigh")
 GAME = os.environ.get("SLEIGH_GAME", PLUGIN + "/bin/sleigh-x86")
 SAVE = os.environ.get("SLEIGH_SAVE", "/data/printer_data/sleigh")
@@ -272,12 +274,15 @@ async def on_http(reader, writer):
         head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
         lines = head.decode(errors="replace").split("\r\n")
         method, path = lines[0].split(" ")[:2]
-        n = 0
+        heads = {}
         for h in lines[1:]:
-            if h.lower().startswith("content-length:"):
-                n = int(h.split(":", 1)[1])
+            name, _, value = h.partition(":")
+            heads[name.strip().lower()] = value.strip()
+        n = int(heads.get("content-length") or 0)
         body = await reader.readexactly(n) if n else b""
-        if method == "GET" and path.startswith("/state"):
+        if not origins.allowed(heads.get("origin"), heads.get("host")):
+            code, out = 403, {"error": "not from the sim's page"}
+        elif method == "GET" and path.startswith("/state"):
             code, out = 200, {"state": state, "port": PORT, "end": last_end}
         elif method == "POST" and path.startswith("/touch"):
             ok = touch(json.loads(body or b"{}"))

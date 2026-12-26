@@ -16,6 +16,8 @@ import asyncio, logging, os
 import tornado.web
 import tornado.websocket
 
+import origins
+
 UDS = os.environ.get('KLIPPY_UDS', '/tmp/klippy_uds')
 PORT = int(os.environ.get('BRIDGE_PORT', '7127'))
 
@@ -36,7 +38,8 @@ def drop_moonraker():
 
 class PageSocket(tornado.websocket.WebSocketHandler):
     def check_origin(self, origin):
-        return True
+        # only the sim's page: this socket is the printer's klippy
+        return origins.allowed(origin, self.request.host)
 
     def open(self):
         old, bridge.page = bridge.page, self

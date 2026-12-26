@@ -54,8 +54,9 @@ COPY --from=helix-c5 /opt/helixscreen /opt/helix/kiln-c5
 COPY --from=helix-ad5x /opt/helixscreen /opt/helix/kiln-ad5x
 COPY --from=helix-u1 /opt/helixscreen /opt/helix/kiln-u1
 
-COPY bridge.py entrypoint.sh moonraker.conf sleighd_sim.py screend.py /opt/kiln/
-RUN chmod 0755 /opt/kiln/entrypoint.sh
+COPY bridge.py origins.py entrypoint.sh moonraker.conf sleighd_sim.py screend.py /opt/kiln/
+RUN chmod 0755 /opt/kiln/entrypoint.sh && \
+    useradd --uid 1000 --user-group --home-dir /data --no-create-home kiln
 
 # Moonraker, the bridge, Sleigh's helper and game, the screen (HelixScreen's
 # Screen Sharing) and the screen's supervisor

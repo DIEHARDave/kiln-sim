@@ -5,7 +5,8 @@
 # :7139), as on the printer: the host's limits and load are both's.
 #   docker compose -f server/docker-compose.yml up -d --build
 # The image takes Kiln OS's HelixScreen builds (server/helix-vendored.sh):
-# kiln-sim/helixscreen-homeserver:kiln-flsun, kiln-c5 and kiln-ad5x.
+# kiln-sim/helixscreen-homeserver:kiln-flsun, kiln-c5 and kiln-ad5x. Build
+# them first: server/README.md, Run.
 # A second stack on other ports and names, for tests that mustn't take the
 # page's (server/test.env; a dev server for it: KS_ENV=server/test.env):
 #   docker compose --env-file server/test.env -f server/docker-compose.yml up -d --build
@@ -25,10 +26,12 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./limits.py:/server/limits.py:ro
+      - ./origins.py:/server/origins.py:ro
       - limits-state:/state
     environment:
       KS_PREFIX: ${KS_PREFIX:-kiln-sim-}
       KS_PROJECT: ${KS_PROJECT:-kiln-sim-helix}
+      KS_HOSTS: ${KS_HOSTS:-}
   # the printer's USB camera as Kiln serves it (ustreamer at /webcam/ on
   # :80), in Moonraker's network: HelixScreen opens Kiln's relative webcam
   # URLs (/webcam/stream) against Moonraker's host, as on the printer.
@@ -53,8 +56,10 @@ services:
     container_name: ${KS_PREFIX:-kiln-sim-}moonraker
     restart: unless-stopped
     ports:
-      # on the LAN: slicers send prints here (OrcaSlicer: http://<host>:7125)
-      - "${KS_MOONRAKER:-7125}:7125"
+      # on the LAN: slicers send prints here (OrcaSlicer: http://<host>:7125).
+      # IPv4 only: Docker shows Moonraker an IPv6 client as its own private
+      # address, which is trusted
+      - "0.0.0.0:${KS_MOONRAKER:-7125}:7125"
       - "127.0.0.1:${KS_BRIDGE:-7127}:7127"
       # the camera (camera.py, in this container's network on :80): the page
       # sends its frames here (/kiln-camera/)
@@ -72,6 +77,7 @@ services:
       SLEIGH_PORT: ${KS_SLEIGH_GAME:-8495}
       # the address the QR code gives phones: this machine's on the LAN
       SLEIGH_ADDR: ${KS_LAN_ADDR:-10.0.1.169}
+      KS_HOSTS: ${KS_HOSTS:-}
     volumes:
       - moonraker-data:/data
 

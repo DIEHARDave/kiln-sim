@@ -29,6 +29,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import origins
+
 PORT = int(os.environ.get('SCREEN_PORT', '7139'))
 MOONRAKER = os.environ.get('SCREEN_MOONRAKER', 'ws://127.0.0.1:7125')
 IMAGES = '/opt/helix'
@@ -198,7 +200,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _allowed(self):
+        # the sim's own page, not another site open in a browser here
+        if origins.allowed(self.headers.get('Origin'), self.headers.get('Host')):
+            return True
+        self._send(403, {'error': "not from the sim's page"})
+        return False
+
     def do_GET(self):
+        if not self._allowed():
+            return
         if self.path.startswith('/screen'):
             with _lock:
                 return self._send(200, state())
@@ -207,6 +218,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {'error': 'not found'})
 
     def do_POST(self):
+        if not self._allowed():
+            return
         if not self.path.startswith('/screen'):
             return self._send(404, {'error': 'not found'})
         try:
