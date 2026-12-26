@@ -7,9 +7,9 @@ drives this printer: its Moonraker and the emulated U1's klippy.
 
 ```
 Snapmaker's firmware (U1_2.2.0.262_..._upgrade.bin, public download)
-  └─ rootfs.img (squashfs; PAXX's make extract, repacked xz: the kernel has no zstd)
+  └─ rootfs.img (squashfs; firmware.sh unpacks it, repacked xz: the kernel has no zstd)
 QEMU virt board (Cortex-A57, 2 cores, 1 GB) ── virtio-gpu 480x320 = /dev/dri/card0 (gui draws here)
-  kernel: PAXX's base-kernel   ── virtio multitouch = /dev/input/event0
+  kernel: base-kernel (open)   ── virtio multitouch = /dev/input/event0
                                 ── user network (eth0, DHCP): the bridge's way to the host
                                 ── disk.img (make-disk.sh): misc, oem, userdata
 gui ── moonraker.sock ── moonraker-bridge.py (in place of Moonraker) ── ws://10.0.2.2:<port>/websocket
@@ -35,10 +35,9 @@ screen.py (host) ── QMP screendump / input-send-event ── /u1-stock-host/
 
 ```
 mkdir -p /data/dev/u1-stock-sim && cd /data/dev/u1-stock-sim
-git clone --depth 1 https://github.com/paxx12/SnapmakerU1-Extended-Firmware.git paxx
-make -C paxx firmware extract          # stock firmware → paxx/tmp/extracted-<ver>/
+U1S_FW=$PWD ~/src/kiln-sim-dev/server/u1stock/firmware.sh add <Snapmaker's .bin> stock
 docker run --rm -v "$PWD":/w ubuntu:24.04 sh -c "apt-get -qq update && apt-get -qq install -y squashfs-tools && \
-  unsquashfs -q -d /tmp/r /w/paxx/tmp/extracted-2.2.0/rk-unpacked/rootfs.img && \
+  unsquashfs -q -d /tmp/r /w/stock/rootfs.img && \
   mksquashfs /tmp/r /w/rootfs-xz.img -comp xz -noappend -quiet && chown $(id -u):$(id -g) /w/rootfs-xz.img"
 truncate -s %4096 rootfs-xz.img && ln -sf rootfs-xz.img rootfs.img
 cp ~/src/kiln-sim-dev/server/u1stock/*.service ~/.config/systemd/user/
@@ -148,9 +147,37 @@ emmc.img  GPT, the sectors of Snapmaker's parameter.txt (read back from a U1)
   userdata          the rest     ext4 (29 GiB on the printer, 2.3 GiB here)
 ```
 
-Unpack a Snapmaker .bin with PAXX's `scripts/helpers/unpack_firmware.sh`;
-`rk-unpacked/` is the directory to name. Snapmaker's firmware stays out of
-the repo.
+### Any .bin to start from
+
+`U1S_BIN` picks the firmware the VM starts with: any U1 `.bin`, whoever
+made it, on the eMMC and on the five boards. So an upgrade can be tested
+from what a printer really has on it:
+
+```
+./firmware.sh add ~/U1_2.2.0.262_upgrade.bin stock-2.2.0     # once per file
+./firmware.sh list
+RESET=1 U1S_BIN=stock-2.2.0 ./run-klippy.sh                  # that firmware, freshly installed
+./update-test.sh ~/kiln-u1.bin                               # the upgrade, by the printer's own updater
+```
+
+`RESET=1` makes the eMMC anew; without it the VM goes on from its last
+state, and a different `U1S_BIN` is refused. The unpacked files are in
+/data/dev/u1-firmware (`U1S_FW`), out of the repo. `U1S_EMMC=<directory>`
+still names an unpacked one directly.
+
+An updater flashes the boards too. It writes their stand-in's flash
+(below); before the next boot `run-klippy.sh --between-boots` starts the boards
+klippy talks to on what was written, so klippy meets the firmware the update
+left, matching or not.
+
+Snapmaker's updater also has the overlay cleared at the next start. The
+sim's own files are in it, so that is done from outside, between the two
+boots: what was in the overlay is gone for the new system, as on the printer
+(it stays in /oem/sim/cleared-N-upper and -work to look at), and the sim's files are back.
+
+`update-test.sh` drives the updater of the firmware that is running:
+Snapmaker's (`systemUpgrade.sh`, which firmware built on Snapmaker's has
+too), or Kiln OS's `u1-update`.
 
 One QEMU run per boot of the printer. Before each, `u1boot.py` does what
 Rockchip's U-Boot does with the A/B data (Android's AvbABData:
@@ -165,9 +192,9 @@ A reboot in the guest or a killed QEMU (a power cycle) is the next boot;
 a shutdown ends the run. `u1boot.py show|set emmc.img` reads and writes
 the A/B data (set: what an update does to the slot it wrote).
 
-The kernel: the stock system partitions are zstd squashfs, which PAXX's
+The kernel: the stock system partitions are zstd squashfs, which the default
 virt kernel can't read. `build-kernel.sh` builds one from the same source
-(Rockchip develop-6.1) and PAXX's config, plus zstd squashfs, a PCI host
+(Rockchip develop-6.1) and its config, plus zstd squashfs, a PCI host
 and SDHCI on PCI; `U1S_KERNEL=<Image>` uses it.
 
 Tested (ai-apps2, stock 2.2.0): a blank misc boots slot a and the guest
@@ -275,5 +302,12 @@ Not covered: starting it from the touchscreen (Local Update), real DFU,
 and the start-up MCU check of a new slot (skipped with Snapmaker's
 /oem/.skip_checking_mcu: the VM has no boards on USB). So the MCUs after
 a fallback to the old slot, which hold the new firmware, aren't tested.
-After an update the overlay with the sim's own files is gone: remake the
-disk (RESET=1) before using klippy or the screen again.
+With run.sh alone (no run-klippy.sh) the overlay with the sim's own files
+is gone after an update: remake the disk (RESET=1) before using the screen
+again.
+
+## Credits
+
+The default virt kernel (`run.sh`) and the kernel config `build-kernel.sh`
+starts from are the PAXX project's open base-kernel; its virt board boot
+line was the model for run.sh's.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Kiln simulator: Snapmaker's stock U1 system (its rootfs as shipped) on a
-# QEMU virt board, as PAXX's scripts/dev/qemu.sh boots it: virtio GPU at
+# QEMU virt board: virtio GPU at
 # the panel's 480x320, virtio multitouch, the data disk from make-disk.sh.
 # Its screen (gui) talks to the host's Moonraker through the bridge;
 # screen.py shows it and takes touches (screen-qmp.sock; qmp.sock is free
@@ -8,17 +8,22 @@
 # Env: U1S_DIR (rootfs.img, kernel, disk.img; default /data/dev/u1-stock-sim),
 # U1S_MOONRAKER (host:port seen from the guest, default 10.0.2.2:7125),
 # U1S_EMMC, U1S_KERNEL: the whole eMMC and its boot chain (README, "The eMMC").
+# U1S_BIN=<a U1 .bin, or its name in firmware.sh>: the eMMC with that
+# firmware on it, whoever made it.
 # RESET=1 remakes the data disk (Snapmaker's first-boot wizard again).
 # U1S_KLIPPY=1 (run-klippy.sh): Snapmaker's own klippy and Moonraker run in
 # the VM, on the emulated boards: their serial lines are virtio console
 # ports (hvc0 main, hvc1-4 heads) to U1S_DIR/mcu0-4.sock (mculink.py, to
 # the boards); the VM's Moonraker is 127.0.0.1:U1S_MR_PORT (default 7525);
-# 4 cores as the RK3562 has (U1S_SMP; the gui-only VM keeps PAXX's 2).
+# 4 cores as the RK3562 has (U1S_SMP; the gui-only VM has 2).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIR="${U1S_DIR:-/data/dev/u1-stock-sim}"
+U1S_DIR="$DIR"
+. "$HERE/firmware.sh"
+fw_use
 # U1S_KERNEL: another kernel (the eMMC's stock system partitions are zstd
-# squashfs, which PAXX's build can't read: see README, "The eMMC").
+# squashfs, which this build can't read: see README, "The eMMC").
 KERNEL="${U1S_KERNEL:-$DIR/kernel-open-6.1-20260112-d688db2-vmlinuz}"
 KERNEL_URL=https://github.com/Snapmaker-U1-Extended-Firmware/base-kernel/releases/download/20260112-d688db2/kernel-open-6.1-20260112-d688db2-vmlinuz
 KERNEL_SHA256=2ebcebbc4b524e76e3a3ff9fef704478853f2d90e4d273221dfc4a5e0dfe5498
@@ -46,48 +51,7 @@ if [ ! -f $DISK ] || [ -n "$RESET" ]; then
 else
     # the sim's files on oem as this checkout has them, and this start's
     # Moonraker (the disk keeps everything else: gui's settings, the wizard)
-    OEM="$DISK?offset=$OEMOFF"
-    e2fsck -p "$OEM" >/dev/null 2>&1 || true
-    put() { debugfs -w -R "rm $2" "$OEM" >/dev/null 2>&1 || true; debugfs -w -R "write $1 $2" "$OEM" >/dev/null 2>&1; }
-    T="$(mktemp)"
-    echo "$MR" > "$T"
-    put "$T" /sim/moonraker
-    rm -f "$T"
-    put "$HERE/oem/sim/moonraker-bridge.py" /sim/moonraker-bridge.py
-    # an update clears the overlay and the flag that turns it on
-    put /dev/null /.debug
-    for d in /overlay /overlay/upper /overlay/work /overlay/upper/etc /overlay/upper/etc/init.d; do
-        debugfs -w -R "mkdir $d" "$OEM" >/dev/null 2>&1 || true
-    done
-    SITE=/overlay/upper/usr/lib/python3.11/site-packages
-    if [ -n "$U1S_KLIPPY" ]; then
-        put "$HERE/klippy/S60klipper" /overlay/upper/etc/init.d/S60klipper
-        debugfs -w -R "rm /overlay/upper/etc/init.d/S61moonraker" "$OEM" >/dev/null 2>&1 || true
-        for d in /overlay/upper/usr /overlay/upper/usr/lib /overlay/upper/usr/lib/python3.11 $SITE /sim/py; do
-            debugfs -w -R "mkdir $d" "$OEM" >/dev/null 2>&1 || true
-        done
-        put "$HERE/klippy/sitecustomize.py" $SITE/sitecustomize.py
-        put "$HERE/../../py/u1/host/spidev.py" /sim/py/spidev.py
-        put "$HERE/../../py/u1/host/gpiod.py" /sim/py/gpiod.py
-        # the spools' tags, from the Peripherals card's controls on the host
-        put "$HERE/klippy/js.py" /sim/py/js.py
-        T="$(mktemp)"
-        [ -z "$CONTROL_PORT" ] || echo "http://10.0.2.2:$CONTROL_PORT" > "$T"
-        chmod 644 "$T"      # Kiln's klippy is not root
-        put "$T" /sim/controls
-        rm -f "$T"
-    else
-        put "$HERE/S60klipper" /overlay/upper/etc/init.d/S60klipper
-        put "$HERE/S61moonraker" /overlay/upper/etc/init.d/S61moonraker
-        debugfs -w -R "rm $SITE/sitecustomize.py" "$OEM" >/dev/null 2>&1 || true
-    fi
-    for d in /overlay/upper/etc/network /overlay/upper/etc/network/interfaces.d; do
-        debugfs -w -R "mkdir $d" "$OEM" >/dev/null 2>&1 || true
-    done
-    T="$(mktemp)"
-    printf "auto eth0\niface eth0 inet dhcp\n" > "$T"
-    put "$T" /overlay/upper/etc/network/interfaces.d/eth0
-    rm -f "$T"
+    U1S_MOONRAKER="$MR" "$HERE/oem-files.sh" "$PWD/$DISK" $OEMOFF
 fi
 APPEND="console=ttyAMA0,115200 earlycon=pl011,mmio32,0x09000000"
 APPEND="$APPEND systemd.volatile=overlay ro rootwait rootfstype=squashfs"

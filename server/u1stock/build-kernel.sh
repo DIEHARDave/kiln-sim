@@ -1,8 +1,8 @@
 #!/bin/bash
 # Kiln simulator: the kernel for the stock U1's VM when it boots from the
 # eMMC image (u1boot.py). The stock system partitions are zstd squashfs,
-# which PAXX's virt kernel (run.sh's default) can't read. Same source
-# (Rockchip develop-6.1) and PAXX's open config, plus zstd squashfs, a PCI
+# which run.sh's default virt kernel can't read. Same source
+# (Rockchip develop-6.1) and its open config, plus zstd squashfs, a PCI
 # host and SDHCI on PCI. Builds in a Debian container (docker).
 # usage: build-kernel.sh <work dir>   ->  <work dir>/out/arch/arm64/boot/Image
 set -e

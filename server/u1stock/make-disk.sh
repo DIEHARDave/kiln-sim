@@ -1,6 +1,5 @@
 #!/bin/bash
-# Kiln simulator: the stock U1's data disk (misc, oem, userdata, as PAXX's
-# scripts/dev/qemu.sh lays it out), with the sim's files on oem: the
+# Kiln simulator: the stock U1's data disk (misc, oem, userdata), with the sim's files on oem: the
 # overlay upper layer (/oem/.debug keeps it) that swaps klippy and
 # Moonraker for the bridge to the host's Moonraker, and DHCP on eth0.
 # With U1S_KLIPPY=1 (klippy in the VM, run-klippy.sh): Snapmaker's own klippy

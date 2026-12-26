@@ -430,7 +430,7 @@ class Machine:
         s.close()
         return reason
 
-    def boot(self, slot, parts):
+    def boot(self, slot, parts, n=1):
         suffix = '_' + 'ab'[slot]
         append = "%s root=PARTUUID=%s android_slotsufix=%s" % (
             self.a.append, parts['system' + suffix][2], suffix)
@@ -445,6 +445,12 @@ class Machine:
             append += ' PYTHONPATH=/oem/sim/py'
             append += (' rdinit=/sim/ld.so -- --library-path /sim/lib'
                        ' /sim/busybox sh /sim/init')
+        # what the last run left to do on the host (run-klippy.sh): the boards
+        # on what an updater flashed, the sim's files after a cleared overlay
+        hook = os.environ.get('U1S_ON_BOOT')
+        if hook and n > 1:
+            subprocess.run(hook, shell=True, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, U1S_NEXT='kiln' if kiln else 'snapmaker'))
         qmp = os.path.join(out, 'boot-qmp.sock')
         if os.path.exists(qmp):
             os.unlink(qmp)
@@ -452,7 +458,7 @@ class Machine:
                            '-qmp', 'unix:%s,server=on,wait=off' % qmp,
                            '-drive', 'if=none,file=%s,format=raw,id=emmc' % self.a.emmc]
         # an MMC disk, /dev/mmcblk0 as on the printer (Snapmaker's
-        # updateEngine wants it); PAXX's virt kernel has no PCI: vda there
+        # updateEngine wants it); run.sh's default kernel has no PCI: vda there
         cmd += (['-device', 'virtio-blk-device,drive=emmc'] if self.a.virtio else
                 ['-device', 'sdhci-pci', '-device', 'emmc,drive=emmc'])
         self.proc = subprocess.Popen(cmd)
@@ -486,7 +492,7 @@ class Machine:
                 logging.info("boot %d: %s doesn't boot (%s): reset", n, name, why)
                 time.sleep(self.a.reset_delay)
                 continue
-            reason = self.boot(slot, parts)
+            reason = self.boot(slot, parts, n)
             if self.stop:
                 break
             if reason == 'shutdown':
