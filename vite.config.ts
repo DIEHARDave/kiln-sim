@@ -27,6 +27,11 @@ if (process.env.KS_ENV && existsSync(process.env.KS_ENV))
     const m = /^\s*(KS_\w+)=(\S*)/.exec(line);
     if (m) stack[m[1]] = m[2];
   }
+// Names this server answers to besides localhost and IP addresses (Vite's
+// guard against a site that points its own name here); server/origins.py
+// has the same rule
+const allowedHosts = ['.local', '.lan',
+  ...(process.env.KS_HOSTS ?? stack.KS_HOSTS ?? '').split(',').map((h) => h.trim()).filter(Boolean)];
 const port = (name: string, dflt: number) => Number(process.env[name] ?? stack[name] ?? dflt);
 
 const helixScreen = (at: string, port: number) => ({
@@ -99,8 +104,8 @@ export default defineConfig({
   define: simVersion(),
   // Pyodide for the Klipper engine without a staged public/pyodide/
   plugins: [pyodideDev()],
-  server: { headers: isolation, proxy: server },
-  preview: { headers: isolation },
+  server: { headers: isolation, proxy: server, allowedHosts },
+  preview: { headers: isolation, allowedHosts },
   // the workers import modules (the boards, Pyodide) at run time
   worker: { format: 'es' },
   // build/ holds other projects' checkouts (helix/build.sh: HelixScreen's,

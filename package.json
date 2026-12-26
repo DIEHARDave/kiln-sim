@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "build:site": "tsc --noEmit && vite build -c vite.site.config.ts",
     "test": "vitest run",
+    "test:server": "python3 -m unittest discover server",
     "test:mcu": "node --experimental-wasm-jspi mcu/test/printer.mjs",
     "test:mcu:foc": "node --experimental-wasm-jspi mcu/test/printer.mjs --foc",
     "test:mcu:model": "node --experimental-wasm-jspi mcu/test/printer.mjs --model",
@@ -21,9 +22,10 @@
   },
   "devDependencies": {
     "@types/three": "^0.170.0",
+    "jsdom": "^26.1.0",
     "pyodide": "^314.0.8",
     "typescript": "^5.7.2",
-    "vite": "^6.0.7",
-    "vitest": "^2.1.8"
+    "vite": "^6.4.6",
+    "vitest": "^2.1.9"
   }
 }
