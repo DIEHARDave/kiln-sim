@@ -1,0 +1,33 @@
+From: DIEHARDave
+Subject: [PATCH] target/arm: M-profile exception stacking, the core MMU index
+
+The fast path of v7m_stack_write() and v7m_stack_read() (patch 0009)
+passed its ARMMMUIdx to probe_access_flags(), which takes the core TLB
+index. The M-profile values carry the ARM_MMU_IDX_M flag, so the index
+lands past the TLB table, and native QEMU segfaults on the first
+exception entry (the FLSun T1's firmware hits it right away). Convert it
+with arm_to_core_mmu_idx(), as the rest of target/arm does.
+
+A patch of its own, not a change to 0009: setup.sh stamps the patches a
+QEMU tree has, so a tree set up before this fix gets it too.
+
+--- a/target/arm/tcg/m_helper.c
++++ b/target/arm/tcg/m_helper.c
+@@ -233,7 +233,7 @@
+      * stack frames start at SP (whose bits [1:0] are always zero) or
+      * FPCAR (bits [2:0] zero), and step by 4.
+      */
+-    if (probe_access_flags(env, addr, 4, MMU_DATA_STORE, mmu_idx, true,
++    if (probe_access_flags(env, addr, 4, MMU_DATA_STORE, arm_to_core_mmu_idx(mmu_idx), true,
+                            &host, 0) == 0) {
+         stl_le_p(host, value);
+         return true;
+@@ -330,7 +330,7 @@
+     void *host;
+ 
+     /* Fast path: plain RAM the TLB already maps readable (as above) */
+-    if (probe_access_flags(env, addr, 4, MMU_DATA_LOAD, mmu_idx, true,
++    if (probe_access_flags(env, addr, 4, MMU_DATA_LOAD, arm_to_core_mmu_idx(mmu_idx), true,
+                            &host, 0) == 0) {
+         *dest = ldl_le_p(host);
+         return true;
