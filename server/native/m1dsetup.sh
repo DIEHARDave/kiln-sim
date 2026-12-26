@@ -1,7 +1,8 @@
 #!/bin/bash
 # Set up the emulated Sovol M1D (m1drun.sh) in DIR from a printer's backup:
 #  - fw: the seven boards' firmware, built from the printer's own ~/klipper
-#    (Sovol's fork) with the CAN ids printer.cfg names
+#    (Sovol's fork) with the CAN ids printer.cfg names, and a boot loader
+#    for each (*.boot.bin)
 #  - run/root: the printer's files (/home/sovol, /usr/local/etc, its nginx
 #    site), klippy with the native chelper and this checkout's lockstep glue
 #  - run/venv, run/moonraker-env: their Python on this machine
@@ -97,6 +98,41 @@ build flexible_extruder_mcu 0x92 f1can
 build nozzle_heater_mcu 0x8b f1can
 build auxiliary_feed_mcu 0x88 f1can
 build chamber_hot_mcu 0x93 f1can
+
+# the boot loaders: CanBoot (now Katapult) of the time of Sovol's Klipper,
+# which carries its flash_can.py. A stand-in: Sovol's own loaders aren't in
+# the backup. A board has the same id in both.
+C=$M/canboot
+[ -d "$C" ] || git clone -q --depth 1 --branch v0.0.1 https://github.com/Arksine/katapult "$C"
+loader() {      # NAME ID CONFIG
+    [ -f "$M/fw/$1.boot.bin" ] && return 0
+    git -C "$C" checkout -q -- src/stm32/chipid.c
+    sed -i "s/^chipid_init(void)\$/&/;/^chipid_init/,/^}/{s/^{/{\n    static const uint8_t uid[] = { 0x12, 0x34, 0x56, 0x78, 0x99, 0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, $2 };/;s/UID_BASE/uid/}" \
+        "$C/src/stm32/chipid.c"
+    {
+        echo CONFIG_LOW_LEVEL_OPTIONS=y
+        echo CONFIG_MACH_STM32=y
+        case $3 in
+            f4usb) echo CONFIG_MACH_STM32F407=y; echo CONFIG_STM32_APP_START_8000=y; echo CONFIG_STM32_USB_PA11_PA12=y ;;
+            f4can) echo CONFIG_MACH_STM32F407=y; echo CONFIG_STM32_APP_START_8000=y ;;
+            f1can) echo CONFIG_MACH_STM32F103=y; echo CONFIG_STM32_APP_START_2000=y ;;
+        esac
+        [ "$3" = f4usb ] || echo CONFIG_STM32_CANBUS_PB8_PB9=y
+        echo CONFIG_CANBUS_FREQUENCY=1000000
+        echo "# CONFIG_ENABLE_DOUBLE_RESET is not set"      # (half a second at each start)
+    } > "$C/.config"
+    { make -C "$C" olddefconfig && make -C "$C" clean && make -C "$C"; } > "$M/fw/$1.boot.log" 2>&1 \
+        || { tail -20 "$M/fw/$1.boot.log" >&2; exit 1; }
+    cp "$C/out/canboot.bin" "$M/fw/$1.boot.bin"
+    echo "boot loader: $1"
+}
+loader mcu 0x48 f4usb
+loader main_mcu 0x8f f4can
+loader extruder_mcu 0x91 f1can
+loader flexible_extruder_mcu 0x92 f1can
+loader nozzle_heater_mcu 0x8b f1can
+loader auxiliary_feed_mcu 0x88 f1can
+loader chamber_hot_mcu 0x93 f1can
 
 if [ ! -x "$D/venv/bin/python" ]; then
     python3 -m venv "$D/venv"

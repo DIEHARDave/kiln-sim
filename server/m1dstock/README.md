@@ -70,6 +70,34 @@ kept over a restart:
   Sovol's `soc_ble_host_service`. They have the addresses in the backup's
   `ble_pair.txt`. Sovol's `ble_pair_tool` pairs them too.
 
+## Flashing the boards
+
+The bridge board is on the VM's USB as on the printer's: `can0`, brought up by
+the printer's own network configuration. `candump can0` shows klippy's
+traffic. With klipper stopped (`sudo systemctl stop klipper`) the boards stay
+on, and Klipper's flash tool works:
+
+```
+cd ~/klipper/lib/canboot
+python3 flash_can.py -i can0 -q                          # who is there
+python3 flash_can.py -i can0 -u UUID -f klipper.bin      # one of the six
+```
+
+The bridge itself (`[mcu]`) is flashed over USB. The first command puts it in
+its boot loader and then finds no board, as `can0` is gone:
+
+```
+python3 flash_can.py -i can0 -u UUID -f klipper.bin
+sudo ~/klippy-env/bin/python flash_can.py -d /dev/serial/by-id/usb-CanBoot* -f klipper.bin
+```
+
+`systemctl stop` and `start` of klipper power the boards off and on, unlike on
+the printer. After a flash that was cut off, flash again before that: this
+loader starts any firmware whose first word is there, and a board with half
+of one hangs. It takes deleting its `<run dir>/flash/BOARD.bin` then (the
+debug probe of a real one), and starting klipper. A board whose cable is out (the page's Peripherals card) isn't
+found.
+
 ## Tested (2026-12-26)
 
 - The adapter: the kernel's error, then an installer that switches it to CDC
@@ -81,6 +109,9 @@ kept over a restart:
 - `_AUTO_CALC_X_ROT`, all of it: 39.0001 and 39.0031 mm for a true 39.
 - The scale with LaneTag's Bluetooth scale support: found, weighed, tared,
   lost and found again.
+- Flashing: a toolhead (F103) and the motion board (F407) over CAN, the
+  bridge over USB; a flash cut off in the middle and done
+  again; the same with the power off in between: a dead board.
 - `systemctl restart`, `stop` and `start` of klipper and moonraker in the VM.
 
 Not modeled: the SoC (its GPU, video encoder, eMMC and boot loader), and

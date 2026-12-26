@@ -41,6 +41,24 @@ BOARDS=(mcu:mcu:mcu:3 main:main:main_mcu:3 t0:t0:extruder_mcu:4 flex:flex:flexib
         nozzle:nozzle:nozzle_heater_mcu:4 feed:feed:auxiliary_feed_mcu:4
         chamber:chamber:chamber_hot_mcu:4)
 
+# A board's flash, R/flash/BOARD.bin: the boot loader and FW's Klipper. The
+# board programs it itself, so what is flashed stays, until FW has a newer
+# file or the image is deleted. No loader in FW: Klipper alone (nothing
+# printed).
+board_flash() {     # BOARD FIRMWARE
+    local img=$R/flash/$1.bin at=8192 size=524288
+    [ -f "$FW/$2.boot.bin" ] || return 0
+    case $1 in mcu | main) at=32768 ;; esac
+    if [ ! -f "$img" ] || [ "$FW/$2.bin" -nt "$img" ] || [ "$FW/$2.boot.bin" -nt "$img" ]; then
+        mkdir -p "$R/flash"
+        head -c $size /dev/zero | tr '\0' '\377' > "$img.new"
+        dd if="$FW/$2.boot.bin" of="$img.new" conv=notrunc status=none
+        dd if="$FW/$2.bin" of="$img.new" bs=$at seek=1 conv=notrunc status=none
+        mv "$img.new" "$img"
+    fi
+    echo "$img"
+}
+
 # the printer's own view of its files; none of this machine's D-Bus (Moonraker
 # would find this machine's services there)
 # /dev and /sys/class/tty are the printer's: its USB is usbreader.py's
@@ -73,26 +91,33 @@ stop_pid() {        # NAME...: each one's whole session (setsid made it)
     done
 }
 
-start_klipper() {
-    local b n m f shift i B=() PACEARG=()
+start_klipper() {       # [bus]: the boards without klippy
+    local b n m f shift i img B=() PACEARG=() KLIPPY=(-l /home/sovol/printer_data/logs/klippy.log)
     # the SoC's temperature sensor (Sovol's [temperature_sensor Host_temp])
     mkdir -p "$R/thermal/thermal_zone0"
     echo 45000 > "$R/thermal/thermal_zone0/temp"
-    rm -f "$R"/*.kb "$R"/*.kiln "$HOMEDIR/printer_data/logs/klippy.log"
+    rm -f "$R"/*.kb "$R"/*.kiln "$R/host.bus"
+    if [ "${1:-}" = bus ]; then
+        touch "$R/host.bus"
+        KLIPPY=(--no-klippy)
+    else
+        rm -f "$HOMEDIR/printer_data/logs/klippy.log"
+    fi
     for b in "${BOARDS[@]}"; do B+=(--board "${b%%:*}=/none/${b%%:*}"); done
     [ -n "${PACE-1.0}" ] && PACEARG=(--pace "${PACE-1.0}")
     setsid "${NS[@]}" \
         "$D/venv/bin/python" "$SIM/py/native/kiln_native.py" --root "$ROOT" --bridge-dir "$R" \
         "${B[@]}" --config /home/sovol/printer_data/config/printer.cfg \
         -a /home/sovol/printer_data/comms/klippy.sock -I "$R/printer" \
-        -l /home/sovol/printer_data/logs/klippy.log "${PACEARG[@]}" --m1d \
+        "${KLIPPY[@]}" "${PACEARG[@]}" --m1d --usb-doors "$R" \
         --quantum "${QUANTUM:-0.0005}" --control-port "${CONTROL_PORT:-7184}" \
         --keep "$R/world.json" </dev/null >"$R/host.out" 2>&1 &
     echo $! > "$R/host.pid"
     for b in "${BOARDS[@]}"; do
         IFS=: read -r n m f shift <<< "$b"
         for i in $(seq 200); do [ -f "$R/$n.kb" ] && break; sleep 0.05; done
-        KILN_BRIDGE=$R/$n.kb setsid "$Q" -M "kiln-m1d-$m" -kernel "$FW/$f.bin" \
+        img=$(board_flash "$n" "$f")
+        env ${img:+"KILN_FLASH=$img"} KILN_BRIDGE="$R/$n.kb" setsid "$Q" -M "kiln-m1d-$m" -kernel "$FW/$f.bin" \
             -icount "shift=$shift,sleep=off" -nographic -monitor none -serial null \
             -d unimp,guest_errors -D "$R/$n.log" </dev/null >"$R/$n.out" 2>&1 &
         echo $! > "$R/$n.pid"
@@ -197,10 +222,11 @@ services() {        # the stand-in systemctl's requests: "ID VERB UNIT"
     while read -r id verb unit <&3; do
         rc=0
         case "$verb $unit" in
-            "is-active klipper") running host || rc=3 ;;
+            "is-active klipper") running host && [ ! -e "$R/host.bus" ] || rc=3 ;;
             "is-active moonraker") running moonraker || rc=3 ;;
             "is-active "*) running screen || rc=3 ;;
-            "stop klipper") stop_klipper ;;
+            # (the boards stay on)
+            "stop klipper") stop_klipper; start_klipper bus ;;
             "start klipper" | "restart klipper") stop_klipper; start_klipper ;;
             "stop moonraker") stop_pid moonraker ;;
             "start moonraker" | "restart moonraker") stop_pid moonraker; start_moonraker ;;

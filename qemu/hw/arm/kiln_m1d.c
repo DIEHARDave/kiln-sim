@@ -18,15 +18,18 @@
  *   kiln-m1d-chamber STM32F103: the optional chamber heater
  *
  * Klipper is built for a boot loader in front of it (8 KiB on the F103s,
- * 32 KiB on the F407s, Klipper's defaults). The loader isn't modeled: the
- * core starts at Klipper's vector table, as the loader's jump would.
+ * 32 KiB on the F407s, Klipper's defaults). KILN_FLASH=FILE is a board's
+ * whole flash, loader and Klipper: the core starts in the loader, and what
+ * is programmed is written back to FILE. Without it, -kernel is Klipper
+ * alone, and the core starts there, as the loader's jump would.
  * The chips' pins are the ones in Sovol's stock configuration.
  *
  * The boards run in lockstep only (the bridge page, kiln_common.h). Their
  * link is not a UART: the page's byte rings carry 16-byte frames laid out
  * as Linux's struct can_frame, the pad byte naming the wire (M1D_WIRE_*):
  * the CAN bus, or the bridge's USB cable. The host joins the boards' CAN
- * wires and is the Linux end of the USB cable (can0).
+ * wires and is the Linux end of the USB cable (can0; or the loader's serial
+ * port, up to 8 bytes in a frame, when the board is in its boot loader).
  *
  * The world between the boards is the host's too: a board publishes its
  * motors' positions (EV_POSITION) and takes its switches (IN_GPIO_LEVEL)
@@ -79,9 +82,11 @@
 /* The wires a frame can be on (its pad byte) */
 #define M1D_WIRE_CAN    0
 #define M1D_WIRE_USB    1
+#define M1D_WIRE_SERIAL 2
 
 #define EV_POSITION     20      /* index the motor, value its position (float, mm) */
 #define EV_AIR          21      /* the chamber's air (float, C) */
+#define EV_USB          22      /* the bridge's USB device: its product id, 0 gone */
 /* IN_VALUE units */
 #define IV_MOTOR        0       /* index a motor: move it by hand to value (float, mm) */
 #define IV_EDDY         1       /* the eddy coil's frequency (float, Hz) */
@@ -354,6 +359,209 @@ static const MemoryRegionOps rcc_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
+
+/****************************************************************
+ * The flash and its interface: unlocking, erasing a page (F103) or a
+ * sector (F407), programming half words or words. The times are the
+ * data sheets' typical ones. The chip stalls code that runs from the
+ * flash meanwhile; here it runs on and sees BSY.
+ ****************************************************************/
+
+#define FL_KEY1         0x45670123
+#define FL_KEY2         0xcdef89ab
+#define FL_PG           (1u << 0)
+#define FL_ER           (1u << 1)   /* PER, SER */
+#define FL_MER          (1u << 2)
+#define FL_LOCK         (board->f4 ? 1u << 31 : 1u << 7)
+#define FL_STRT         (board->f4 ? 1u << 16 : 1u << 6)
+#define FL_BSY          (board->f4 ? 1u << 16 : 1u << 0)
+#define FL_ERRORS       (board->f4 ? 0xf2u : 0x14u)
+#define FL_NOT_ERASED   (board->f4 ? 1u << 7 : 1u << 2)     /* PGSERR, PGERR */
+#define FL_EOP          (board->f4 ? 1u << 0 : 1u << 5)
+
+static struct {
+    MemoryRegion mr;
+    uint8_t *mem;
+    int fd;                     /* KILN_FLASH, or -1 */
+    uint32_t acr, sr, cr, ar;
+    int keys;                   /* the unlock sequence: -1 failed until a reset */
+    int64_t busy;               /* until then */
+    uint32_t dirty, dirty_end;  /* not yet in the file */
+} fl = { .fd = -1 };
+
+static void flash_save(void)
+{
+    if (fl.fd >= 0 && fl.dirty < fl.dirty_end) {
+        size_t n = fl.dirty_end - fl.dirty;
+        if (pwrite(fl.fd, fl.mem + fl.dirty, n, fl.dirty) != (ssize_t)n) {
+            error_report("kiln-m1d %s: KILN_FLASH: %s", board->name, strerror(errno));
+        }
+    }
+    fl.dirty = UINT32_MAX;
+    fl.dirty_end = 0;
+}
+
+static void flash_changed(uint32_t at, uint32_t n)
+{
+    memory_region_set_dirty(&flash, at, n);
+    fl.dirty = MIN(fl.dirty, at);
+    fl.dirty_end = MAX(fl.dirty_end, at + n);
+}
+
+static void flash_busy(int64_t ns)
+{
+    fl.busy = MAX(fl.busy, now_ns()) + ns;
+    fl.sr |= FL_EOP;
+}
+
+static void flash_erase(void)
+{
+    uint32_t at = 0, n = board->flash;
+    int64_t ns = board->f4 ? 8000LL * SCALE_MS : 20 * SCALE_MS;
+    if (!(fl.cr & FL_MER) && board->f4) {
+        unsigned s = (fl.cr >> 3) & 15;
+        at = s < 4 ? s * 16 * KiB : s == 4 ? 64 * KiB : (s - 4) * 128 * KiB;
+        n = s < 4 ? 16 * KiB : s == 4 ? 64 * KiB : 128 * KiB;
+        ns = (s < 4 ? 250 : s == 4 ? 550 : 1000) * SCALE_MS;
+    } else if (!(fl.cr & FL_MER)) {
+        n = board->flash < 256 * KiB ? KiB : 2 * KiB;
+        at = (fl.ar - FLASH_BASE) & ~(n - 1);
+    }
+    if (at >= board->flash) {
+        qemu_log_mask(LOG_GUEST_ERROR, "kiln-m1d %s: erase past the flash\n", board->name);
+        return;
+    }
+    memset(fl.mem + at, 0xff, n);
+    flash_changed(at, n);
+    flash_save();
+    flash_busy(ns);
+}
+
+static uint64_t flash_reg_read(void *opaque, hwaddr off, unsigned size)
+{
+    switch (off) {
+    case 0x00:
+        return fl.acr;
+    case 0x0c:
+        return (fl.sr & ~FL_BSY) | (now_ns() < fl.busy ? FL_BSY : 0);
+    case 0x10:
+        return fl.cr;
+    case 0x14:
+        return board->f4 ? 0x0fffaaec : 0;      /* OPTCR: not protected */
+    case 0x1c:
+        return board->f4 ? 0 : 0x03fffffc;      /* OBR */
+    case 0x20:
+        return board->f4 ? 0 : 0xffffffff;      /* WRPR */
+    }
+    return 0;
+}
+
+static void flash_reg_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    switch (off) {
+    case 0x00:
+        fl.acr = val;
+        break;
+    case 0x04:
+        if ((fl.cr & FL_LOCK) && fl.keys >= 0) {
+            fl.keys = val == (fl.keys ? FL_KEY2 : FL_KEY1) ? fl.keys + 1 : -1;
+            if (fl.keys == 2) {
+                fl.keys = 0;
+                fl.cr &= ~FL_LOCK;
+            }
+        }
+        break;
+    case 0x0c:
+        fl.sr &= ~(val & (FL_ERRORS | FL_EOP));
+        break;
+    case 0x10:
+        if (fl.cr & FL_LOCK) {
+            break;
+        }
+        fl.cr = val & ~FL_STRT;
+        if (val & FL_LOCK) {
+            flash_save();
+        } else if ((val & FL_STRT) && (val & (FL_ER | FL_MER))) {
+            flash_erase();
+        }
+        break;
+    case 0x14:
+        if (!board->f4) {
+            fl.ar = val;
+        }
+        break;
+    }
+}
+
+static const MemoryRegionOps flash_reg_ops = {
+    .read = flash_reg_read,
+    .write = flash_reg_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/* a store to the flash's own addresses */
+static void flash_program(void *opaque, hwaddr off, uint64_t val, unsigned size)
+{
+    unsigned width = board->f4 ? 1u << ((fl.cr >> 8) & 3) : 2;
+    if ((fl.cr & FL_LOCK) || !(fl.cr & FL_PG) || size != width) {
+        qemu_log_mask(LOG_GUEST_ERROR, "kiln-m1d %s: write to the flash at 0x%"
+                      HWADDR_PRIx " (CR 0x%x)\n", board->name, off, fl.cr);
+        fl.sr |= FL_NOT_ERASED;
+        return;
+    }
+    uint8_t *p = fl.mem + off;
+    for (unsigned i = 0; !board->f4 && i < size; i++) {
+        if (p[i] != 0xff && val) {              /* (the F103 checks first) */
+            fl.sr |= FL_NOT_ERASED;
+            return;
+        }
+    }
+    for (unsigned i = 0; i < size; i++) {
+        p[i] &= val >> (8 * i);
+    }
+    flash_changed(off, size);
+    flash_busy(board->f4 ? 16 * SCALE_US : 52 * SCALE_US);
+}
+
+static uint64_t flash_data_read(void *opaque, hwaddr off, unsigned size)
+{
+    return ldn_le_p(fl.mem + off, size);
+}
+
+static const MemoryRegionOps flash_data_ops = {
+    .read = flash_data_read,
+    .write = flash_program,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void flash_reset(void)
+{
+    flash_save();
+    fl.acr = board->f4 ? 0 : 0x30;
+    fl.sr = 0;
+    fl.cr = FL_LOCK;
+    fl.ar = 0;
+    fl.keys = 0;
+    fl.busy = 0;
+}
+
+/* KILN_FLASH; true: the core starts in the loader */
+static bool flash_open(void)
+{
+    const char *path = getenv("KILN_FLASH");
+    if (!path) {
+        return false;
+    }
+    fl.fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fl.fd < 0 || pread(fl.fd, fl.mem, board->flash, 0) < 8) {
+        error_report("kiln-m1d: KILN_FLASH %s: %s", path, fl.fd < 0 ? strerror(errno) : "empty");
+        exit(1);
+    }
+    return true;
+}
 
 /****************************************************************
  * DWT: the cycle counter, Klipper's clock
@@ -642,7 +850,7 @@ static int frames_poll(void)
     bool can = false, usb = false;
     while (can_in.n < FQ_SIZE && usb_in.n < FQ_SIZE
            && kiln_serial_rx_take((uint8_t *)&f, sizeof(f)) == sizeof(f)) {
-        if (f.wire == M1D_WIRE_USB) {
+        if (f.wire != M1D_WIRE_CAN) {
             fq_push(&usb_in, &f);
             usb = true;
         } else {
@@ -899,8 +1107,6 @@ static void can_reset(void)
 #define OTG_TXFIFO      256
 #define OTG_RXQ         16
 #define EP0_SIZE        16
-#define EP_BULK_IN      1
-#define EP_BULK_OUT     2
 
 #define GI_RXFLVL       (1u << 4)
 #define GI_USBRST       (1u << 12)
@@ -970,9 +1176,11 @@ static struct {
     uint8_t setup[8];
     uint8_t buf[256];                   /* a control transfer's data */
     int got, want;
-    uint16_t total;
+    uint16_t total, product;
+    int bulk_in, bulk_out;              /* the endpoints, from its descriptor */
     int unechoed;
 } uh;
+#define USB_PRODUCT_GS  0x606f          /* the loader's is 0x6177 */
 
 static uint32_t otg_daint(void)
 {
@@ -1052,6 +1260,7 @@ static void otg_reset(void)
     if (uh.phase != UH_OFF) {
         qemu_log("kiln-m1d: usb: USB disconnect\n");
     }
+    kiln_event(EV_USB, 0, 0, 0);
     uh.phase = UH_OFF;
     uh.unechoed = 0;
     usb_in.n = 0;
@@ -1121,7 +1330,12 @@ static void usb_request(void)
     case 3: usb_setup(0x80, 6, 0x0200, 0, 9); break;            /* configuration */
     case 4: usb_setup(0x80, 6, 0x0200, 0, MIN(uh.total, 255)); break;
     case 5: usb_setup(0x00, 9, 1, 0, 0); break;                 /* SET_CONFIGURATION */
-    case 6:                                                     /* HOST_FORMAT */
+    case 6:
+        if (uh.product != USB_PRODUCT_GS) {                     /* cdc_acm: DTR, RTS */
+            usb_setup(0x21, 0x22, 3, 0, 0);
+            break;
+        }
+        /* HOST_FORMAT */
         stl_le_p(uh.buf, 0x0000beef);
         usb_setup(0x41, 0, 1, 0, 4);
         break;
@@ -1142,7 +1356,8 @@ static void usb_request(void)
     default:
         uh.phase = UH_READY;
         uh.unechoed = 0;
-        qemu_log("kiln-m1d: usb: gs_usb: can0 up\n");
+        qemu_log("kiln-m1d: usb: %s up\n", uh.product == USB_PRODUCT_GS ? "gs_usb: can0" : "cdc_acm: ttyACM0");
+        kiln_event(EV_USB, 0, 0, uh.product);
         break;
     }
 }
@@ -1159,16 +1374,37 @@ static void usb_request_done(bool ok)
     if (uh.req == 2) {
         qemu_log("kiln-m1d: usb: New USB device found, idVendor=%04x, idProduct=%04x\n",
                  lduw_le_p(uh.buf + 8), lduw_le_p(uh.buf + 10));
+        uh.product = lduw_le_p(uh.buf + 10);
     } else if (uh.req == 3) {
         uh.total = lduw_le_p(uh.buf + 2);
+    } else if (uh.req == 4) {
+        for (int i = 0; i + 7 <= uh.got && uh.buf[i]; i += uh.buf[i]) {
+            if (uh.buf[i + 1] == 5 && (uh.buf[i + 3] & 3) == 2) {
+                int ep = uh.buf[i + 2] & 0xf;
+                if (ep < OTG_EPS) {
+                    *(uh.buf[i + 2] & 0x80 ? &uh.bulk_in : &uh.bulk_out) = ep;
+                }
+            }
+        }
+    } else if (uh.req == 6 && uh.product != USB_PRODUCT_GS) {
+        uh.req = 10;            /* that's all */
     }
     uh.req++;
     usb_request();
 }
 
-/* A bulk IN packet: a frame from the bus, or one of ours echoed as sent */
+/* A bulk IN packet: the loader's bytes; a frame from the bus, or one of ours
+ * echoed as sent */
 static void gs_frame_in(const uint8_t *p, int n)
 {
+    if (uh.product != USB_PRODUCT_GS) {
+        for (int i = 0; i < n; i += 8) {
+            M1dFrame f = { .dlc = MIN(n - i, 8), .wire = M1D_WIRE_SERIAL };
+            memcpy(f.data, p + i, f.dlc);
+            frame_out(&f);
+        }
+        return;
+    }
     if (n < GS_FRAME) {
         return;
     }
@@ -1199,6 +1435,7 @@ static void usb_host_step(void *opaque)
     if (!pullup) {
         qemu_log("kiln-m1d: usb: USB disconnect\n");
         uh.phase = UH_OFF;
+        kiln_event(EV_USB, 0, 0, 0);
         otg_update();
         return;
     }
@@ -1253,21 +1490,43 @@ static void usb_host_step(void *opaque)
         }
         break;
     case UH_READY:
-        if ((n = otg_in_ready(EP_BULK_IN)) >= 0) {
-            gs_frame_in(otg.in[EP_BULK_IN].fifo, n);
-            otg_in_done(EP_BULK_IN, n);
+        if ((n = otg_in_ready(uh.bulk_in)) >= 0) {
+            gs_frame_in(otg.in[uh.bulk_in].fifo, n);
+            otg_in_done(uh.bulk_in, n);
             next = USB_STEP_NS + n * USB_BYTE_NS;
         }
-        if (usb_in.n && uh.unechoed < GS_TX_MAX && otg_out_ready(EP_BULK_OUT)
-            && (otg.out[EP_BULK_OUT].ctl & EP_USBAEP)) {
+        if (usb_in.n && uh.unechoed < GS_TX_MAX && otg_out_ready(uh.bulk_out)
+            && (otg.out[uh.bulk_out].ctl & EP_USBAEP)) {
             M1dFrame f;
             uint8_t gs[GS_FRAME] = { 0 };
             fq_pop(&usb_in, &f);
+            bool gs_usb = uh.product == USB_PRODUCT_GS;
+            if (gs_usb != (f.wire == M1D_WIRE_USB)) {
+                next = USB_STEP_NS;     /* it was for the device before */
+                break;
+            }
+            if (!gs_usb) {
+                /* what is written together goes in whole packets */
+                uint8_t p[64];
+                int len = 0;
+                for (;;) {
+                    memcpy(p + len, f.data, MIN(f.dlc, 8));
+                    len += MIN(f.dlc, 8);
+                    if (!usb_in.n || usb_in.f[usb_in.head].wire != M1D_WIRE_SERIAL
+                        || len + usb_in.f[usb_in.head].dlc > (int)sizeof(p)) {
+                        break;
+                    }
+                    fq_pop(&usb_in, &f);
+                }
+                otg_out_packet(uh.bulk_out, p, len);
+                next = MAX(next, USB_STEP_NS + len * USB_BYTE_NS);
+                break;
+            }
             stl_le_p(gs, uh.unechoed);  /* echo_id: any but 0xffffffff */
             stl_le_p(gs + 4, f.id);
             gs[8] = f.dlc;
             memcpy(gs + 12, f.data, 8);
-            otg_out_packet(EP_BULK_OUT, gs, GS_FRAME);
+            otg_out_packet(uh.bulk_out, gs, GS_FRAME);
             uh.unechoed++;
             next = MAX(next, USB_STEP_NS + GS_FRAME * USB_BYTE_NS);
         }
@@ -2340,6 +2599,7 @@ static void m1d_reset(void *opaque)
     fans_advance();
     g_hash_table_remove_all(regs);
     store_set(rcc_base(), 0x83);        /* the internal oscillator runs */
+    flash_reset();
     gpio_reset();
     for (int i = 0; i < board->nmotors; i++) {
         tmc2209_reset(&motor[i].tmc);
@@ -2382,8 +2642,11 @@ static void m1d_init(MachineState *machine, const M1dBoard *b)
     clock_set_hz(cpuclk, b->hz);
     clock_set_hz(refclk, b->hz / 8);
 
-    memory_region_init_rom(&flash, NULL, "m1d.flash", b->flash, &error_fatal);
-    memset(memory_region_get_ram_ptr(&flash), 0xff, b->flash);
+    memory_region_init_rom_device(&flash, NULL, &flash_data_ops, NULL, "m1d.flash",
+                                  b->flash, &error_fatal);
+    fl.mem = memory_region_get_ram_ptr(&flash);
+    memset(fl.mem, 0xff, b->flash);
+    bool loader = flash_open();
     memory_region_add_subregion(sys, FLASH_BASE, &flash);
     memory_region_init_alias(&flash_alias, NULL, "m1d.flash.alias", &flash, 0, b->flash);
     memory_region_add_subregion(sys, 0, &flash_alias);
@@ -2411,6 +2674,7 @@ static void m1d_init(MachineState *machine, const M1dBoard *b)
     memory_region_init_io(&periph_mr, NULL, &periph_ops, NULL, "m1d.periph", PERIPH_SIZE);
     memory_region_add_subregion_overlap(sys, PERIPH_BASE, &periph_mr, -1);
     io_region(&rcc_mr, &rcc_ops, NULL, "m1d.rcc", rcc_base(), 0x400);
+    io_region(&fl.mr, &flash_reg_ops, NULL, "m1d.flash-if", b->f4 ? 0x40023c00 : 0x40022000, 0x400);
     for (int p = 0; p < (b->f4 ? NPORTS : 7); p++) {
         io_region(&gpio[p].mr, &gpio_ops, (void *)(uintptr_t)p, "m1d.gpio",
                   (b->f4 ? 0x40020000 : 0x40010800) + 0x400 * p, 0x400);
@@ -2472,7 +2736,7 @@ static void m1d_init(MachineState *machine, const M1dBoard *b)
     qdev_prop_set_uint8(dev, "num-prio-bits", 4);
     qdev_prop_set_string(dev, "cpu-type", cpu);
     icount_relaxed_io = !getenv("KILN_EXACT_IO");
-    uint32_t app = b->f4 ? APP_F4 : APP_F1;
+    uint32_t app = loader ? 0 : b->f4 ? APP_F4 : APP_F1;
     qdev_prop_set_uint32(dev, "init-svtor", FLASH_BASE + app);
     qdev_prop_set_uint32(dev, "init-nsvtor", FLASH_BASE + app);
     qdev_connect_clock_in(dev, "cpuclk", cpuclk);
@@ -2501,7 +2765,7 @@ static void m1d_init(MachineState *machine, const M1dBoard *b)
     kiln_serial_attach(frames_poll, frames_receive, 100000);
     qemu_register_reset(m1d_reset, NULL);
 
-    armv7m_load_kernel(armv7m.cpu, machine->kernel_filename, FLASH_BASE + app,
+    armv7m_load_kernel(armv7m.cpu, loader ? NULL : machine->kernel_filename, FLASH_BASE + app,
                        b->flash - app);
     kiln_power_register(sm_base);
 }

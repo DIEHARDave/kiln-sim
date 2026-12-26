@@ -8,7 +8,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 Q=${1:?QEMU checkout}
 cp "$HERE"/hw/arm/kiln_*.c "$HERE"/hw/arm/kiln_*.h "$Q/hw/arm/"
 cp "$HERE"/hw/usb/kiln_*.c "$Q/hw/usb/"
-grep -q kiln_usb_nic "$Q/hw/usb/meson.build" || sed -i "/files('dev-network.c')/a system_ss.add(when: 'CONFIG_USB_NETWORK', if_true: files('kiln_usb_nic.c', 'kiln_usb_cam.c'))" "$Q/hw/usb/meson.build"
+sed -i /kiln_usb_/d "$Q/hw/usb/meson.build"
+sed -i "/files('dev-network.c')/a system_ss.add(when: 'CONFIG_USB_NETWORK', if_true: files('kiln_usb_nic.c', 'kiln_usb_cam.c', 'kiln_usb_can.c'))" "$Q/hw/usb/meson.build"
 grep -q KILN_C5_MAINBOARD "$Q/hw/arm/Kconfig" || cat >> "$Q/hw/arm/Kconfig" <<'K'
 
 config KILN_C5_MAINBOARD

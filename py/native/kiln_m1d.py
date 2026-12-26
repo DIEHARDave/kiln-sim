@@ -15,7 +15,7 @@ import bisect, collections, json, logging, math, os, socket, struct, threading, 
 
 FRAME = struct.Struct('<IBBBB8s')
 FRAME_SIZE = 16
-WIRE_CAN, WIRE_USB = 0, 1
+WIRE_CAN, WIRE_USB, WIRE_SERIAL = 0, 1, 2
 CAN_EFF_FLAG, CAN_ERR_FLAG = 0x80000000, 0x20000000
 
 
@@ -57,6 +57,17 @@ class CanSocket:
         can_id = msg.arbitration_id | (CAN_EFF_FLAG if msg.is_extended_id else 0)
         self.theirs.send(FRAME.pack(can_id, len(msg.data), 0, 0, 0, bytes(msg.data)))
 
+    def take(self):
+        # the frames klippy sent
+        while True:
+            try:
+                f = self.ours.recv(FRAME_SIZE)
+            except BlockingIOError:
+                return
+            if len(f) != FRAME_SIZE:
+                return
+            yield f
+
     def shutdown(self):
         if self in self.link.sockets:
             self.link.sockets.remove(self)
@@ -81,6 +92,84 @@ class CanSocket:
             self.waiting.pop(0)
 
 
+class CanDoor:
+    """The bridge board's USB device for programs elsewhere (the printer's
+    system in its VM): a Unix socket. can0's frames, both ways; or, with
+    serial, the bytes of the port the board has in its boot loader. Connected
+    while the board shows that device."""
+
+    def __init__(self, path, serial=False):
+        self.path, self.serial = path, serial
+        self.listener = self.sock = None
+        self.plug(False)
+        self.got = self.out = b''
+        self.looks = 0
+
+    def take(self):
+        if self.listener is None:
+            return
+        if self.sock is None:
+            self.looks += 1
+            if self.looks % 100:
+                return
+            try:
+                self.sock = self.listener.accept()[0]
+            except BlockingIOError:
+                return
+            self.sock.setblocking(False)
+            self.got = self.out = b''
+        try:
+            d = self.sock.recv(65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            d = b''
+        if not d:
+            return self.drop()
+        if self.serial:
+            for i in range(0, len(d), 8):
+                yield FRAME.pack(0, len(d[i:i + 8]), 0, 0, 0, d[i:i + 8])
+            return
+        self.got += d
+        while len(self.got) >= FRAME_SIZE:
+            f, self.got = self.got[:FRAME_SIZE], self.got[FRAME_SIZE:]
+            yield f
+
+    def deliver(self, frames):
+        if self.sock is None:
+            return
+        # (frames nobody takes are lost, as in a full receive queue)
+        if len(self.out) < 1 << 18:
+            self.out += frames
+        try:
+            self.out = self.out[self.sock.send(self.out):]
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.drop()
+
+    def plug(self, up):
+        # (a socket that listens takes connections, looked at or not)
+        self.drop()
+        if self.listener is not None:
+            self.listener.close()
+            self.listener = None
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+        if up:
+            self.listener = socket.socket(socket.AF_UNIX)
+            self.listener.bind(self.path)
+            self.listener.listen(1)
+            self.listener.setblocking(False)
+
+    def drop(self):
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
+
+
 class CanLink:
     """The boards' CAN bus, and the bridge board's USB cable to can0"""
 
@@ -91,6 +180,7 @@ class CanLink:
         self.into = {b: b'' for b in boards}    # frames their rings had no room for
         self.frames = {b.name: 0 for b in boards}
         self.off = set()        # boards that aren't plugged in (M1dWorld)
+        self.door = self.serial = None      # CanDoor
 
     def _put(self, board, data):
         if board.name in self.off:
@@ -105,20 +195,17 @@ class CanLink:
         out = []
         for s in self.sockets:
             s.flush()
-            while True:
-                try:
-                    f = s.ours.recv(FRAME_SIZE)
-                except BlockingIOError:
-                    break
-                if len(f) != FRAME_SIZE:
-                    break
-                out.append(f[:5] + bytes([WIRE_USB, 0, 0]) + f[8:])
+        for s in self.sockets + [d for d in (self.door, self.serial) if d]:
+            wire = WIRE_SERIAL if s is self.serial else WIRE_USB
+            for f in s.take():
+                out.append(f[:5] + bytes([wire, 0, 0]) + f[8:])
         for b in self.boards:
             self._put(b, b''.join(out) if b is self.bridge else b'')
 
     def after(self):
         # the boards' frames to the others and to klippy; True: klippy has some
         to_klippy = False
+        to_door = []
         for b in self.boards:
             if not b.tx_pending():
                 continue
@@ -132,8 +219,13 @@ class CanLink:
                 if f[5] == WIRE_CAN:
                     bus.append(f)
                     continue
+                if f[5] == WIRE_SERIAL:
+                    if self.serial is not None:
+                        self.serial.deliver(f[8:8 + min(f[4], 8)])
+                    continue
                 f = f[:5] + b'\0\0\0' + f[8:]
                 can_id = struct.unpack_from('<I', f)[0]
+                to_door.append(f)
                 for s in self.sockets:
                     if s.wants(can_id):
                         s.deliver(f)
@@ -143,6 +235,8 @@ class CanLink:
                 for other in self.boards:
                     if other is not b:
                         self._put(other, bus)
+        if to_door and self.door is not None:
+            self.door.deliver(b''.join(to_door))
         return to_klippy
 
 
@@ -161,7 +255,8 @@ def can_module(link):
 # The printer
 ######################################################################
 
-EV_RESET, EV_POSITION, EV_AIR = 4, 20, 21
+EV_RESET, EV_POSITION, EV_AIR, EV_USB = 4, 20, 21, 22
+USB_GS = 0x606f         # the bridge's product id as Klipper's gs_usb
 IN_GPIO_LEVEL, IN_VALUE = 0x81, 0x84
 IV_MOTOR, IV_EDDY, IV_AMBIENT = 0, 1, 2
 
@@ -443,6 +538,12 @@ class M1dWorld:
                     else:
                         moved[m] = 0.0
                     self.pos[m] = v
+        if self.link is not None and self.link.door is not None:
+            for _, typ, _, _, value in self.b['mcu'].read_events():
+                if typ == EV_USB:
+                    logging.info("kiln: m1d: the bridge's USB: %s", "%04x" % value if value else "gone")
+                    self.link.door.plug(value == USB_GS)
+                    self.link.serial.plug(value not in (0, USB_GS))
         self._record(moved)
         if not moved and not self.dirty:
             self.save_soon()
