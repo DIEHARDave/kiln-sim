@@ -10,7 +10,8 @@
 import json
 import sys
 
-REAL = {"main": "mainboard-stageb", "eboard": "eboard", "heater": "heaterboard"}
+REAL = {"main": "mainboard-stageb", "eboard": "eboard", "heater": "heaterboard",
+        "adxl": "flsunv400-adxl"}
 # Constants that differ by design
 EXPECTED_CONFIG = {
     # the simulated serial queue is a byte queue: the window is Klipper's

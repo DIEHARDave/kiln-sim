@@ -75,6 +75,22 @@ elif [ -d "$LANETAG/python/lanetag" ]; then
 else
     echo "no lanetag-klipper at $LANETAG: staged without it" >&2
 fi
+# ff-vds (the Flashforge VDS dryer's plugin) where Kiln OS installs it, for
+# the Peripherals card's VDS on a USB to RS-485 adapter: as py/stage.sh does
+FFVDS=${FFVDS:-$HOME/workspace/ff-vds}
+if [ -d "$FFVDS/python/ffvds" ]; then
+    P=$R/data/ad5x/plugins/ff-vds
+    mkdir -p "$P" "$R/klippy/extras" "$R/home/pyodide"
+    (cd "$FFVDS" && find python -name __pycache__ -prune -o -type f -print | cpio -pdm --quiet "$P")
+    cp "$FFVDS/plugin.json" "$FFVDS/ff-vds.cfg" "$P/"
+    cp "$HERE/../kiln_ffvds.py" "$R/home/pyodide/"
+    printf '%s\n' '# ff-vds in the simulator: py/kiln_ffvds.py' \
+        'def load_config(config):' '    import kiln_ffvds' \
+        '    return kiln_ffvds.load_config(config)' > "$R/klippy/extras/ff_vds.py"
+    echo "ff-vds $(jq -r .version "$FFVDS/plugin.json") from $FFVDS"
+else
+    echo "no ff-vds at $FFVDS: the VDS has no plugin" >&2
+fi
 U1_ZIP=u1-kiln.zip CONFIG="$W/config" EXTRA_ROOT="$R" \
     MCU_CFG="$R/usr/share/kiln/klipper/snapmakeru1/snapmakeru1.cfg" "$HERE/stage_u1.sh" "$W/tree"
 cp "$K/mcu/snapmakeru1/main.bin" "$SIM/public/fw/u1-kiln-main.bin"

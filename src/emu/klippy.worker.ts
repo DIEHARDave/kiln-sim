@@ -18,6 +18,11 @@ import { addAd5xIfs } from './ad5xifs.js';
 import { U1World, U1_HEAD_PATHS } from './u1world.js';
 import type { U1Tag } from '../peripherals';
 import { addVds } from './vds.js';
+import { WasmBoard } from './wasmboard.js';
+import { AdxlFeed, ADXL_PATH } from './adxlfeed';
+import type { DeltaGeometry } from '../sim/profiles';
+import adxlWasm from '../mcu/wasm/adxl.wasm?url';
+import adxlDict from '../mcu/wasm/adxl.dict?raw';
 
 type TagImage = { uid: number[]; memory: Uint8Array };
 // What the Peripherals card plugs into the printer's host: the config it
@@ -36,6 +41,8 @@ export type HubLane = { lane: number; unit: number; present: boolean; loaded: bo
 export type BleSetup = { adapter: boolean; kernel: string; present: boolean; weight: number };
 export type VdsSetup = { path: string; plugged: boolean; roomRh: number; rate: number; faults: string[] };
 export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean;
+  // the V400's accelerometer board (an ADXL345 on USB, mcu/build.sh adxl) on the delta's effector
+  adxl?: { delta: DeltaGeometry };
   // the U1's lanes ('out', 'in', 'loaded') and the tag on each spool (u1world.js, py/u1/host/spidev.py)
   u1?: { lanes: string[]; tags: (U1Tag | null)[]; plate?: boolean } };
 
@@ -166,6 +173,18 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const boards = m.boards.map((b) => ({ board: new KilnBoard(b.memory, b.base), path: b.path }));
   board = boards[0].board;
   speed = m.speed;
+  // the V400's accelerometer: its USB board in WebAssembly beside the emulated ones
+  let adxlChip: WasmBoard | null = null;
+  if (m.peripherals?.adxl) {
+    adxlChip = await WasmBoard.create({
+      name: 'adxl',
+      factory: (await import('../mcu/wasm/adxl.mjs')).default,
+      dict: JSON.parse(adxlDict),
+      module: await WebAssembly.compileStreaming(fetch(adxlWasm)),
+      log: (s: string) => post({ kind: 'log', text: `[adxl] ${s}` }),
+    });
+    boards.push({ board: adxlChip as unknown as KilnBoard, path: ADXL_PATH });
+  }
   (m.peripherals?.u1?.tags ?? []).forEach((t, i) => { if (!u1Tags[i]) setU1Tag(i, t); });
   (globalThis as { kilnProf?: boolean }).kilnProf = !!m.prof; // ?prof: klippyhost.js logs where the time goes
   post({ kind: 'stage', text: 'Loading Python and klippy…' });
@@ -292,7 +311,9 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
     for (const f of pendingFiles) upload(f.name, f.text);
   }
   host = await setupKlippyHost({
-    py, boards, files: {}, pace, world: world ?? ad5x ?? u1,
+    py, boards, files: {}, pace,
+    // the accelerometer feels the effector's moves (and brings the rest up to date)
+    world: adxlChip ? new AdxlFeed(b, adxlChip, m.peripherals!.adxl!.delta, world ?? ad5x ?? u1) : world ?? ad5x ?? u1,
     ...(bridge ? { onApi: bridge.send, onKlippyStart: bridge.reset, fetchGcode } : {}),
     onResponse: (text: string) => post({ kind: 'response', text }),
     onStatus: (status: Record<string, Record<string, unknown>>) => {

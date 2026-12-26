@@ -49,6 +49,7 @@ export interface PeripheralState {
   hubPowered: boolean[];    // each IFS unit powered
   probe: boolean;           // the level switch (Z probe) plugged in (PROBE_PRINTERS)
   ble: boolean;             // a Bluetooth scale near the printer (BLE_PRINTERS)
+  adxl: boolean;            // the accelerometer board plugged in (ADXL_PRINTERS)
   blePresent: boolean;      // ... switched on
   kernel: string;           // the pad's kernel: 'mainline' (Bluetooth) or 'flsun' (4.9, none)
   vds: boolean;             // a Flashforge VDS dryer is part of this printer (ff-vds configured)
@@ -97,10 +98,12 @@ function whileShown(img: HTMLImageElement, on: () => boolean): () => void {
 // images run it); the LaneTag card reader and Bridge are on every printer's
 // card (lanetag_klipper runs on all of them)
 export const USB_PRINTERS = ['flsunt1', 'flsunv400'];
-// the Flashforge VDS dryer: the Creator 5 has its socket (/dev/ttyS3, the
-// UART its stock screen drives it on); elsewhere a USB to RS-485 adapter
-// (a CH340: /dev/ttyUSB*, after the card reader's PN532 adapter)
-export const VDS_PRINTERS = ['creator5pro', 'flsunt1', 'flsunv400'];
+// the Flashforge VDS dryer, on every printer: the Creator 5 has its socket
+// (/dev/ttyS3, the UART its stock screen drives it on); elsewhere a USB to
+// RS-485 adapter (a CH340: /dev/ttyUSB*, after the card reader's PN532 adapter)
+export const VDS_PRINTERS = ['creator5pro', 'ad5x', 'flsunt1', 'flsunv400', 'u1'];
+// Flashforge's own printers: the VDS is an official peripheral there, a third-party one elsewhere
+const VDS_OFFICIAL = ['creator5pro', 'ad5x'];
 export function vdsPath(s: PeripheralState, printer: string): string {
   return printer === 'creator5pro' ? '/dev/ttyS3' : s.reader && !s.bridge ? '/dev/ttyUSB1' : '/dev/ttyUSB0';
 }
@@ -119,11 +122,18 @@ const HUB_SPOOLS = [0b1011, 0b0110]; // a new hub's: lanes 1, 2, 4, 6, 7
 // printers whose Kiln config has the probe guard (_KILN_PROBE, klipper/
 // flsun/flsun.cfg), and those whose level switch starts unplugged here (the
 // V400 this simulator is checked against has none fitted)
-export const PROBE_PRINTERS = ['flsunt1', 'flsunv400'];
+// (the T1's is standard, fitted on every one: no row, always plugged in)
+export const PROBE_PRINTERS = ['flsunv400'];
 const PROBE_UNPLUGGED = ['flsunv400'];
 // printers whose host has Bluetooth the simulator knows: the V400's Speeder
 // Pad (under the mainline kernel), with these kernel releases
 export const BLE_PRINTERS = ['flsunv400'];
+// printers with an accelerometer board to plug in: the V400's ADXL345 sits on
+// a USB board of its own (an STM32F103 running Klipper, the chip on SPI1,
+// PA4 its chip select: mcu/build.sh adxl), not on the mainboard
+export const ADXL_PRINTERS = ['flsunv400'];
+// where klippy opens it (src/emu/adxlfeed.ts ADXL_PATH)
+const ADXL_SERIAL = '/dev/serial/by-id/usb-Klipper_stm32f103xe_45AF313336340F0036343231-if00';
 // Sleigh the Demons: an 800x480 game (the AD5X's screen; the Creator 5's is
 // the same size). The AD5X here has no klippy to run its macros
 export const SLEIGH_PRINTERS = ['creator5pro', 'ad5x'];
@@ -254,7 +264,7 @@ export function loadPeripherals(printer: string): PeripheralState {
              hubSpools: Array.from({ length: HUB_UNITS }, (_, i) => (Number(spools[i]) || 0) & 15),
              hubPowered: Array.from({ length: HUB_UNITS }, (_, i) => powered[i] !== false),
              probe: typeof s.probe === 'boolean' ? s.probe : !PROBE_UNPLUGGED.includes(printer),
-             ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
+             adxl: !!s.adxl, ble: !!s.ble, blePresent: s.blePresent !== false, kernel: s.kernel === 'flsun' ? 'flsun' : 'mainline',
              vds: !!s.vds, vdsPlugged: s.vdsPlugged !== false, vdsRoom: Number(s.vdsRoom) || 45, vdsFast: !!s.vdsFast,
              vdsFaults: [0, 1].map((i) => (Array.isArray(s.vdsFaults) && typeof s.vdsFaults[i] === 'string' ? s.vdsFaults[i] : '')),
              sleigh: !!s.sleigh, hat: !!s.hat, plate: s.plate !== false,
@@ -265,7 +275,7 @@ export function loadPeripherals(printer: string): PeripheralState {
   } catch {
     return { reader: false, bridge: false, weight: 0, plugged: true, tag: null, camera: HAT_PRINTERS.includes(printer), hub: false, hubPlugged: true,
              hubSpools: HUB_SPOOLS.slice(), hubPowered: Array(HUB_UNITS).fill(true), probe: !PROBE_UNPLUGGED.includes(printer),
-             ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
+             adxl: false, ble: false, blePresent: true, kernel: 'mainline', vds: false, vdsPlugged: true, vdsRoom: 45, vdsFast: false,
              vdsFaults: ['', ''], sleigh: false, hat: false, plate: true,
              u1Lanes: ['loaded', 'loaded', 'loaded', 'loaded'], u1Tags: U1_DEFAULT_TAGS.slice(), u1Dumps: [null, null, null, null],
              u1Detect: 'snapmaker' };
@@ -275,13 +285,33 @@ function save(printer: string, s: PeripheralState): void {
   localStorage.setItem(key(printer), JSON.stringify(s));
 }
 
+/** The VDS's part of kiln-sim-peripherals.cfg (none: []) */
+function vdsConfig(s: PeripheralState, printer: string): string[] {
+  return !s.vds || !VDS_PRINTERS.includes(printer) ? [] : [
+    printer === 'creator5pro' ? '# The page\'s Peripherals card: a Flashforge VDS dryer in the printer\'s VDS socket'
+      : '# The page\'s Peripherals card: a Flashforge VDS dryer on a USB to RS-485 adapter',
+    '# (src/emu/vds.js), run by ff-vds (py/kiln_ffvds.py); its ff-vds.cfg as it is',
+    '[ff_vds]',
+    `serial: ${vdsPath(s, printer)}`,
+    '',
+    '[temperature_sensor VDS_A]',
+    'sensor_type: ff_vds',
+    'vds_chamber: A',
+    '',
+    '[temperature_sensor VDS_B]',
+    'sensor_type: ff_vds',
+    'vds_chamber: B',
+    '',
+  ];
+}
+
 /** kiln-sim-peripherals.cfg for these peripherals ('' : none) */
 export function peripheralsConfig(s: PeripheralState, printer: string): string {
   const out: string[] = [];
   // the maker's own klippy: its printer.cfg has the cover's [purifier]
   // already. On Kiln OS (its printer.cfg includes this file,
   // py/u1/stage_u1_kiln.sh), Filament Detection "LaneTag for Klipper"
-  if (HAT_PRINTERS.includes(printer)) return !U1_LANETAG || s.u1Detect !== 'lanetag' ? '' : [
+  if (HAT_PRINTERS.includes(printer)) return [...(!U1_LANETAG || s.u1Detect !== 'lanetag' ? [] : [
     '# The page\'s Peripherals card: Filament Detection "LaneTag for Klipper"',
     '# the printer\'s own reader off',
     '[fm175xx_reader]',
@@ -292,7 +322,7 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
     '[lanetag_klipper]',
     'spoolman: False',
     '',
-  ].join('\n');
+  ]), ...vdsConfig(s, printer)].join('\n');
   if (!s.reader && s.ble && BLE_PRINTERS.includes(printer)) out.push(
     '# The page\'s Peripherals card: no card reader, a Bluetooth scale read with',
     '# the printer\'s own Bluetooth (src/emu/blescale.js, py/kiln_ble.py)',
@@ -320,20 +350,20 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
     '[include kiln-flsun/afc-hub/AFC/*.cfg]',
     '',
   );
-  if (s.vds && VDS_PRINTERS.includes(printer)) out.push(
-    printer === 'creator5pro' ? '# The page\'s Peripherals card: a Flashforge VDS dryer in the printer\'s VDS socket'
-      : '# The page\'s Peripherals card: a Flashforge VDS dryer on a USB to RS-485 adapter',
-    '# (src/emu/vds.js), run by ff-vds (py/kiln_ffvds.py); its ff-vds.cfg as it is',
-    '[ff_vds]',
-    `serial: ${vdsPath(s, printer)}`,
+  out.push(...vdsConfig(s, printer));
+  if (s.adxl && ADXL_PRINTERS.includes(printer)) out.push(
+    '# The page\'s Peripherals card: the accelerometer board plugged in, set up as',
+    '# FLSun\'s adxl345.cfg has it (Kiln\'s flsunv400.cfg leaves it to printer.cfg)',
+    '[mcu adxl345Mcu]',
+    `serial: ${ADXL_SERIAL}`,
     '',
-    '[temperature_sensor VDS_A]',
-    'sensor_type: ff_vds',
-    'vds_chamber: A',
+    '[adxl345]',
+    'cs_pin: adxl345Mcu:PA4',
+    'spi_bus: spi1',
     '',
-    '[temperature_sensor VDS_B]',
-    'sensor_type: ff_vds',
-    'vds_chamber: B',
+    '[resonance_tester]',
+    'accel_chip: adxl345',
+    'probe_points: 0, 0, 20',
     '',
   );
   if (s.sleigh && SLEIGH_PRINTERS.includes(printer)) out.push(
@@ -351,6 +381,11 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
     '',
   );
   return out.join('\n');
+}
+
+/** What the worker needs for the accelerometer board (undefined: none) */
+export function adxlSetup(s: PeripheralState, printer: string) {
+  return s.adxl && ADXL_PRINTERS.includes(printer) ? {} : undefined;
 }
 
 /** What the worker needs for the VDS (undefined: none) */
@@ -426,15 +461,29 @@ export interface PeripheralsView {
   u1Lanes(atSwitch: boolean[]): void;
 }
 
-export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks): PeripheralsView {
+/**
+ * The Peripherals cards: `card` has the printer maker's own parts (official:
+ * cameras, the U1's top cover and feeders, the AD5X's IFS, the VDS on Flashforge's, the level
+ * switch, the U1's Filament Detection), `third` LaneTag's devices and what
+ * maps to them (card readers, the Bridge's and Bluetooth scales, the LaneTag
+ * Hub) and other makers' parts (a VDS on a non-Flashforge printer).
+ * Without `third` all rows go to `card`
+ */
+export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks, third: Card | null = null): PeripheralsView {
   const api: PeripheralsView = { hubLanes: () => {}, vds: () => {}, hatFans: () => {}, u1Lanes: () => {} };
   const body = card.body;
   body.classList.add('periph');
+  third?.body.classList.add('periph');
+  // the card the next rows go to
+  let into = body;
+  const official = () => { into = body; };
+  const thirdParty = () => { into = third?.body ?? body; };
   const status = () => {
-    const parts = [];
+    const parts: string[] = [];
+    const theirs: string[] = third ? [] : parts;
     if (state.reader) {
-      if (state.bridge && state.weight) parts.push(`${state.weight} g`);
-      parts.push(!state.plugged ? 'reader unplugged'
+      if (state.bridge && state.weight) theirs.push(`${state.weight} g`);
+      theirs.push(!state.plugged ? 'reader unplugged'
         : state.tag ? `tag: ${TAGS.find((t) => t.id === state.tag)?.label.split(' (')[0] ?? state.tag}` : 'reader, no tag');
     }
     if (HAT_PRINTERS.includes(h.printer)) {
@@ -444,18 +493,21 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       if (h.u1Lanetag && state.u1Detect === 'lanetag') parts.push('LaneTag');
     }
     if (state.camera && (!HAT_PRINTERS.includes(h.printer) || h.u1Camera)) parts.push('camera');
-    if (state.vds && VDS_PRINTERS.includes(h.printer)) parts.push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
-    if (state.hub && HUB_PRINTERS.includes(h.printer)) parts.push(state.hubPlugged ? 'hub' : 'hub unplugged');
+    if (state.vds && VDS_PRINTERS.includes(h.printer))
+      (VDS_OFFICIAL.includes(h.printer) ? parts : theirs).push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
+    if (state.hub && HUB_PRINTERS.includes(h.printer)) theirs.push(state.hubPlugged ? 'hub' : 'hub unplugged');
     if (IFS_PRINTERS.includes(h.printer)) {
       const n = [0, 1, 2, 3].filter((c) => state.hubSpools[0] & (1 << c)).length;
       parts.push(!state.hubPlugged ? 'IFS unplugged' : !state.hubPowered[0] ? 'IFS off' : `IFS, ${n} spool${n === 1 ? '' : 's'}`);
     }
     if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
+    if (state.adxl && ADXL_PRINTERS.includes(h.printer)) parts.push('ADXL345');
     if (BLE_PRINTERS.includes(h.printer)) {
       if (state.kernel === 'flsun') parts.push('FLSun 4.9 kernel');
-      if (state.ble) parts.push(state.blePresent ? `BT scale${state.bridge && state.reader ? '' : `, ${state.weight} g`}` : 'BT scale off');
+      if (state.ble) theirs.push(state.blePresent ? `BT scale${state.bridge && state.reader ? '' : `, ${state.weight} g`}` : 'BT scale off');
     }
     card.setStatus(parts.join(', ') || 'none');
+    third?.setStatus(theirs.join(', ') || 'none');
   };
   const row = (label: string, control: HTMLElement, note = '') => {
     const r = document.createElement('div');
@@ -469,7 +521,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       n.textContent = note;
       r.appendChild(n);
     }
-    body.appendChild(r);
+    into.appendChild(r);
     return r;
   };
   const seg = (options: [string, string][], value: () => string, pick: (v: string) => void, label: string) => {
@@ -497,11 +549,13 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
 
   // the U1's feeders and top cover: its only rows (its maker's klippy has no Kiln plugins)
   if (HAT_PRINTERS.includes(h.printer)) {
+    // Filament Detection picks who reads the U1's own RFID reader: official
     if (h.u1Lanetag) detectRow();
     feederRows();
     plateRow();
     hatRows();
     if (h.u1Camera) caseCamRow();
+    vdsRows();
     status();
     return api;
   }
@@ -519,8 +573,11 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       + 'probe moves and new meshes are refused, PRINT_START prints on the saved default mesh. Changing it restarts the printer');
   }
 
+  adxlRow();
   bleRows();
+  official();
 
+  thirdParty();
   const kind = () => (!state.reader ? 'off' : state.bridge ? 'bridge' : 'pn532');
   row('Card reader', seg([['off', 'None'], ['pn532', 'PN532 (USB)'], ['bridge', 'LaneTag Bridge']],
     kind, (v) => {
@@ -533,6 +590,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     'An NFC reader for spool tags, read by LaneTag for Klipper (lanetag_klipper): a PN532 on a USB-serial adapter, or a LaneTag Bridge (a PN532 and a scale on USB). Changing it restarts the printer');
 
   // the camera, live: before the reader's rows, which stop here without one
+  official();
   const camRow = !USB_PRINTERS.includes(h.printer) ? null : row('Camera', seg([['off', 'None'], ['usb', 'USB camera']],
     () => (state.camera ? 'usb' : 'off'), (v) => {
       state.camera = v === 'usb';
@@ -566,8 +624,10 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   }
 
   hubRows();
+  official();
   vdsRows();
   if (!state.reader) { status(); return api; }
+  thirdParty();
 
   row('Plugged in', seg([['in', 'In'], ['out', 'Out']], () => (state.plugged ? 'in' : 'out'), (v) => {
     state.plugged = v === 'in';
@@ -607,6 +667,21 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   status();
   return api;
 
+  // The accelerometer board (the V400's: an ADXL345 on USB)
+  function adxlRow() {
+    if (!ADXL_PRINTERS.includes(h.printer)) return;
+    row('Accelerometer', seg([['off', 'None'], ['adxl', 'ADXL345 (USB board)']],
+      () => (state.adxl ? 'adxl' : 'off'), (v) => {
+        if ((v === 'adxl') === state.adxl || !h.canRestart()) return;
+        state.adxl = v === 'adxl';
+        save(h.printer, state);
+        location.reload();
+      }, 'Accelerometer'),
+      'FLSun\'s accelerometer: an ADXL345 on a USB board of its own (an STM32F103 running Klipper) that clips '
+      + 'to the effector. Plugged in, klippy has [mcu adxl345Mcu], [adxl345] and [resonance_tester]: '
+      + 'ACCELEROMETER_QUERY, TEST_RESONANCES, SHAPER_CALIBRATE. It feels the effector\'s moves. Changing it restarts the printer');
+  }
+
   // The V400 pad's kernel and a Bluetooth scale near the printer: before
   // the reader's rows (which stop here without a reader)
   function bleRows() {
@@ -620,6 +695,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       }, 'Pad kernel'),
       'The Speeder Pad has Bluetooth under the mainline kernel only; FLSun\'s 4.9 kernel is built without it '
       + '(LaneTag for Klipper\'s NFC_STATUS then says so). Changing it restarts the printer');
+    thirdParty();
     row('Bluetooth scale', seg([['off', 'None'], ['renpho', 'Renpho ES-SNG01']],
       () => (state.ble ? 'renpho' : 'off'), (v) => {
         if ((v === 'renpho') === state.ble || !h.canRestart()) return;
@@ -824,6 +900,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   // The Flashforge VDS dryer's rows: before the reader's (which stop without one)
   function vdsRows() {
     if (!VDS_PRINTERS.includes(h.printer)) return;
+    if (!VDS_OFFICIAL.includes(h.printer)) thirdParty();
     const socket = h.printer === 'creator5pro';
     row('VDS dryer', seg([['off', 'None'], ['vds', socket ? 'VDS (socket)' : 'VDS (USB RS-485)']],
       () => (state.vds ? 'vds' : 'off'), (v) => {
@@ -908,6 +985,8 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
     const own = IFS_PRINTERS.includes(h.printer);
     if (!HUB_PRINTERS.includes(h.printer) && !own) return;
     const nUnits = own ? 1 : HUB_UNITS;
+    // the AD5X's own IFS is the maker's; the LaneTag Hub (and its IFS units) third party
+    if (!own) thirdParty();
     if (own) ifsRow(); else hubRow();
     if (!own && !state.hub) return;
     lanesRows(own, nUnits);

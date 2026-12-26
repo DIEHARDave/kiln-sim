@@ -191,6 +191,11 @@ export class WasmBoard {
     this.M._wasm_set_freq?.(hz);
   }
 
+  /** The acceleration an ADXL345 board's chip feels (LSB at full resolution, sim_adxl345.c) */
+  setAccel(x, y, z) {
+    this.M._wasm_set_accel?.(x, y, z);
+  }
+
   /** Reset the board (its reset line pulled) */
   reset() {
     if (!this.resetting) this._reset();

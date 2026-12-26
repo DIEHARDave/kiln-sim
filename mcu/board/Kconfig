@@ -62,4 +62,8 @@ config SIM_FREQCOUNT
 config STM32_FREQCOUNT
     bool
 
+config SIM_ADXL345
+    bool "An ADXL345 on the SPI bus (the FLSun V400's USB accelerometer board)"
+    depends on SIM_SPI_I2C
+
 endif

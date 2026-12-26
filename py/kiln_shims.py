@@ -337,9 +337,10 @@ def patch(module):
 # module (ifs.py), the hub's own (hub_lanes.py, lanetag_hub.py), Kiln
 # OS's speaker (ad5x_sound.py: its player thread, below) and the U1's RFID
 # reader (fm175xx_reader.py: its __bg_thread polls the chips, py/u1/host/
-# spidev.py, as a reactor greenlet)
+# spidev.py, as a reactor greenlet); and Klipper's input shaper
+# calculation (shaper_calibrate.py: its work in a child process, below)
 PATCHED = ('extras.AFC', 'extras.ifs', 'extras.hub_lanes', 'extras.lanetag_hub',
-           'extras.ad5x_sound', 'extras.fm175xx_reader')
+           'extras.ad5x_sound', 'extras.fm175xx_reader', 'extras.shaper_calibrate')
 
 
 class NoSpeaker(object):
@@ -360,9 +361,23 @@ class NoSpeaker(object):
         pass
 
 
+def _inline_calculation(self, method, args):
+    """shaper_calibrate's background_process_exec without the child
+    process (Pyodide has none: multiprocessing.Pipe fails, "Not
+    supported"): the calculation runs in klippy itself and the printer
+    waits for it, as the result is waited for anyway"""
+    try:
+        return method(*args)
+    except Exception:
+        logging.exception('Exception in remote calculation')
+        raise self.error('Error in remote calculation')
+
+
 def _special(module):
     if module.__name__ == 'extras.ad5x_sound' and hasattr(module, 'PlayerWorker'):
         module.PlayerWorker = NoSpeaker
+    if module.__name__ == 'extras.shaper_calibrate' and hasattr(module, 'ShaperCalibrate'):
+        module.ShaperCalibrate.background_process_exec = _inline_calculation
 
 
 def _wanted(name):

@@ -181,7 +181,11 @@ uint32_t gpio_adc_sample(struct gpio_adc g) { (void)g; return 0; }
 uint16_t gpio_adc_read(struct gpio_adc g) { return adc_value[g.pin]; }
 void gpio_adc_cancel_sample(struct gpio_adc g) { (void)g; }
 
-// SPI and I2C: no devices yet; reads return zeros
+// SPI and I2C: no devices, reads return zeros; on a board that is an
+// ADXL345 (SIM_ADXL345, sim_adxl345.c) its SPI bus has the chip
+#if CONFIG_SIM_ADXL345
+#include "sim_adxl345.h"
+#endif
 struct spi_config
 spi_setup(uint32_t bus, uint8_t mode, uint32_t rate)
 {
@@ -193,6 +197,10 @@ void
 spi_transfer(struct spi_config config, uint8_t receive_data, uint8_t len, uint8_t *data)
 {
     (void)config;
+#if CONFIG_SIM_ADXL345
+    adxl345_spi(receive_data, len, data);
+    return;
+#endif
     if (receive_data)
         for (int i = 0; i < len; i++)
             data[i] = 0;

@@ -32,7 +32,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { U1_LANETAG, addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import { U1_LANETAG, addonsCard, adxlSetup, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
@@ -1073,7 +1073,9 @@ function periphCanRestart(): boolean {
     || confirm('A print is running. This restarts the printer and ends it. Go on?');
 }
 if (periph) {
-  periphCard = cards.add('peripherals', 'Peripherals', ICONS.peripherals);
+  // two cards: the maker's own parts, and LaneTag's devices (third party)
+  periphCard = cards.add('peripherals', 'Official peripherals', ICONS.peripherals);
+  const thirdCard = cards.add('peripherals-3p', 'Third-party peripherals', ICONS.peripherals);
   periphView = peripheralsCard(periphCard, periph, {
     printer: profile.id,
     canRestart: periphCanRestart,
@@ -1099,7 +1101,7 @@ if (periph) {
     // unisrv (MQTT), not modeled
     u1Camera: kilnOs,
     server: serverReady,
-  });
+  }, thirdCard);
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera && cameraHere); });
   // the boards on the server: its world follows this card (kiln_native.py
   // U1Controls), and the card the world (the filament at the switches,
@@ -1193,6 +1195,8 @@ if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osB
       speed,
       disk,
       bridge, // a real Moonraker and HelixScreen on this klippy (server/)
+      // the accelerometer board: Klipper's resonance tools need numpy (Kiln's image has python-numpy)
+      packages: periph && adxlSetup(periph, profile.id) ? ['numpy'] : undefined,
       printerName: `${boardProfile.name} (sim)`,
       peripherals: periph ? {
         cfg: peripheralsConfig(periph, profile.id),
@@ -1202,6 +1206,7 @@ if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osB
         hub: hubSetup(periph, profile.id),
         ble: bleSetup(periph, profile.id),
         vds: vdsSetup(periph, profile.id),
+        adxl: adxlSetup(periph, profile.id) && profile.delta ? { delta: profile.delta } : undefined,
         hat: periph.hat,
         u1: u1Setup(periph, profile.id),
       } : undefined,
@@ -1366,6 +1371,7 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
         reader: periph.reader ? { path: readerPath(periph), plugged: periph.plugged, tag: tagImage(periph.tag),
                                   bridge: periph.bridge, weight: periph.weight } : undefined,
         vds: vdsSetup(periph, profile.id),
+        adxl: adxlSetup(periph, profile.id) && profile.delta ? { delta: profile.delta } : undefined,
         hat: periph.hat,
       } : undefined,
       onVds: (v) => periphView?.vds(v),
