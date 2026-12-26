@@ -7,7 +7,8 @@
 // the gantry's back. A cable for each nozzle arches out of the connector
 // box on the back rim and down to it. T0's spool hangs on the left side,
 // the six others stand beside the printer in a two-tier rack; their
-// filaments go through the feeder on the right back post to the docks.
+// filaments go into the feeder on the right back post, out of its back and
+// up to the connector box, and from there along their nozzles' cables.
 //
 // Coordinates as scene.ts: printer X -> three x, printer Y -> three -z,
 // printer Z -> three y (up). The bed's top is at BED_H and stays there; the
@@ -43,7 +44,10 @@ const PLUGS = { x: (i: number) => 32 + i * 56, y: 425, h: H + 52 };
 // the rack beside the printer and the feeder on the right back post
 const RACK = { x0: 510, x1: 778, y0: -60, y1: 150, h: 420 };
 const SPOOL_R = 94, SPOOL_W = 64;
-const FEEDER = { x0: X1 + 2, x1: X1 + 36, y0: 385, y1: 440, h0: 380, h1: 520 };
+const FEEDER = { x0: X1 + 2, x1: X1 + 36, y0: 376, y1: 440, h0: 304, h1: 532 };
+const LANE = { y: 418, h: (i: number) => FEEDER.h1 - 26 - i * 35 };  // T1-T6's ports, top down
+// where a filament goes into the connector box, on its back
+const INLET = { y: PLUGS.y + 30, h: H + 16 };
 
 const C = {
   black: 0x2b2d31, silver: 0xc9ccd0, steel: 0xb9bec6, head: 0xc6c8cb, pei: 0x222326,
@@ -151,8 +155,8 @@ export class M1dModel {
   private docked: THREE.Group[] = [];
   private held: THREE.Group[] = [];
   private cables: THREE.Mesh[] = [];      // T0-T6
-  private tubes: THREE.Mesh[] = [];       // the filaments, T0-T6: to the nozzle
-  private feeds: (THREE.Mesh | null)[] = [null]; // T1-T6: spool to feeder
+  private tubes: THREE.Mesh[] = [];       // the filaments, T0-T6: along the cables
+  private feeds: THREE.Group[] = [];      // T0-T6: spool to connector box
   private spools: THREE.Group[] = [];
   private leds: THREE.MeshStandardMaterial[] = [];
   private drawn: (Drawn | null)[] = COLORS.map(() => null);
@@ -360,11 +364,31 @@ export class M1dModel {
     const yc = (k.y0 + k.y1) / 2;
     const tiers = [118, 322];
     for (const h of tiers) for (const s of [-1, 1]) cylX(r, M.dark, 9, k.x0, k.x1, yc + s * 52, h - SPOOL_R + 4, 18);
-    // the feeder on the right back post: a port and a light for each lane
-    const f = FEEDER;
+    // the feeder on the right back post: a column of ports, a light and a
+    // number for each on the strip in front of them
+    const f = FEEDER, strip = f.y0 + 26;
     box(r, M.black, f.x0, f.x1, f.y0, f.y1, f.h0, f.h1, 5);
-    const port = (i: number): Vec => [f.x1, f.y0 + (i % 2 ? 38 : 17), f.h1 - 26 - Math.floor(i / 2) * 42];
+    box(r, M.black, f.x1 - 8, f.x1 + 5, f.y0, strip, f.h0, f.h1, 4);
     const filament = (i: number) => mat(COLORS[i], { roughness: 0.4 });
+    const feed = (i: number, paths: Vec[][]) => {
+      const g = new THREE.Group();
+      for (const pts of paths) {
+        const t = new THREE.Mesh(new THREE.BufferGeometry(), filament(i));
+        tube(t, 1.8, pts, 48);
+        g.add(t);
+      }
+      r.add(g);
+      this.feeds.push(g);
+    };
+    // into the connector box's back, a fitting for each
+    const inlet = (i: number): Vec[] => {
+      const x = PLUGS.x(i), at = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.5, 8, 12).rotateX(Math.PI / 2), M.steel);
+      at.position.set(x, INLET.h, -(INLET.y + 4));
+      r.add(at);
+      return [[x, INLET.y + 24, INLET.h - 6], [x, INLET.y + 6, INLET.h]];
+    };
+    // T0's: off its spool and up the back's left
+    feed(0, [[[X0 - 58, 270 + SPOOL_R - 14, 330], [X0 - 40, Y1 - 20, 440], [X0 + 20, Y1 + 20, 560], ...inlet(0)]]);
     for (let i = 0; i < 6; i++) {
       // the bottom tier T1-T3, the top one T4-T6
       const s = spool(COLORS[i + 1]);
@@ -372,17 +396,32 @@ export class M1dModel {
       s.g.position.set(x, h, -yc);
       r.add(s.g);
       this.spools.push(s.g);
-      const p = port(i);
-      cylX(r, M.steel, 4.5, p[0], p[0] + 8, p[1], p[2], 12);
+      const p: Vec = [f.x1, LANE.y, LANE.h(i)];
+      cylX(r, M.steel, 5, p[0], p[0] + 7, p[1], p[2], 16);
       const led = mat(0x1d3a1d, { emissive: new THREE.Color(0x52ff3a), emissiveIntensity: 0 });
       this.leds.push(led);
-      const l = new THREE.Mesh(new THREE.SphereGeometry(3, 12, 8), led);
-      l.position.set(f.x1 + 0.5, p[2] - 13, -p[1]);
-      r.add(l);
-      const t = new THREE.Mesh(new THREE.BufferGeometry(), filament(i + 1));
-      tube(t, 1.8, [[x, yc + SPOOL_R - 14, h + 20], [x - 10, k.y1 + 50, h + 90], [p[0] + 70, p[1] - 30, p[2] + 24], [p[0] + 8, p[1], p[2]]], 40);
-      r.add(t);
-      this.feeds.push(t);
+      box(r, led, f.x1 + 4.5, f.x1 + 5.4, f.y0 + 8, f.y0 + 18, p[2] + 3, p[2] + 6);
+      const num = canvasTexture(64, 64, (c) => {
+        c.fillStyle = '#e9ecf1';
+        c.font = '700 52px Arial, sans-serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(`${i + 1}`, 32, 34);
+      });
+      if (num) {
+        const n = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.MeshBasicMaterial({ map: num, transparent: true }));
+        n.rotation.y = Math.PI / 2;
+        n.position.set(f.x1 + 5.4, p[2] - 6, -(f.y0 + 13));
+        r.add(n);
+      }
+      // off the spool into its port; out of the feeder's back, up behind
+      // the frame and over to the connector box
+      const out = 14 + i * 5, up = f.x1 - 8 - i * 4;
+      feed(i + 1, [
+        [[x, yc + SPOOL_R - 14, h + 20], [x - 10, k.y1 + 50, h + 90], [p[0] + 70, p[1] - 30, p[2] + 8], [p[0] + 6, p[1], p[2]]],
+        [[up, f.y1 - 2, p[2]], [up, Y1 + out, p[2] + 14], [up - 6, Y1 + out + 4, BAND + 20 - i * 6],
+          [(up + PLUGS.x(i + 1)) / 2, Y1 + out + 6, BAND + 66 - i * 6], ...inlet(i + 1)],
+      ]);
     }
     for (let i = 0; i < 7; i++) {
       const c = new THREE.Mesh(new THREE.BufferGeometry(), M.cable);
@@ -407,18 +446,18 @@ export class M1dModel {
     const a: Vec = [PLUGS.x(i), PLUGS.y, PLUGS.h];
     const b: Vec = [x, y, h];
     const reach = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-    tube(this.cables[i], 4, cableCurve({ pos: a, dir: [0, -0.12, 1] }, { pos: b, dir: [0, -0.1, 1] },
-      Math.max(480, reach * 1.25), 40).points, 48);
-    // the filament: T0's up the left back from its spool, the others' off
-    // the feeder's inner side, sagging a little on the way
-    if (i === 0) {
-      tube(this.tubes[0], 1.8, [[X0 - 58, 270 + SPOOL_R - 14, 330], [X0 - 30, Y1 - 20, 480], [X0 + 40, Y1 - 74, H + 24],
-        [(X0 + 40 + x) / 2, (Y1 - 74 + y) / 2, (H + 24 + h) / 2 + 60], [x - 6, y, h]], 48);
-      return;
-    }
-    const f: Vec = [FEEDER.x0, FEEDER.y0 + (i % 2 ? 17 : 38), FEEDER.h1 - 20 - (i - 1) * 20];
-    const mid = (s: number, sag: number): Vec => [f[0] + (x - f[0]) * s, f[1] + (y - f[1]) * s, f[2] + (h - f[2]) * s - sag];
-    tube(this.tubes[i], 1.8, [f, mid(0.3, 14 + i * 3), mid(0.7, 12 + i * 3), [x + 5, y, h]], 36);
+    const run = cableCurve({ pos: a, dir: [0, -0.12, 1] }, { pos: b, dir: [0, -0.1, 1] },
+      Math.max(480, reach * 1.25), 40).points as Vec[];
+    tube(this.cables[i], 4, run, 48);
+    // the filament: out of the connector box next to the plug, then along
+    // the cable all the way, across from the plane the cable is in: on the
+    // side that shows from the front (a docked nozzle's cable leans left; a
+    // head's keeps to one side as it moves, so it never jumps)
+    const dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy);
+    const side = !head && dx < 0 ? 1 : -1;
+    const nx = d > 1 ? side * Math.abs(dy) / d : side, ny = d > 1 ? -side * dx * Math.sign(dy || 1) / d : 0;
+    const beside = (p: Vec, off: number): Vec => [p[0] + nx * off, p[1] + ny * off, p[2]];
+    tube(this.tubes[i], 1.8, [beside([a[0], a[1], H + 34], 9.5), ...run.map((p, k) => beside(p, k === 0 ? 9 : 5.6))], 64);
   }
 
   private show(s: M1dState): void {
@@ -436,14 +475,13 @@ export class M1dModel {
       const there = on || s.docked[i];
       this.cables[i + 1].visible = there;
       this.tubes[i + 1].visible = there && s.lanes[i];
-      const feed = this.feeds[i + 1];
-      if (feed) feed.visible = s.lanes[i];
+      this.feeds[i + 1].visible = s.lanes[i];
       this.spools[i + 1].visible = s.lanes[i];
       this.leds[i].emissiveIntensity = s.lanes[i] ? 1.4 : 0;
       if (on) this.line(i + 1, true, s.x1, s.y, h + HEAD.h1 + 8);
       else if (there) this.line(i + 1, false, dx, M1D_DOCKS.y, h + UNIT_H);
     });
-    this.spools[0].visible = this.tubes[0].visible = s.spool0;
+    this.spools[0].visible = this.feeds[0].visible = this.tubes[0].visible = s.spool0;
     // (T0's tip is the scene's nozzleTip)
     for (let i = 1; i < 7; i++) this.tips[i].emissiveIntensity = 1.2 * Math.max(0, Math.min(1, ((s.temps[i] ?? 0) - 60) / 180));
   }
