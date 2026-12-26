@@ -35,7 +35,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { addonsCard, adxlSetup, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import { addonsCard, adxlSetup, bleSetup, hubSetup, ifsSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { store, stored } from './storage';
@@ -1143,6 +1143,10 @@ if (periph) {
     // Kiln OS serves the U1's case camera; stock's goes through Snapmaker's
     // unisrv (MQTT), not modeled
     u1Camera: kilnOs,
+    plugIfs: (on) => session?.plugIfs(on),
+    setIfsPower: (on) => session?.setIfsPower(on),
+    setIfsFault: (fault) => session?.setIfsFault(fault),
+    setIfsSpool: (lane, on) => session?.setIfsSpool(lane, on),
     server: serverReady,
     setPurgeBin: (on) => scene.setPurgeBin(on),
   }, thirdCard);
@@ -1176,7 +1180,7 @@ if (!periph && PURGE_PRINTERS.includes(profile.id)) {
   peripheralsCard(cards.add('peripherals-3p', 'Third-party peripherals', ICONS.peripherals), viewPeriph, {
     printer: profile.id, canRestart: () => true, viewOnly: true,
     plug: noop, setTag: noop, setWeight: noop, setBlePresent: noop, setCamera: noop, plugHub: noop, setHubSpool: noop,
-    setHubUnit: noop, plugVds: noop, setVdsFault: noop, setVdsRoom: noop, setVdsRate: noop, setHat: noop, setPlate: noop,
+    setHubUnit: noop, plugIfs: noop, setIfsPower: noop, setIfsFault: noop, setIfsSpool: noop, plugVds: noop, setVdsFault: noop, setVdsRoom: noop, setVdsRate: noop, setHat: noop, setPlate: noop,
     setU1Lane: noop, setU1Tag: noop, u1Spools: noop, server: serverReady,
     setPurgeBin: (on) => scene.setPurgeBin(on),
   });
@@ -1270,13 +1274,15 @@ if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osB
         reader: readerSetup(periph),
         camera: periph.camera,
         hub: hubSetup(periph, profile.id),
+        ifs: ifsSetup(periph, profile.id),
         ble: bleSetup(periph, profile.id),
         vds: vdsSetup(periph, profile.id),
         adxl: adxlSetup(periph, profile.id) && profile.delta ? { delta: profile.delta } : undefined,
         hat: periph.hat,
         u1: u1Setup(periph, profile.id),
       } : undefined,
-      onHubLanes: (lanes, head) => { periphView?.hubLanes(lanes, head); scene.setLanes(lanes); },
+      onHubLanes: (lanes, head) => periphView?.hubLanes(lanes, head),
+      onIfs: (lanes, head) => { periphView?.ifs(lanes, head); scene.setLanes(lanes); },
       onVds: (v) => periphView?.vds(v),
       onTagWrite: (t) => periphView?.tagWritten(t),
       onStage: (s) => { emuStage = s; if (s) klippy.console(s, 'response'); },

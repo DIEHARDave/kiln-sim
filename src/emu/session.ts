@@ -6,7 +6,7 @@
 
 import { loadFirmware } from './firmware';
 import { KilnBoard, LOCKSTEP } from './kilnboard.js';
-import type { FromWorker, HubLane, Peripherals, ToWorker, VdsView } from './klippy.worker';
+import type { FromWorker, HubLane, IfsLane, Peripherals, ToWorker, VdsView } from './klippy.worker';
 import type { U1Tag } from '../peripherals';
 import type { Status } from '../sim/moonraker';
 import type { DiskFiles } from './disk';
@@ -34,6 +34,7 @@ export interface SessionOptions {
   peripherals?: Peripherals;   // the Peripherals card's: config and card reader
   files?: Record<string, string>; // files the page writes beside the printer's config (name: text)
   onTagWrite?: (tag: { uid: number[]; memory: Uint8Array }) => void; // klippy wrote the reader's tag
+  onIfs?: (lanes: IfsLane[], head: boolean) => void; // the AD5X's IFS: its channels, twice a second
   onHubLanes?: (lanes: HubLane[], head: boolean) => void; // the LaneTag Hub's lanes, twice a second
   onVds?: (v: VdsView) => void; // the VDS dryer's chambers, twice a second
   onStage?: (s: string) => void;
@@ -89,6 +90,14 @@ export interface Session {
   setU1Lane(lane: number, state: string): void;
   /** The tag on a U1 lane's spool (null: none) */
   setU1Tag(lane: number, tag: U1Tag | null): void;
+  /** The AD5X's IFS: its cable in or out */
+  plugIfs(on: boolean): void;
+  /** ... powered or not */
+  setIfsPower(on: boolean): void;
+  /** ... something wrong with it (src/emu/ad5xifs.js IFS_FAULTS, '' none) */
+  setIfsFault(fault: string): void;
+  /** ... a spool into a channel (1-4), or run out there */
+  setIfsSpool(lane: number, on: boolean): void;
   /** Pull the plug: the disk as it is (the session is dead after) */
   powerOff(): Promise<DiskFiles>;
 }
@@ -126,6 +135,7 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     else if (m.kind === 'disk') onDisk?.(m.files);
     else if (m.kind === 'load') o.onKlippyLoad?.(m.here, m.host);
     else if (m.kind === 'reader-write') o.onTagWrite?.(m.tag);
+    else if (m.kind === 'ifs') o.onIfs?.(m.lanes, m.head);
     else if (m.kind === 'hub-lanes') o.onHubLanes?.(m.lanes, m.head);
     else if (m.kind === 'vds') o.onVds?.(m.view);
     else if (m.kind === 'u1-tag-write') o.onU1TagWrite?.(m.lane, m.tag);
@@ -161,6 +171,10 @@ export async function startSession(o: SessionOptions): Promise<Session> {
     setU1Plate: (on) => send({ kind: 'u1-plate', on }),
     setU1Lane: (lane, state) => send({ kind: 'u1-lane', lane, state }),
     setU1Tag: (lane, tag) => send({ kind: 'u1-tag', lane, tag }),
+    plugIfs: (on) => send({ kind: 'ifs-plug', on }),
+    setIfsPower: (on) => send({ kind: 'ifs-power', on }),
+    setIfsFault: (fault) => send({ kind: 'ifs-fault', fault }),
+    setIfsSpool: (lane, on) => send({ kind: 'ifs-spool', lane, on }),
     powerOff: () => new Promise((resolve) => {
       onDisk = (files) => { worker.terminate(); resolve(files); };
       send({ kind: 'power-off' });

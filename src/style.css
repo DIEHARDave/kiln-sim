@@ -929,6 +929,10 @@ body.dropping::after {
   background: #1f3a26;
   color: #a8e6b2;
 }
+.periph-lane.ran-out {
+  border-color: #e0b84a;
+  color: #e0b84a;
+}
 .periph-lane.moving {
   outline: 2px solid #e0b84a;
   outline-offset: 1px;

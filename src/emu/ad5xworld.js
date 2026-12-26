@@ -19,19 +19,27 @@
 //
 // The cutter: a lever at the left of the frame, in front (Kiln OS ifs.cfg
 // cut_gcode: the head goes to y cut_y_offset - 7.5, then left to x
-// cut_x_offset - 2.5, unit.cfg's offsets 0). The head pushes it in from
-// x 1 and it bottoms out at x -2, where the blade has gone through the
-// strand (onCut). Its Hall sensor (eboard:PA2, ad5x.cfg's
-// KILN_CUT_CALIBRATE) reads mid-scale at rest and falls as the lever goes
-// in, flat past the bottom.
+// cut_x_offset - 2.5, unit.cfg's offsets 0). The head touches it at x 12
+// and has it fully in at x -1.3, where the blade has gone through the
+// strand (onCut). Its Hall sensor (eboard:PA2) reads mid-scale at rest and
+// rises to full scale, slowly at first, then faster and faster: 0.50 at
+// rest, 0.55 at x 4, 1.0 pressed. All as measured on one printer
+// (kilnos-labs/kiln-os#120).
+
+import { addAd5xIfs } from './ad5xifs.js';
 
 const EAGAIN = 6, POLLIN = 1, POLLOUT = 4;
 const X_SWITCH = { port: 0, pin: 15 };
 const X_SWITCH_AT = 220;
 const RAW_ZERO = 8709000, RAW_PER_GRAM = 56, GRAMS_PER_MM = 2000;
 const KNIFE_HALL = { port: 0, pin: 2 };
-const LEVER_FROM = 1, LEVER_BOTTOM = -2, LEVER_Y = 0;
-const HALL_REST = 32768, HALL_IN = 13107;
+const LEVER_FROM = 12, LEVER_BOTTOM = -1.3, LEVER_Y = 0;
+const HALL_REST = 32768, HALL_IN = 65535;
+const HALL_CURVE = 4.5; // a tenth of the rise by x 4
+// the head's filament sensor (eboard:PA3): below 0.30 of full scale with a
+// strand in it (ifs.cfg), mid-scale without
+const HEAD_SENSOR = { port: 0, pin: 3 };
+const HEAD_FILAMENT = 13107, HEAD_EMPTY = 32768;
 
 export class Ad5xWorld {
   /**
@@ -45,6 +53,9 @@ export class Ad5xWorld {
     this.cut = false;
     /** @type {(() => void) | null} the blade went through (the IFS's strand) */
     this.onCut = null;
+    this.e = null;
+    /** @type {((mm: number) => void) | null} the extruder turned (the strand in its gears) */
+    this.onExtrude = null;
     this.log = [];
   }
 
@@ -60,6 +71,10 @@ export class Ad5xWorld {
       this.xPressed = pressed;
       this.eboard.setInput(X_SWITCH.port, X_SWITCH.pin, pressed ? 0 : 1);
     }
+    // the filament pushed, from the toolhead board's own steps
+    const e = this.eboard.motorAngles(1)[0];
+    if (this.e !== null && e !== this.e) this.onExtrude?.(e - this.e);
+    this.e = e;
     this.knife();
   }
 
@@ -72,7 +87,7 @@ export class Ad5xWorld {
 
   knife() {
     const k = this.lever();
-    const hall = Math.round(HALL_REST + (HALL_IN - HALL_REST) * k);
+    const hall = Math.round(HALL_REST + (HALL_IN - HALL_REST) * k ** HALL_CURVE);
     if (hall !== this.hall) {
       this.hall = hall;
       this.eboard.setAnalog(KNIFE_HALL.port, KNIFE_HALL.pin, hall);
@@ -90,6 +105,28 @@ export class Ad5xWorld {
     const z = this.position()[2];
     return z < 0 ? -z * GRAMS_PER_MM : 0;
   }
+}
+
+/**
+ * The AD5X round its two boards: the world between them, the weighing board
+ * and the IFS, on the ports py/kiln_ad5x_config.py's config names.
+ * @param {any} FS  Pyodide's FS
+ * @param {{main: import('./kilnboard.js').KilnBoard, eboard: import('./kilnboard.js').KilnBoard,
+ *   ifs?: {path: string, plugged: boolean, powered: boolean, spools: number, fault?: string}}} o
+ */
+export function addAd5x(FS, { main, eboard, ifs: is }) {
+  const world = new Ad5xWorld({ main, eboard });
+  addAd5xWeight(FS, '/dev/ad5x-weight', 43, () => world.load());
+  if (!is) return { world, ifs: null };
+  const head = (present) => eboard.setAnalog(HEAD_SENSOR.port, HEAD_SENSOR.pin, present ? HEAD_FILAMENT : HEAD_EMPTY);
+  const ifs = addAd5xIfs(FS, is.path, 44, { loaded: is.spools, clock: () => main.parkTime() / 1e9, onHead: head });
+  head(false);
+  ifs.setPower(is.powered);
+  ifs.plug(is.plugged);
+  ifs.setFault(is.fault ?? '');
+  world.onCut = () => ifs.cut(); // the cutter's blade through its strand
+  world.onExtrude = (mm) => ifs.extrude(mm); // the strand in the extruder's gears
+  return { world, ifs };
 }
 
 /**

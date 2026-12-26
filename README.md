@@ -418,24 +418,45 @@ builds for them (`klipper/mcu-firmware/`, staged as
 The main board steps the CoreXY motors and Z through TMC2209s on
 single-wire UARTs, heats the bed and reads the Y and Z switches and the
 bed weighing board's probe line; the toolhead board heats the hotend
-behind its 24 V switch and steps the extruder. The X switch is on the
-toolhead board: the page sets it from the head's place on the main
-board (`src/emu/ad5xworld.js`), which also answers for the weighing
-board on its host UART (tare, read: the nozzle's push on the bed).
-Klippy runs Kiln OS's AD5X config (`py/kiln_ad5x_config.py`). The IFS
-is the one Kiln OS drives by default, on Flashforge's firmware
-(`src/emu/ad5xifs.js`: lanetag_hub.js's IFS unit on the printer's own
-port, for ifs.py's serial mode): a strand fed to the head reads on the
-head's filament sensor (the toolhead board's ADC on PA3), and the
-extruder carries the strand in its gears. The Peripherals card has its
-cable and its four spools. The cutter is the lever at the frame's front
-left (`src/emu/ad5xworld.js`): the head pushes it in from x 1 to its
-bottom at x -2, its Hall sensor (eboard PA2) follows, and at the bottom
-the blade cuts the strand 25 mm past the head's sensor, so the IFS's
-stock 60 mm pull clears it. KILN_CUT_CALIBRATE finds that bottom. The 3D view draws the
-printer from Flashforge's photos (`src/view/ad5x.ts`); a spool shows where
-its IFS channel holds one.
-`?engine=emulated&printer=ad5x`.
+behind its 24 V switch and steps the extruder. What crosses between them
+is `src/emu/ad5xworld.js`: the X switch is on the toolhead board, set
+from the head's place on the main board. It also answers for the weighing
+board on its host UART (tare, read: the nozzle's push on the bed), and is
+the cutter, the lever at the frame's front left: the head touches it at
+x 12 and has it fully in at x -1.3, and its Hall sensor (eboard PA2) rises
+from 0.50 to 1.0, most of it at the end, as measured on one printer
+(kilnos-labs/kiln-os#120). KILN_CUT_CALIBRATE starts at x 4, where that
+lever is well touched, so it refuses here as it did there (v1.3.0).
+
+Klippy runs Kiln OS's AD5X config (`py/kiln_ad5x_config.py`), from the
+development tree or the release (the Kiln OS version); there is no
+bare-hardware config. In the page: `?engine=emulated&printer=ad5x`.
+
+Its IFS is on Flashforge's firmware, as Kiln OS drives it by default
+(`src/emu/ad5xifs.js`, for `ifs.py`'s serial mode): four channels, each
+with a strand that feeds and pulls move. One fed to the head reads on the
+head's filament sensor (the toolhead board's ADC on PA3), and the extruder
+carries it in its gears. At the bottom of the cutter's lever the blade
+cuts it 25 mm past the sensor, so the IFS's stock 60 mm pull clears it.
+The Peripherals card has the IFS's cable, its power, its four spools and
+its faults. A spool that runs out empties its channel at once; the strand's
+end follows the extruder through the tube, and the head's sensor clears when
+it has passed. A channel can jam (the IFS stalls, state 127), and the IFS
+can fail to home (state 126). With the cable out its port stays, silent.
+Kiln OS's own firmware for the IFS (`ifs.py`'s MCU mode) isn't emulated.
+The 3D view draws the printer from photos of it (`src/view/ad5x.ts`); a
+spool shows where its channel holds one.
+
+Without the browser, on a Kiln OS tree (a check before a release):
+
+```sh
+KILN=<Kiln OS tree> node --experimental-wasm-jspi spike/lockstep_ad5x.mjs public/qemu/qemu-system-arm.js public/fw
+```
+
+It homes, heats, loads, changes and unloads filament, and exits with 1 if a
+step goes wrong. `STEPS` is a list of its own: G-code, spools that run out,
+IFS faults, waits (the script's head has them all). It needs `public/` as
+`py/stage.sh` makes it, and Node 24 or later.
 
 Natively: run each board with `KILN_VCLOCK=<file> -icount
 shift=0,align=off,sleep=on` on a pty, and klippy on the main board's

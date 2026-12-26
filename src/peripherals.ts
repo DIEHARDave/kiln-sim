@@ -14,6 +14,8 @@
 // unit and the [ifs] module (lanetag-hub-klipper), the T1's runout switch
 // as the toolhead sensor. Adding it restarts the printer; plugging it in
 // and out, powering its units and putting spools in its lanes are live.
+// The AD5X's IFS (src/emu/ad5xifs.js) is part of the printer: its cable, its
+// power, its spools and its faults, all live.
 // And the delta's level switch (its Z probe) plugged in or not: unplugged,
 // Kiln OS's config turns probing off as a printer without one has it
 // (_KILN_PROBE enabled: False, in kiln-sim-peripherals.cfg as local.cfg
@@ -67,6 +69,10 @@ export interface PeripheralState {
   u1Tags: (string | null)[]; // the tag on each lane's spool: U1_TAGS' id, 'dump' (u1Dumps), null none
   u1Dumps: (string | null)[]; // a tag dump file per lane (base64: 1024 bytes MIFARE Classic 1K, 540 NTAG215)
   u1Detect: string;         // who reads the U1's spool tags on Kiln OS: 'snapmaker' the printer's own reader, 'lanetag' LaneTag for Klipper
+  ifsPlugged: boolean;      // the AD5X's IFS: its cable in (IFS_PRINTERS)
+  ifsPowered: boolean;      // ... on
+  ifsSpools: number;        // ... a spool on channel n+1: bit n
+  ifsFault: string;         // ... what is wrong with it (src/emu/ad5xifs.js IFS_FAULTS, '' nothing)
 }
 /** A tag on a U1 spool, as the reader chips' model takes it (py/u1/host/spidev.py) */
 export interface U1Tag { id: string; kind: 'm1' | 'ntag'; uid: number[]; memory: Uint8Array }
@@ -118,10 +124,12 @@ export const HUB_UNITS = 2; // as py/stage.sh sets AFC's lanes up (HUB_UNITS)
 // its runout switch on PE7)
 export const HUB_PRINTERS = ['flsunt1'];
 // printers with an IFS of their own on their own port (the AD5X's, src/emu/
-// ad5xifs.js, Kiln OS's ifs.py on it): the hub's rows with one unit, kept in
-// the hub's state (unit 1)
+// ad5xifs.js, Kiln OS's ifs.py on it)
 export const IFS_PRINTERS = ['ad5x'];
 const IFS_PATH = '/dev/ad5x-ifs';
+const IFS_READY = 5; // src/emu/ad5xifs.js STATE_READY
+const IFS_FAULTS: [string, string][] = [['', 'No fault'], ...[1, 2, 3, 4].map((n): [string, string] => [`jam${n}`, `Channel ${n} jams`]),
+  ['home', 'Can\'t home']];
 const HUB_SPOOLS = [0b1011, 0b0110]; // a new hub's: lanes 1, 2, 4, 6, 7
 // printers whose Kiln config has the probe guard (_KILN_PROBE, klipper/
 // flsun/flsun.cfg), and those whose level switch starts unplugged here (the
@@ -280,6 +288,9 @@ export function loadPeripherals(printer: string): PeripheralState {
     u1Tags: [0, 1, 2, 3].map((i) => (Array.isArray(s.u1Tags) ? text(s.u1Tags[i]) : U1_DEFAULT_TAGS[i])),
     u1Dumps: [0, 1, 2, 3].map((i) => text(dumps[i])),
     u1Detect: s.u1Detect === 'lanetag' ? 'lanetag' : 'snapmaker',
+    ifsPlugged: s.ifsPlugged !== false, ifsPowered: s.ifsPowered !== false,
+    ifsSpools: typeof s.ifsSpools === 'number' ? s.ifsSpools & 15 : 0b0111, // new: channels 1 to 3
+    ifsFault: typeof s.ifsFault === 'string' ? s.ifsFault : '',
   };
 }
 const TAG_BYTES = ntag215(uidFor(''), []).length;
@@ -409,8 +420,6 @@ export function vdsSetup(s: PeripheralState, printer: string) {
 
 /** What the worker needs for the hub (undefined: none) */
 export function hubSetup(s: PeripheralState, printer: string) {
-  if (IFS_PRINTERS.includes(printer))
-    return { path: IFS_PATH, plugged: s.hubPlugged, units: 1, spools: [s.hubSpools[0]], powered: [s.hubPowered[0]], direct: true };
   return s.hub && HUB_PRINTERS.includes(printer) ? { path: HUB_PATH, plugged: s.hubPlugged, units: HUB_UNITS, spools: s.hubSpools.slice(),
                    powered: s.hubPowered.slice() } : undefined;
 }
@@ -421,6 +430,12 @@ export function bleSetup(s: PeripheralState, printer: string) {
   if (!BLE_PRINTERS.includes(printer) || !(s.reader || s.ble)) return undefined;
   return { adapter: s.kernel === 'mainline', kernel: KERNELS[s.kernel] ?? '', present: s.ble && s.blePresent,
            weight: s.weight };
+}
+
+/** What the worker needs for the AD5X's IFS (undefined: not its printer) */
+export function ifsSetup(s: PeripheralState, printer: string) {
+  return IFS_PRINTERS.includes(printer)
+    ? { path: IFS_PATH, plugged: s.ifsPlugged, powered: s.ifsPowered, spools: s.ifsSpools, fault: s.ifsFault } : undefined;
 }
 
 /** The tag `id` as it was last written, else as a new one holds it (null: none) */
@@ -464,6 +479,10 @@ export interface PeripheralsHooks {
   u1Spools(colors: (number | null)[]): void;      // the model's spools
   u1Lanetag?: boolean;                   // the U1 on Kiln OS, with lanetag-klipper: its Filament Detection row
   u1Camera?: boolean;                    // the U1 on Kiln OS: its case camera served at /webcam/ (the Case camera row)
+  plugIfs(on: boolean): void;            // live
+  setIfsPower(on: boolean): void;        // live
+  setIfsFault(fault: string): void;      // live
+  setIfsSpool(lane: number, on: boolean): void; // live
   server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
   setPurgeBin?(on: boolean): void;       // live: the purge bin on the model
   viewOnly?: boolean;                    // no emulated printer to plug parts into: the model's rows only
@@ -475,9 +494,13 @@ export interface VdsChamberView { state: number; paused: boolean; temp: number; 
   humidityMode: boolean; total: number; fault: string; remaining: number }
 export interface VdsView { version: string; boot: boolean; chambers: VdsChamberView[]; log: string[] }
 
+export interface IfsLaneView { lane: number; loaded: boolean; ranOut: boolean; tip: number; state: number; chan: number }
+
 export interface PeripheralsView {
   /** The hub's lanes as its IFS units report them (session.onHubLanes) */
   hubLanes(lanes: HubLaneView[], head: boolean): void;
+  /** The AD5X's IFS: its channels, and filament at the head's sensor (session.onIfs) */
+  ifs(lanes: IfsLaneView[], head: boolean): void;
   /** klippy wrote the tag on the reader (session.onTagWrite) */
   tagWritten(tag: TagImage): void;
   /** The VDS's chambers as the dryer sees them (session.onVds) */
@@ -497,7 +520,7 @@ export interface PeripheralsView {
  * Without `third` all rows go to `card`
  */
 export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks, third: Card | null = null): PeripheralsView {
-  const api: PeripheralsView = { tagWritten: () => {}, hubLanes: () => {}, vds: () => {}, hatFans: () => {}, u1Lanes: () => {} };
+  const api: PeripheralsView = { tagWritten: () => {}, hubLanes: () => {}, ifs: () => {}, vds: () => {}, hatFans: () => {}, u1Lanes: () => {} };
   const body = card.body;
   body.classList.add('periph');
   third?.body.classList.add('periph');
@@ -524,8 +547,8 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       (VDS_OFFICIAL.includes(h.printer) ? parts : theirs).push(state.vdsPlugged ? 'VDS' : 'VDS unplugged');
     if (state.hub && HUB_PRINTERS.includes(h.printer)) theirs.push(state.hubPlugged ? 'hub' : 'hub unplugged');
     if (IFS_PRINTERS.includes(h.printer)) {
-      const n = [0, 1, 2, 3].filter((c) => state.hubSpools[0] & (1 << c)).length;
-      parts.push(!state.hubPlugged ? 'IFS unplugged' : !state.hubPowered[0] ? 'IFS off' : `IFS, ${n} spool${n === 1 ? '' : 's'}`);
+      const n = [0, 1, 2, 3].filter((c) => state.ifsSpools & (1 << c)).length;
+      parts.push(!state.ifsPlugged ? 'IFS unplugged' : !state.ifsPowered ? 'IFS off' : `IFS, ${n} spool${n === 1 ? '' : 's'}${state.ifsFault ? ', fault' : ''}`);
     }
     if (!state.probe && PROBE_PRINTERS.includes(h.printer)) parts.push('no level switch');
     if (state.adxl && ADXL_PRINTERS.includes(h.printer)) parts.push('ADXL345');
@@ -667,6 +690,8 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   });
   }
 
+  official();
+  if (IFS_PRINTERS.includes(h.printer)) ifsRows();
   hubRows();
   official();
   vdsRows();
@@ -739,6 +764,94 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       'FLSun\'s accelerometer: an ADXL345 on a USB board of its own (an STM32F103 running Klipper) that clips '
       + 'to the effector. Plugged in, klippy has [mcu adxl345Mcu], [adxl345] and [resonance_tester]: '
       + 'ACCELEROMETER_QUERY, TEST_RESONANCES, SHAPER_CALIBRATE. It feels the effector\'s moves. Changing it restarts the printer');
+  }
+
+  // The AD5X's IFS: its cable (its port answers, or not), its power, its
+  // spools, what is wrong with it
+  function ifsRows() {
+    row('IFS cable', seg([['in', 'In'], ['out', 'Out']], () => (state.ifsPlugged ? 'in' : 'out'), (v) => {
+      state.ifsPlugged = v === 'in';
+      save(h.printer, state);
+      h.plugIfs(state.ifsPlugged);
+      status();
+    }, 'IFS cable'), `The Flashforge IFS on its own firmware, run by Kiln OS's ifs.py over ${IFS_PATH} (the printer's ttyS4). `
+      + 'Out: nobody answers there');
+    const box = document.createElement('span');
+    box.className = 'periph-ifs';
+    let live: IfsLaneView[] | null = null;
+    let head = false;
+    const power = document.createElement('button');
+    power.type = 'button';
+    power.className = 'set-button';
+    const lanes = [0, 1, 2, 3].map((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'periph-lane';
+      b.textContent = String(c + 1);
+      b.addEventListener('click', () => {
+        const on = !(state.ifsSpools & (1 << c));
+        state.ifsSpools ^= 1 << c;
+        save(h.printer, state);
+        h.setIfsSpool(c + 1, on);
+        if (live?.[c]) live[c] = { ...live[c], loaded: on };
+        paint();
+        status();
+      });
+      return b;
+    });
+    const headMark = document.createElement('small');
+    headMark.className = 'periph-head';
+    const paint = () => {
+      power.textContent = `IFS: ${state.ifsPowered ? 'On' : 'Off'}`;
+      power.classList.toggle('on', state.ifsPowered);
+      power.setAttribute('aria-pressed', String(state.ifsPowered));
+      lanes.forEach((b, c) => {
+        const l = live?.[c];
+        const loaded = !!(state.ifsSpools & (1 << c));
+        b.classList.toggle('on', loaded);
+        b.classList.toggle('moving', !!l && l.state !== IFS_READY && l.chan === c + 1);
+        b.classList.toggle('off', !state.ifsPowered);
+        b.setAttribute('aria-pressed', String(loaded));
+        b.classList.toggle('ran-out', !loaded && !!l?.ranOut);
+        b.title = `Channel ${c + 1}: ` + (loaded ? `spool in${l?.tip ? `, strand ${l.tip} mm out` : ''}: click and it runs out`
+          : `${l?.ranOut ? 'ran out, the end of its strand still in the tube' : 'empty'}: click to put a spool in`);
+      });
+      headMark.textContent = head ? 'filament at the head\'s sensor' : 'head\'s sensor empty';
+      headMark.classList.toggle('on', head);
+    };
+    power.addEventListener('click', () => {
+      state.ifsPowered = !state.ifsPowered;
+      save(h.printer, state);
+      h.setIfsPower(state.ifsPowered);
+      paint();
+      status();
+    });
+    const fault = document.createElement('select');
+    fault.setAttribute('aria-label', 'IFS fault');
+    for (const [v, l] of IFS_FAULTS) fault.add(new Option(l, v));
+    fault.value = state.ifsFault;
+    fault.addEventListener('change', () => {
+      state.ifsFault = fault.value;
+      save(h.printer, state);
+      h.setIfsFault(state.ifsFault);
+      status();
+    });
+    box.append(power, ...lanes, fault, headMark);
+    row('Spools', box, 'Click a channel to put a spool in, or to have it run out: the IFS sees that at once, the head\'s filament sensor when the strand\'s end has passed it. '
+      + 'A channel that jams stalls at its next move; an IFS that can\'t home gets stuck at the next channel change');
+    api.ifs = (l, hd) => {
+      live = l;
+      head = hd;
+      // an eject takes a spool out: the next start has it out too
+      const spools = l.reduce((m, x, c) => (x.loaded ? m | (1 << c) : m), 0);
+      if (spools !== state.ifsSpools) {
+        state.ifsSpools = spools;
+        save(h.printer, state);
+        status();
+      }
+      paint();
+    };
+    paint();
   }
 
   // The V400 pad's kernel and a Bluetooth scale near the printer: before
@@ -1041,24 +1154,10 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
 
   // The LaneTag Hub's rows: before the reader's (which stop without one)
   function hubRows() {
-    const own = IFS_PRINTERS.includes(h.printer);
-    if (!HUB_PRINTERS.includes(h.printer) && !own) return;
-    const nUnits = own ? 1 : HUB_UNITS;
-    // the AD5X's own IFS is the maker's; the LaneTag Hub (and its IFS units) third party
-    if (!own) thirdParty();
-    if (own) ifsRow(); else hubRow();
-    if (!own && !state.hub) return;
-    lanesRows(own, nUnits);
-  }
-  // the AD5X's IFS: its cable (the IFS's port, there or not)
-  function ifsRow() {
-    row('IFS cable', seg([['in', 'In'], ['out', 'Out']], () => (state.hubPlugged ? 'in' : 'out'), (v) => {
-      state.hubPlugged = v === 'in';
-      save(h.printer, state);
-      h.plugHub(state.hubPlugged);
-      status();
-    }, 'IFS cable'), `The Flashforge IFS on its firmware, run by Kiln OS's ifs.py over ${IFS_PATH} (the printer's ttyS4). `
-      + 'Out: its port is gone, as with the cable pulled');
+    if (!HUB_PRINTERS.includes(h.printer)) return;
+    thirdParty(); // the hub and its IFS units
+    hubRow();
+    if (state.hub) lanesRows();
   }
   function hubRow() {
     row('LaneTag Hub', seg([['off', 'None'], ['hub', `Hub + ${HUB_UNITS} IFS`]],
@@ -1070,8 +1169,8 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       }, 'LaneTag Hub'),
       `${HUB_UNITS} Flashforge IFS units as one ${HUB_UNITS * 4}-lane IFS on USB, run by AFC (AFC_IFS) and ifs.py. Adding or removing it restarts the printer`);
   }
-  function lanesRows(own: boolean, nUnits: number) {
-    if (!own) row('Hub plugged in', seg([['in', 'In'], ['out', 'Out']], () => (state.hubPlugged ? 'in' : 'out'), (v) => {
+  function lanesRows() {
+    row('Hub plugged in', seg([['in', 'In'], ['out', 'Out']], () => (state.hubPlugged ? 'in' : 'out'), (v) => {
       state.hubPlugged = v === 'in';
       save(h.printer, state);
       h.plugHub(state.hubPlugged);
@@ -1096,21 +1195,21 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         b.classList.toggle('off', !state.hubPowered[u]);
         b.setAttribute('aria-pressed', String(loaded));
         b.textContent = String(i + 1);
-        b.title = (own ? `Channel ${i + 1}: ` : `Lane ${i + 1} (IFS ${u + 1} channel ${i % 4 + 1}): `)
+        b.title = `Lane ${i + 1} (IFS ${u + 1} channel ${i % 4 + 1}): `
           + (!loaded ? 'empty: click to put a spool in'
             : `spool in${tip ? `, strand ${tip} mm out` : ''}: click to take it out`);
       });
       headMark.textContent = head ? 'filament at the toolhead sensor' : 'toolhead sensor empty';
       headMark.classList.toggle('on', head);
     };
-    for (let u = 0; u < nUnits; u++) {
+    for (let u = 0; u < HUB_UNITS; u++) {
       const box = document.createElement('span');
       box.className = 'periph-ifs';
       const power = document.createElement('button');
       power.type = 'button';
       power.className = 'set-button';
       const markPower = () => {
-        power.textContent = `IFS${own ? '' : ` ${u + 1}`}: ${state.hubPowered[u] ? 'On' : 'Off'}`;
+        power.textContent = `IFS ${u + 1}: ${state.hubPowered[u] ? 'On' : 'Off'}`;
         power.classList.toggle('on', state.hubPowered[u]);
         power.setAttribute('aria-pressed', String(state.hubPowered[u]));
       };
@@ -1142,15 +1241,14 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       units.appendChild(box);
     }
     units.appendChild(headMark);
-    row(own ? 'Spools' : 'Lanes', units, own
-      ? 'Click a channel to put a spool in or take it out (the IFS sees it at once). A load feeds the strand to the head\'s filament sensor'
-      : 'Click a lane to put a spool in or take it out (the IFS sees it at once). A load feeds the strand to the T1\'s runout switch');
+    row('Lanes', units,
+      'Click a lane to put a spool in or take it out (the IFS sees it at once). A load feeds the strand to the T1\'s runout switch');
     api.hubLanes = (l, hd) => {
       live = l; head = hd;
       // an eject takes a spool out: the next start has it out too
       const spools = state.hubSpools.map((_, u) =>
         l.slice(u * 4, u * 4 + 4).reduce((m, x, c) => (x.loaded ? m | (1 << c) : m), 0));
-      if (l.length >= nUnits * 4 && spools.slice(0, nUnits).some((v, u) => v !== state.hubSpools[u])) {
+      if (l.length >= HUB_UNITS * 4 && spools.slice(0, HUB_UNITS).some((v, u) => v !== state.hubSpools[u])) {
         state.hubSpools = spools;
         save(h.printer, state);
       }

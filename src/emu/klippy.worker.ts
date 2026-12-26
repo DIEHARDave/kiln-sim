@@ -9,12 +9,12 @@
 import { KilnBoard } from './kilnboard.js';
 import { setupKlippyHost } from './klippyhost.js';
 import { C5World } from './world.js';
-import { Ad5xWorld, addAd5xWeight } from './ad5xworld.js';
+import { addAd5x } from './ad5xworld.js';
+import type { addAd5xIfs } from './ad5xifs.js';
 import { readDisk, writeDisk, type DiskFiles } from './disk';
 import { addPn532 } from './pn532.js';
 import { addBleScale } from './blescale.js';
 import { addLanetagHub } from './lanetag_hub.js';
-import { addAd5xIfs } from './ad5xifs.js';
 import { U1World, U1_HEAD_PATHS } from './u1world.js';
 import type { U1Tag } from '../peripherals';
 import { addVds } from './vds.js';
@@ -30,8 +30,7 @@ type TagImage = { uid: number[]; memory: Uint8Array };
 // card reader (a PN532 on /dev/ttyUSB0), plugged in or not, a tag on it;
 // a LaneTag Hub (on /dev/ttyACM0) with its IFS units: their spools, which
 // are powered
-// direct: the printer's own IFS on its port (the AD5X's, src/emu/ad5xifs.js), no hub
-export type HubSetup = { path: string; plugged: boolean; units: number; spools: number[]; powered: boolean[]; direct?: boolean };
+export type HubSetup = { path: string; plugged: boolean; units: number; spools: number[]; powered: boolean[] };
 export type HubLane = { lane: number; unit: number; present: boolean; loaded: boolean; tip: number; state: number; chan: number };
 // (bridge: a LaneTag Bridge, a PN532 with a scale: grams on it); a
 // Bluetooth scale near the printer (src/emu/blescale.js, read by LaneTag's
@@ -40,7 +39,10 @@ export type HubLane = { lane: number; unit: number; present: boolean; loaded: bo
 // FLSun's 4.9, which has no Bluetooth)
 export type BleSetup = { adapter: boolean; kernel: string; present: boolean; weight: number };
 export type VdsSetup = { path: string; socket: boolean; plugged: boolean; roomRh: number; rate: number; faults: string[] };
-export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean;
+// the AD5X's IFS: its cable, its power, its spools (bit n: channel n+1), its fault
+export type IfsSetup = { path: string; plugged: boolean; powered: boolean; spools: number; fault: string };
+export type IfsLane = { lane: number; present: boolean; loaded: boolean; ranOut: boolean; tip: number; state: number; chan: number };
+export type Peripherals = { cfg: string; reader?: { path: string; plugged: boolean; tag: TagImage | null; bridge?: boolean; weight?: number }; camera?: boolean; hub?: HubSetup; ifs?: IfsSetup; ble?: BleSetup; vds?: VdsSetup; hat?: boolean;
   // the V400's accelerometer board (an ADXL345 on USB, mcu/build.sh adxl) on the delta's effector
   adxl?: { delta: DeltaGeometry };
   // the U1's lanes ('out', 'in', 'loaded') and the tag on each spool (u1world.js, py/u1/host/spidev.py)
@@ -80,7 +82,13 @@ export type ToWorker =
   | { kind: 'u1-plate'; on: boolean }
   // a U1 lane's spool put in ('in'), taken out ('out') or run out ('end'); the tag on a lane's spool
   | { kind: 'u1-lane'; lane: number; state: string }
-  | { kind: 'u1-tag'; lane: number; tag: U1Tag | null };
+  | { kind: 'u1-tag'; lane: number; tag: U1Tag | null }
+  // the AD5X's IFS: its cable in or out, its power, what is wrong with it,
+  // a channel's spool
+  | { kind: 'ifs-plug'; on: boolean }
+  | { kind: 'ifs-power'; on: boolean }
+  | { kind: 'ifs-fault'; fault: string }
+  | { kind: 'ifs-spool'; lane: number; on: boolean };
 
 export type FromWorker =
   | { kind: 'stage'; text: string }
@@ -99,6 +107,8 @@ export type FromWorker =
   // the hub's lanes (twice a second while there is a hub) and the toolhead
   // sensor a load through it reaches
   | { kind: 'hub-lanes'; lanes: HubLane[]; head: boolean }
+  // the AD5X's IFS: its channels, and filament at the head's sensor (twice a second)
+  | { kind: 'ifs'; lanes: IfsLane[]; head: boolean }
   // the VDS's chambers (twice a second while there is one)
   | { kind: 'vds'; view: VdsView };
 
@@ -123,7 +133,7 @@ let reader: ReturnType<typeof addPn532> | null = null; // the card reader (Perip
 let readerLater: { plugged?: boolean; tag?: TagImage | null; grams?: number } = {}; // ... before it is there
 let bleScale: ReturnType<typeof addBleScale> | null = null; // the Bluetooth scale (Peripherals)
 let hub: ReturnType<typeof addLanetagHub> | null = null; // the LaneTag Hub (Peripherals)
-let ad5xCut: (() => void) | null = null; // the AD5X's cutter on its IFS's strand
+let ifs: ReturnType<typeof addAd5xIfs> | null = null; // the AD5X's IFS (Peripherals)
 let vds: ReturnType<typeof addVds> | null = null; // the Flashforge VDS dryer (Peripherals)
 let u1World: U1World | null = null; // the Snapmaker U1's world (its top cover)
 let hatLater: boolean | null = null; // the top cover, set before the world is up
@@ -225,19 +235,7 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   }
   const b = board;
   const hs = m.peripherals?.hub;
-  if (hs?.direct) {
-    // the AD5X's IFS: a strand at the head's filament sensor reads below
-    // 0.30 of full scale on the toolhead board's PA3 (ifs.cfg), none mid-scale
-    const eb = boards.find((x) => x.path === '/dev/kiln-ad5x-eboard')?.board;
-    const head = (present: boolean) => eb?.setAnalog(0, 3, present ? 13107 : 32768);
-    const ifs = addAd5xIfs(py.FS, hs.path, 44, { loaded: hs.spools[0], clock: () => b.parkTime() / 1e9, onHead: head });
-    ad5xCut = () => ifs.cut();
-    hub = ifs;
-    hub.setUnit(1, hs.powered[0] !== false);
-    head(false);
-    hub.plug(hs.plugged);
-    setInterval(() => post({ kind: 'hub-lanes', lanes: hub!.lanes(), head: hub!.head }), 500);
-  } else if (hs) {
+  if (hs) {
     // the hub's multiplexer is its firmware's (public/hub/, hub/build.sh)
     const wasm = await WebAssembly.compile(await (await fetch(new URL('/hub/lanetag-hub.wasm', m.origin))).arrayBuffer());
     // a strand reaching the toolhead trips the T1's runout switch (!PE7:
@@ -281,12 +279,13 @@ async function start(m: Extract<ToWorker, { kind: 'start' }>) {
   const eboard = boards.find((x) => x.path === '/dev/kiln-eboard')?.board;
   const heater = boards.find((x) => x.path === '/dev/kiln-heater')?.board;
   const world = eboard ? new C5World({ main: b, eboard, heater, forward: true }) : undefined;
-  // the AD5X: its X switch on the toolhead board, its bed weighing board
+  // the AD5X: its X switch and cutter on the toolhead board, its bed
+  // weighing board, its IFS
   const ad5xEboard = boards.find((x) => x.path === '/dev/kiln-ad5x-eboard')?.board;
-  const ad5x = ad5xEboard ? new Ad5xWorld({ main: b, eboard: ad5xEboard }) : undefined;
-  if (ad5x) addAd5xWeight(py.FS, '/dev/ad5x-weight', 43, () => ad5x.load());
-  // the cutter's blade through the IFS's strand
-  if (ad5x) ad5x.onCut = () => ad5xCut?.();
+  const ad5xAll = ad5xEboard ? addAd5x(py.FS, { main: b, eboard: ad5xEboard, ifs: m.peripherals?.ifs }) : undefined;
+  const ad5x = ad5xAll?.world;
+  const unit = ifs = ad5xAll?.ifs ?? null;
+  if (unit) setInterval(() => post({ kind: 'ifs', lanes: unit.lanes(), head: unit.head }), 500);
   // the Snapmaker U1: its docks, coils and feeders between the boards (u1world.js)
   const u1Heads = U1_HEAD_PATHS.map((p) => boards.find((x) => x.path === p)?.board);
   const u1 = u1Heads.every(Boolean) ? new U1World({ main: b, heads: u1Heads as KilnBoard[] }) : undefined;
@@ -478,6 +477,14 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     u1World?.setPlate(m.on);
   } else if (m.kind === 'vds-rate') {
     vds?.setRate(m.rate);
+  } else if (m.kind === 'ifs-plug') {
+    ifs?.plug(m.on);
+  } else if (m.kind === 'ifs-power') {
+    ifs?.setPower(m.on);
+  } else if (m.kind === 'ifs-fault') {
+    ifs?.setFault(m.fault);
+  } else if (m.kind === 'ifs-spool') {
+    ifs?.setSpool(m.lane, m.on);
   } else if (m.kind === 'camera') {
     cameraOn = m.on;
     writeFeatures();
