@@ -185,6 +185,10 @@ class _Charge:
             return 0.
         c, self.owed = self.owed, 0.
         return c
+    def waited(self, seconds):
+        # klippy waited for something a printer has at hand (a file on its
+        # disk): not its work
+        self.mark += seconds
     def ran(self, t):
         # the board ran (to printer time t): klippy's clock starts again
         self.mark = time.perf_counter()
@@ -514,11 +518,14 @@ def _wrap_load_file(printer):
     def _load_file(gcmd, filename, check_subdirs=False):
         name = filename.lstrip('/')
         path = os.path.join(vsd.sdcard_dirname, name)
+        start = time.perf_counter()
         try:
             if run_sync(js.kilnHost.fetchGcode(name, path)):
                 logging.info("kiln: %s from Moonraker", name)
         except Exception:
             logging.exception("kiln: fetching %s from Moonraker", name)
+        finally:
+            printer.get_reactor()._charge.waited(time.perf_counter() - start)
         return load(gcmd, filename, check_subdirs)
     vsd._load_file = _load_file
 
