@@ -1,7 +1,7 @@
 /*
  * Kiln simulator: the Sovol M1D's boards.
  *
- * Six boards on one CAN bus (1 Mbit/s), all running Klipper:
+ * Seven boards on one CAN bus (1 Mbit/s), all running Klipper:
  *   kiln-m1d-mcu     STM32F407: the USB-to-CAN bridge (Klipper's gs_usb on
  *                    the OTG FS core, the bus on CAN1 PB8/PB9), the Y
  *                    endstop and the light
@@ -15,6 +15,7 @@
  *                    switches, the auxiliary and exhaust fans
  *   kiln-m1d-feed    STM32F103: the filament feeder (channel selector, feed
  *                    motor, six filament switches and motion sensors)
+ *   kiln-m1d-chamber STM32F103: the optional chamber heater
  *
  * Klipper is built for a boot loader in front of it (8 KiB on the F103s,
  * 32 KiB on the F407s, Klipper's defaults). The loader isn't modeled: the
@@ -80,6 +81,7 @@
 #define M1D_WIRE_USB    1
 
 #define EV_POSITION     20      /* index the motor, value its position (float, mm) */
+#define EV_AIR          21      /* the chamber's air (float, C) */
 /* IN_VALUE units */
 #define IV_MOTOR        0       /* index a motor: move it by hand to value (float, mm) */
 #define IV_EDDY         1       /* the eddy coil's frequency (float, Hz) */
@@ -112,6 +114,8 @@ typedef struct {
     uint8_t heater, sensor;     /* heater NOPIN: a bare thermistor */
     const NtcDef *ntc;
     double power, c_block, c_sensor, g, loss;
+    double wall;                /* what the sensor's side loses to the room */
+    bool block;                 /* heater NOPIN: it sits on heater 0's block */
 } HeaterDef;
 
 typedef struct {
@@ -130,6 +134,7 @@ typedef struct {
     int nmotors, nheaters, nfans;
     bool usb;                   /* the USB-to-CAN bridge */
     bool eddy;                  /* the LDC1612 on I2C2 */
+    bool air;                   /* heater 0's sensor is in the chamber's air */
     uint8_t acc_cs, acc_clk, acc_mosi, acc_miso;    /* the LIS2DW */
 } M1dBoard;
 
@@ -199,6 +204,16 @@ static const MotorDef motors_feed[] = {
     { "feed", P('A', 8), P('A', 9), 0, P('A', 11), P('A', 12), 8.799, -FREE, FREE, 0.0 },
 };
 
+/* The chamber heater: its block is the heater in its duct (the outlet
+ * sensor sits there), what it warms the chamber's air (TH1), which loses
+ * heat through the walls. 60 C takes about ten minutes: a guess. */
+static const NtcDef ntc_chamber = { { 25, 50, 80 }, { 103000, 30000, 20500 }, 20000 };
+static const NtcDef ntc_outlet = { { 25, 150, 250 }, { 100000, 1641.9, 226.15 }, 20000 };
+static const HeaterDef heaters_chamber[] = {
+    { P('A', 0), P('A', 5), &ntc_chamber, 400.0, 300.0, 5000.0, 6.0, 0, .wall = 4.0 },
+    { NOPIN, P('A', 4), &ntc_outlet, .block = true },
+};
+
 #define F407 .cpu = "cortex-m4", .f4 = true, .hz = 168000000, .flash = 512 * KiB, .sram = 128 * KiB
 #define F103 .cpu = "cortex-m3", .hz = 72000000, .flash = 512 * KiB, .sram = 64 * KiB
 #define NO_ACC .acc_cs = NOPIN
@@ -233,6 +248,10 @@ static const M1dBoard board_nozzle = {
 static const M1dBoard board_feed = {
     .name = "feed", .desc = "Kiln simulator: Sovol M1D filament feeder (STM32F103)",
     F103, .motors = motors_feed, .nmotors = ARRAY_SIZE(motors_feed), NO_ACC,
+};
+static const M1dBoard board_chamber = {
+    .name = "chamb", .desc = "Kiln simulator: Sovol M1D chamber heater board (STM32F103)",
+    F103, .heaters = heaters_chamber, .nheaters = ARRAY_SIZE(heaters_chamber), .air = true, NO_ACC,
 };
 
 static const M1dBoard *board;
@@ -1526,6 +1545,12 @@ static void ntc_fit(HeaterState *h, const NtcDef *n)
     double l12 = l[0] - l[1], l13 = l[0] - l[2];
     double l312 = l3[0] - l3[1], l313 = l3[0] - l3[2];
     h->c[2] = (it12 - it13 * l12 / l13) / (l312 - l313 * l12 / l13);
+    if (h->c[2] <= 0) {         /* no such curve: Klipper takes a beta */
+        h->c[2] = 0;
+        h->c[1] = it13 / l13;
+        h->c[0] = it[0] - h->c[1] * l[0];
+        return;
+    }
     h->c[1] = (it12 - h->c[2] * l312) / l12;
     h->c[0] = it[0] - h->c[1] * l[0] - h->c[2] * l3[0];
 }
@@ -1562,16 +1587,34 @@ static void heaters_advance(void)
         const HeaterDef *d = &board->heaters[k];
         HeaterState *h = &heater[k];
         if (d->heater == NOPIN) {
-            h->block = h->temp = ambient;
+            h->block = h->temp = d->block ? heater[0].block : ambient;
             continue;
         }
         double p = pin_driven(d->heater) && pin_high(d->heater) ? d->power : 0.0;
         for (int i = 0; i < n; i++) {
             double flow = d->g * (h->block - h->temp);
             h->block += h1 * (p - flow - d->loss * (h->block - ambient)) / d->c_block;
-            h->temp += h1 * flow / d->c_sensor;
+            h->temp += h1 * (flow - d->wall * (h->temp - ambient)) / d->c_sensor;
         }
     }
+}
+
+/* The chamber's air, for the host to pass to the other boards. It cools
+ * with the board unplugged too. */
+static QEMUTimer *air_timer;
+
+static void air_publish(void *opaque)
+{
+    static float told = -1000;
+    heaters_advance();
+    float t = heater[0].temp;
+    if (fabsf(t - told) >= 0.1f) {
+        uint32_t v;
+        memcpy(&v, &t, 4);
+        kiln_event(EV_AIR, 0, 0, v);
+        told = t;
+    }
+    timer_mod(air_timer, now_ns() + NANOSECONDS_PER_SECOND);
 }
 
 static uint32_t analog_now(uint8_t pin)
@@ -2407,6 +2450,10 @@ static void m1d_init(MachineState *machine, const M1dBoard *b)
             gpio[PORT(d->heater)].quiet |= BIT_OF(d->heater);
         }
     }
+    if (b->air) {
+        air_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, air_publish, NULL);
+        timer_mod(air_timer, NANOSECONDS_PER_SECOND);
+    }
     for (int i = 0; i < b->nfans; i++) {
         const FanDef *d = &b->fans[i];
         gpio[PORT(d->pwm)].watched |= BIT_OF(d->pwm);
@@ -2480,3 +2527,4 @@ M1D_MACHINE(t0, "kiln-m1d-t0", "cortex-m3")
 M1D_MACHINE(flex, "kiln-m1d-flex", "cortex-m3")
 M1D_MACHINE(nozzle, "kiln-m1d-nozzle", "cortex-m3")
 M1D_MACHINE(feed, "kiln-m1d-feed", "cortex-m3")
+M1D_MACHINE(chamber, "kiln-m1d-chamber", "cortex-m3")

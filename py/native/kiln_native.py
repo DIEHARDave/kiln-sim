@@ -604,7 +604,7 @@ def main():
                     " the first board the main, the rest its heads")
     ap.add_argument('--m1d', action='store_true', help="the Sovol M1D's"
                     " world and CAN bus (kiln_m1d.py): boards mcu, main, t0,"
-                    " flex, nozzle, feed")
+                    " flex, nozzle, feed, chamber")
     ap.add_argument('--quantum', type=float, default=QUANTUM, help="seconds"
                     " the boards run between looks at each other")
     ap.add_argument('--control-port', type=int, help="the Peripherals"
@@ -649,7 +649,7 @@ def main():
         import kiln_m1d
         both = [b for b, _ in boards]
         host.link = kiln_m1d.CanLink(both, next(b for b in both if b.name == 'mcu'))
-        host.world = kiln_m1d.M1dWorld(both, args.keep)
+        host.world = kiln_m1d.M1dWorld(both, args.keep, host.link)
         sys.modules['can'] = kiln_m1d.can_module(host.link)
         if args.control_port:
             _control_server(args.control_port, host.world)

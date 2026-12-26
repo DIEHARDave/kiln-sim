@@ -1,6 +1,6 @@
 #!/bin/bash
 # Set up the emulated Sovol M1D (m1drun.sh) in DIR from a printer's backup:
-#  - fw: the six boards' firmware, built from the printer's own ~/klipper
+#  - fw: the seven boards' firmware, built from the printer's own ~/klipper
 #    (Sovol's fork) with the CAN ids printer.cfg names
 #  - run/root: the printer's files (/home/sovol, /usr/local/etc, its nginx
 #    site), klippy with the native chelper and this checkout's lockstep glue
@@ -92,6 +92,7 @@ build extruder_mcu 0x91 f1can
 build flexible_extruder_mcu 0x92 f1can
 build nozzle_heater_mcu 0x8b f1can
 build auxiliary_feed_mcu 0x88 f1can
+build chamber_hot_mcu 0x93 f1can
 
 if [ ! -x "$D/venv/bin/python" ]; then
     python3 -m venv "$D/venv"
