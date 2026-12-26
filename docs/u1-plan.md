@@ -65,14 +65,14 @@ firmware**. Each brings its own firmware for the five boards.
 | klippy | u1-klipper at the release tag (`py/u1/stage_u1.sh`) | the U1 image's (`py/u1/stage_u1_kiln.sh`) |
 | Config | `lava/printer.cfg` | the image's `/usr/share/kiln/klipper/snapmakeru1/`, its starting printer.cfg |
 | Board firmware | `public/fw/u1-main.bin`, `u1-head.bin` | the image's: `u1-kiln-main.bin`, `u1-kiln-head.bin` |
-| Spool tags | Snapmaker's reader | the same |
+| Spool tags | Snapmaker's reader | the same, or a plugin (LaneTag for Klipper) with that one off |
 | Screen | Snapmaker's `gui` (closed, aarch64; server/u1stock/) | Kiln OS's HelixScreen (`server/helix-vendored.sh <tree> u1`) |
 
 Parity with PAXX's Extended Firmware, the other modified firmware for this
-printer: it also reads OpenSpool NTAG215 tags, and lets another reader
-(LaneTag for Klipper) take over: a switch for the printer's own reader and
-an API to set a slot's spool (`filament_detect/set`). Kiln OS on the U1 has
-neither yet.
+printer: both let another reader (LaneTag for Klipper) take over, with a
+switch for the printer's own reader and an API to set a slot's spool
+(`filament_detect/set`). PAXX's own reader also reads OpenSpool NTAG215
+tags; on Kiln OS the plugin does.
 
 ## Steps
 
@@ -203,8 +203,7 @@ neither yet.
      tag (1024 bytes MIFARE Classic 1K, 540 NTAG215). Snapmaker's own tags
      are RSA-signed: only a dump of a genuine one passes on stock. The
      model's spools follow the lanes and take their tag's color;
-   - LaneTag for Klipper on Kiln OS: ready here, off (`U1_LANETAG`) until
-     Kiln OS lets another reader take over. The Peripherals card's Filament
+   - LaneTag for Klipper on Kiln OS. The Peripherals card's Filament
      Detection row picks the printer's reader or LaneTag for Klipper (the
      page reloads). `stage_u1_kiln.sh` puts lanetag-klipper (`LANETAG=`,
      default ~/workspace/lanetag-klipper) where Kiln OS keeps its plugins,

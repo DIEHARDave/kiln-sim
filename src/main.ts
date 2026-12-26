@@ -33,7 +33,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { U1_LANETAG, addonsCard, adxlSetup, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import { addonsCard, adxlSetup, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
@@ -1115,7 +1115,7 @@ if (periph) {
     setU1Lane: (lane, st) => { session?.setU1Lane(lane, st); void nativeSet({ lane, state: st }); },
     setU1Tag: (lane, tag) => { session?.setU1Tag(lane, tag); void nativeSet({ tagLane: lane, tag: nativeTag(tag) }); },
     u1Spools: (colors) => scene.setSpools(colors),
-    u1Lanetag: kilnOs && U1_LANETAG,
+    u1Lanetag: kilnOs,
     // Kiln OS serves the U1's case camera; stock's goes through Snapmaker's
     // unisrv (MQTT), not modeled
     u1Camera: kilnOs,
@@ -1231,7 +1231,7 @@ if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osB
       disk,
       bridge, // a real Moonraker and HelixScreen on this klippy (server/)
       // the accelerometer board: Klipper's resonance tools need numpy (Kiln's image has python-numpy)
-      packages: periph && adxlSetup(periph, profile.id) ? ['numpy'] : undefined,
+      packages: periph && adxlSetup(periph, profile.id) ? [...(board.packages ?? []), 'numpy'] : board.packages,
       printerName: `${boardProfile.name} (sim)`,
       peripherals: periph ? {
         cfg: peripheralsConfig(periph, profile.id),

@@ -10,9 +10,9 @@
 # (stage_u1.sh, which stages it as it stages Snapmaker's).
 #
 # And, into an image that lets another tag reader take over (an option to
-# turn fm175xx_reader off, filament_detect/set: none has yet), LaneTag for
-# Klipper (lanetag-klipper, LANETAG=<checkout>, default
-# ~/workspace/lanetag-klipper; src/peripherals.ts U1_LANETAG) where Kiln OS keeps its plugins, with this
+# turn fm175xx_reader off, filament_detect/set: kiln-os c82b9b6 and later),
+# LaneTag for Klipper (lanetag-klipper, LANETAG=<checkout>, default
+# ~/workspace/lanetag-klipper) where Kiln OS keeps its plugins, with this
 # simulator's entry point in klippy's extras (py/kiln_lanetag.py, its
 # snapmaker_u1 platform). It runs when the page's Peripherals card picks it
 # for Filament Detection: the card's kiln-sim-peripherals.cfg beside

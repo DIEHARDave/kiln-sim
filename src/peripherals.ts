@@ -168,12 +168,6 @@ export const TAGS: { id: string; label: string; spool?: Record<string, string | 
   { id: 'blank', label: 'Blank NTAG215 (for NFC_WRITE)' },
 ];
 
-// LaneTag for Klipper as the U1's tag reader on Kiln OS: it needs Kiln OS to
-// let another reader take over (fm175xx_reader off, filament_detect/set),
-// which the U1's Kiln OS doesn't have yet. stage_u1_kiln.sh stages the
-// plugin only into an image that has both
-export const U1_LANETAG = false;
-
 // The U1's spools: its RFID reader reads MIFARE Classic 1K tags (Snapmaker's
 // own, signed with Snapmaker's key: no tag made here passes that check, only
 // a dump of a real one); LaneTag for Klipper also NTAG215 with OpenSpool
@@ -317,7 +311,7 @@ export function peripheralsConfig(s: PeripheralState, printer: string): string {
   // the maker's own klippy: its printer.cfg has the cover's [purifier]
   // already. On Kiln OS (its printer.cfg includes this file,
   // py/u1/stage_u1_kiln.sh), Filament Detection "LaneTag for Klipper"
-  if (HAT_PRINTERS.includes(printer)) return [...(!U1_LANETAG || s.u1Detect !== 'lanetag' ? [] : [
+  if (HAT_PRINTERS.includes(printer)) return [...(s.u1Detect !== 'lanetag' ? [] : [
     '# The page\'s Peripherals card: Filament Detection "LaneTag for Klipper"',
     '# the printer\'s own reader off',
     '[fm175xx_reader]',
