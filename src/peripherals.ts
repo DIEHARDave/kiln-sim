@@ -102,8 +102,9 @@ export const USB_PRINTERS = ['flsunt1', 'flsunv400'];
 // (/dev/ttyS3, the UART its stock screen drives it on); elsewhere a USB to
 // RS-485 adapter (a CH340: /dev/ttyUSB*, after the card reader's PN532 adapter)
 export const VDS_PRINTERS = ['creator5pro', 'ad5x', 'flsunt1', 'flsunv400', 'u1'];
-// Flashforge's own printers: the VDS is an official peripheral there, a third-party one elsewhere
-const VDS_OFFICIAL = ['creator5pro', 'ad5x'];
+// the VDS is official only where the printer has its socket (the Creator 5);
+// on a USB to RS-485 adapter it is a third-party peripheral, the AD5X's too
+const VDS_OFFICIAL = ['creator5pro'];
 export function vdsPath(s: PeripheralState, printer: string): string {
   return printer === 'creator5pro' ? '/dev/ttyS3' : s.reader && !s.bridge ? '/dev/ttyUSB1' : '/dev/ttyUSB0';
 }
@@ -463,10 +464,10 @@ export interface PeripheralsView {
 
 /**
  * The Peripherals cards: `card` has the printer maker's own parts (official:
- * cameras, the U1's top cover and feeders, the AD5X's IFS, the VDS on Flashforge's, the level
+ * cameras, the U1's top cover and feeders, the AD5X's IFS, the VDS in the Creator 5's socket, the level
  * switch, the U1's Filament Detection), `third` LaneTag's devices and what
  * maps to them (card readers, the Bridge's and Bluetooth scales, the LaneTag
- * Hub) and other makers' parts (a VDS on a non-Flashforge printer).
+ * Hub) and parts on adapters (a VDS on USB to RS-485).
  * Without `third` all rows go to `card`
  */
 export function peripheralsCard(card: Card, state: PeripheralState, h: PeripheralsHooks, third: Card | null = null): PeripheralsView {
