@@ -23,7 +23,7 @@ def load_config(config):
     if path not in sys.path:
         sys.path.insert(0, path)
     # Klipper keeps modules over a RESTART: the package anew each time (as
-    # the plugin's own entry point does), patched before it runs
+    # the plugin's own entry point does); its modules get the shims as they load
     for name in list(sys.modules):
         if name == 'ffvds' or name.startswith('ffvds.'):
             del sys.modules[name]
@@ -33,8 +33,5 @@ def load_config(config):
             importlib.import_module(info.name)
         except Exception as exc:
             logging.info('ff_vds (sim): %s not loaded: %s', info.name, exc)
-    for name, module in list(sys.modules.items()):
-        if module is not None and (name == 'ffvds' or name.startswith('ffvds.')):
-            kiln_shims.patch(module)
     from ffvds import vds
     return vds.load_config(config, 'kiln')

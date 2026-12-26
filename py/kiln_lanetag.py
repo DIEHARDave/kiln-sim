@@ -41,7 +41,7 @@ def load_config(config, platform='kiln', plugin=PLUGIN, entry=None):
     if path not in sys.path:
         sys.path.insert(0, path)
     # Klipper keeps modules over a RESTART: the package anew each time (as
-    # the plugin's own entry point does), patched before it runs
+    # the plugin's own entry point does); its modules get the shims as they load
     for name in list(sys.modules):
         if name == 'lanetag' or name.startswith('lanetag.'):
             del sys.modules[name]
@@ -51,9 +51,6 @@ def load_config(config, platform='kiln', plugin=PLUGIN, entry=None):
             importlib.import_module(info.name)
         except Exception as exc:
             logging.info('lanetag_klipper (sim): %s not loaded: %s', info.name, exc)
-    for name, module in list(sys.modules.items()):
-        if module is not None and (name == 'lanetag' or name.startswith('lanetag.')):
-            kiln_shims.patch(module)
     # its Bluetooth scale on the page's scale, not BlueZ (py/kiln_ble.py),
     # where the printer has one here
     try:

@@ -23,7 +23,8 @@ const QUANTUM = 0.002;
  * @param {{ board: import('./kilnboard.js').KilnBoard | import('./wasmboard.js').WasmBoard, path: string }[]} [o.boards]  several, each
  *   on its device (the printer's MCUs); they run in lockstep together, a quantum at a time
  * @param {Record<string, Uint8Array>} o.files  path -> contents: the klippy tree under /klippy,
- *   /klippy/chelper/c_helper.so, /home/pyodide/greenlet.py, /home/pyodide/kiln_lockstep.py, the config
+ *   /klippy/chelper/c_helper.so, /home/pyodide/greenlet.py, /home/pyodide/kiln_lockstep.py and
+ *   kiln_shims.py, the config
  * @param {(s: string) => void} [o.onResponse]  klippy's G-code responses
  * @param {(status: Record<string, Record<string, unknown>>) => void} [o.onStatus]  klippy's objects'
  *   status, every 0.25 s of printer time (kiln_lockstep.py)

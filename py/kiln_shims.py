@@ -4,7 +4,7 @@
 #
 #  - threads run as reactor callbacks: Pyodide has no threads, and
 #    klippy's reactor runs them like long G-code commands, each wait a
-#    reactor.pause;
+#    reactor.pause (so does taking a lock another one holds);
 #  - the clock is klippy's (the emulated printer's), so timeouts pass in
 #    printer time as everything else does;
 #  - select() on a port and a queue's get() wait by pausing the reactor
@@ -15,19 +15,21 @@
 #  - urllib reaches the Moonraker the page runs on (server/), through the
 #    page's server (/moonraker/), with the worker's fetch.
 #
-# A module gets these in place of its own time, threading, queue, select,
-# termios and fcntl (patch()); add-ons that klippy loads as extras (AFC, ifs.py)
-# get them as they are imported (install(), from py/kiln_lockstep.py).
+# The add-ons' modules (PATCHED: AFC, ifs.py, ..., the plugins' packages)
+# get these in place of time, threading, queue, select, termios and fcntl whenever they import
+# them, by "import" or "from ... import", at their top or in a function
+# (install(), from py/kiln_lockstep.py). Klipper's and Kiln's other modules
+# stay as they are.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import collections, importlib.abc, io, logging, os, sys, types
-import queue as _queue
+import builtins, importlib.abc, importlib.util, io, logging, os, sys, types
 import select as _select
 import threading as _threading
 import time as _time
 import urllib.error, urllib.parse, urllib.request
 
 import js
+from greenlet import getcurrent
 from pyodide.ffi import run_sync, to_js
 
 _reactor = [None]
@@ -75,19 +77,76 @@ time_mod = _module('time', _time, monotonic=_now, sleep=_sleep)
 
 # threading ------------------------------------------------------------
 
+# Every "thread" is a greenlet of the reactor's, and only a pause lets
+# another one run: between pauses nothing else changes these.
+
+LOCK_STEP = 0.005  # how often a waiting acquire() looks again (s)
+
+
 class Lock(object):
     def __init__(self):
         self._held = False
-    def acquire(self, blocking=True, timeout=-1):
+    def _take(self):
+        if self._held:
+            return False
         self._held = True
         return True
+    def acquire(self, blocking=True, timeout=-1):
+        if not blocking and timeout != -1:
+            raise ValueError("can't specify a timeout for a non-blocking call")
+        if timeout < 0 and timeout != -1:
+            raise ValueError('timeout value must be a non-negative number')
+        if self._take():
+            return True
+        if not blocking:
+            return False
+        return _wait(self._take, None if timeout == -1 else timeout, LOCK_STEP)
     def release(self):
+        if not self._held:
+            raise RuntimeError('release unlocked lock')
         self._held = False
     def locked(self):
         return self._held
-    __enter__ = acquire
+    def __enter__(self):
+        return self.acquire()
     def __exit__(self, *exc):
         self.release()
+    # what a Condition asks of its lock
+    def _is_owned(self):
+        return self._held
+    def _release_save(self):
+        self.release()
+    def _acquire_restore(self, saved):
+        self.acquire()
+
+
+class RLock(Lock):
+    """Its owner may take it again"""
+    def __init__(self):
+        self._owner, self._count = None, 0
+    def _take(self):
+        me = getcurrent()
+        if self._owner is not None and self._owner is not me:
+            return False
+        self._owner = me
+        self._count += 1
+        return True
+    def release(self):
+        if not self._is_owned():
+            raise RuntimeError('cannot release un-acquired lock')
+        self._count -= 1
+        if not self._count:
+            self._owner = None
+    def locked(self):
+        return self._owner is not None
+    def _is_owned(self):
+        return self._owner is getcurrent()
+    def _release_save(self):
+        saved, self._count, self._owner = self._count, 0, None
+        return saved
+    def _acquire_restore(self, saved):
+        self.acquire()
+        self._count = saved
 
 
 class Event(object):
@@ -106,86 +165,185 @@ class Event(object):
 
 class Condition(object):
     def __init__(self, lock=None):
-        self._lock = lock or Lock()
-        self._gen = 0
-    def acquire(self, *a, **k):
-        return self._lock.acquire()
-    def release(self):
-        self._lock.release()
-    __enter__ = acquire
+        self._lock = lock if lock is not None else RLock()
+        self._waiters = []
+        self.acquire, self.release = self._lock.acquire, self._lock.release
+    def __enter__(self):
+        return self._lock.__enter__()
     def __exit__(self, *exc):
         self.release()
+    def _check(self):
+        if not self._lock._is_owned():
+            raise RuntimeError('cannot wait on or notify an un-acquired lock')
     def wait(self, timeout=None):
-        gen = self._gen
-        return _wait(lambda: self._gen != gen, timeout)
+        self._check()
+        me = [False]
+        self._waiters.append(me)
+        saved = self._lock._release_save()
+        try:
+            return _wait(lambda: me[0], timeout)
+        finally:
+            if me in self._waiters:
+                self._waiters = [w for w in self._waiters if w is not me]
+            self._lock._acquire_restore(saved)
     def wait_for(self, predicate, timeout=None):
-        return _wait(predicate, timeout)
+        end = None if timeout is None else _now() + timeout
+        result = predicate()
+        while not result:
+            left = None if end is None else end - _now()
+            if left is not None and left <= 0:
+                break
+            self.wait(left)
+            result = predicate()
+        return result
     def notify(self, n=1):
-        self._gen += 1
+        self._check()
+        for w in self._waiters[:n]:
+            w[0] = True
+        del self._waiters[:n]
     def notify_all(self):
-        self._gen += 1
+        self.notify(len(self._waiters))
     notifyAll = notify_all
 
 
+class Semaphore(object):
+    def __init__(self, value=1):
+        if value < 0:
+            raise ValueError('semaphore initial value must be >= 0')
+        self._value = value
+    def _take(self):
+        if not self._value:
+            return False
+        self._value -= 1
+        return True
+    def acquire(self, blocking=True, timeout=None):
+        if not blocking and timeout is not None:
+            raise ValueError("can't specify timeout for non-blocking acquire")
+        if self._take():
+            return True
+        return blocking and _wait(self._take, timeout, LOCK_STEP)
+    def __enter__(self):
+        return self.acquire()
+    def release(self, n=1):
+        self._value += n
+    def __exit__(self, *exc):
+        self.release()
+
+
+class BoundedSemaphore(Semaphore):
+    def __init__(self, value=1):
+        Semaphore.__init__(self, value)
+        self._initial = value
+    def release(self, n=1):
+        if self._value + n > self._initial:
+            raise ValueError('Semaphore released too many times')
+        self._value += n
+
+
+_running = {}  # the threads that run: their greenlet -> Thread
+
+
 class Thread(object):
+    _count = 0
     def __init__(self, group=None, target=None, name=None, args=(), kwargs=None,
                  daemon=None):
         self._target, self._args, self._kwargs = target, args, kwargs or {}
-        self.name = name or 'Thread'
+        if name is None:
+            Thread._count += 1
+            name = 'Thread-%d' % Thread._count
+        self.name = str(name)
         self.daemon = bool(daemon)
+        self.ident = self.native_id = None
         self._started = self._done = False
     def start(self):
+        if self._started:
+            raise RuntimeError('threads can only be started once')
         self._started = True
         _reactor[0].register_callback(self._run)
     def _run(self, eventtime):
+        me = getcurrent()
+        self.ident = self.native_id = id(me)
+        _running[me] = self
         try:
             self.run()
+        except SystemExit:
+            pass
         except Exception:
             logging.exception('kiln-sim: thread %s failed', self.name)
         finally:
+            del _running[me]
             self._done = True
     def run(self):
         if self._target is not None:
             self._target(*self._args, **self._kwargs)
     def join(self, timeout=None):
-        if self._started:
-            _wait(lambda: self._done, timeout)
+        if not self._started:
+            raise RuntimeError('cannot join thread before it is started')
+        if _running.get(getcurrent()) is self:
+            raise RuntimeError('cannot join current thread')
+        _wait(lambda: self._done, None if timeout is None else max(0., timeout))
     def is_alive(self):
         return self._started and not self._done
 
 
-threading_mod = _module('threading', _threading, Lock=Lock, RLock=Lock,
-                        Event=Event, Condition=Condition, Thread=Thread)
+class Timer(Thread):
+    def __init__(self, interval, function, args=None, kwargs=None):
+        Thread.__init__(self)
+        self.interval, self.function = interval, function
+        self.args, self.kwargs = args or [], kwargs or {}
+        self.finished = Event()
+    def cancel(self):
+        self.finished.set()
+    def run(self):
+        if not self.finished.wait(self.interval):
+            self.function(*self.args, **self.kwargs)
+        self.finished.set()
 
 
-# queue: a thread's get() waits by pausing the reactor -------------------
-
-class Queue(object):
-    def __init__(self, maxsize=0):
-        self._items = collections.deque()
-    def qsize(self):
-        return len(self._items)
-    def empty(self):
-        return not self._items
-    def full(self):
-        return False
-    def put(self, item, block=True, timeout=None):
-        self._items.append(item)
-    def put_nowait(self, item):
-        self._items.append(item)
-    def get(self, block=True, timeout=None):
-        if not self._items and (not block or not _wait(lambda: bool(self._items), timeout)):
-            raise _queue.Empty
-        return self._items.popleft()
-    def get_nowait(self):
-        return self.get(False)
-    def task_done(self):
-        pass
-    def join(self):
-        _wait(lambda: not self._items, None)
+def current_thread():
+    """The Thread running; the reactor's own code: Python's main thread"""
+    return _running.get(getcurrent()) or _threading.main_thread()
 
 
-queue_mod = _module('queue', _queue, Queue=Queue, SimpleQueue=Queue)
+def get_ident():
+    return current_thread().ident
+
+
+threading_mod = _module(
+    'threading', _threading, Lock=Lock, RLock=RLock, Event=Event,
+    Condition=Condition, Semaphore=Semaphore, BoundedSemaphore=BoundedSemaphore,
+    Thread=Thread, Timer=Timer, current_thread=current_thread,
+    currentThread=current_thread, get_ident=get_ident)
+
+
+# The add-ons' imports ---------------------------------------------------
+
+SHIMS = {'time': time_mod, 'threading': threading_mod}
+
+
+def _import(name, globals=None, locals=None, fromlist=(), level=0):
+    if not level and name in SHIMS:
+        return SHIMS[name]
+    return builtins.__import__(name, globals, locals, fromlist, level)
+
+
+# a module's builtins, with that import: Python takes them from the
+# module's own globals, for all its code
+_BUILTINS = dict(builtins.__dict__, __import__=_import)
+
+
+# queue: Python's own, on these locks -------------------------------------
+
+def _queue_module():
+    m = types.ModuleType('queue')
+    m.__builtins__ = _BUILTINS
+    exec(importlib.util.find_spec('queue').loader.get_code('queue'), m.__dict__)
+    # (the one in C waits on a lock of its own)
+    m.SimpleQueue = m._PySimpleQueue
+    return m
+
+
+queue_mod = _queue_module()
 
 
 # select ---------------------------------------------------------------
@@ -294,6 +452,7 @@ def urlopen(req, data=None, timeout=10., **kw):
     # a body without a type is a form, as urllib's HTTP handler sends it
     if body is not None and not any(k.lower() == 'content-type' for k in headers):
         headers['Content-Type'] = 'application/x-www-form-urlencoded'
+    began = _time.perf_counter()
     try:
         r = run_sync(js.kilnHost.httpFetch(
             target, req.get_method(), to_js(headers, dict_converter=js.Object.fromEntries),
@@ -301,36 +460,26 @@ def urlopen(req, data=None, timeout=10., **kw):
             int((timeout or 10.) * 1000)))
     except Exception as exc:
         raise urllib.error.URLError(str(exc))
+    finally:
+        # (a thread's wait on the printer, not klippy's work)
+        charge = getattr(_reactor[0], '_charge', None)
+        if charge is not None:
+            charge.waited(_time.perf_counter() - began)
     out = bytes(r.body.to_py())
     if r.status >= 400:
         raise urllib.error.HTTPError(url, r.status, 'HTTP %d' % r.status, {}, io.BytesIO(out))
     return _Response(url, r.status, out)
 
 
-urllib.request.urlopen = urlopen
+# Putting them in ---------------------------------------------------------
 
-
-# Patching ------------------------------------------------------------
-
-SHIMS = {'time': time_mod, 'threading': threading_mod, 'select': select_mod,
-         'termios': termios_mod, 'fcntl': fcntl_mod, 'queue': queue_mod}
+SHIMS.update(select=select_mod, termios=termios_mod, fcntl=fcntl_mod, queue=queue_mod)
 
 
 def attach(reactor):
     """klippy's reactor (a new one at each RESTART): the clock and threads'"""
     _reactor[0] = reactor
-
-
-def patch(module):
-    for attr, shim in SHIMS.items():
-        if attr in module.__dict__ and isinstance(module.__dict__[attr], types.ModuleType):
-            module.__dict__[attr] = shim
-    # "from queue import Queue" and "from urllib.request import urlopen"
-    # keep what they found
-    if module.__dict__.get('Queue') is _queue.Queue:
-        module.__dict__['Queue'] = Queue
-    if module.__dict__.get('urlopen') is not None and module.__dict__['urlopen'] is not urlopen:
-        module.__dict__['urlopen'] = urlopen
+    _running.clear()
 
 
 # klippy's extras that get the shims as they load: AFC (AFC*.py), the IFS
@@ -338,8 +487,9 @@ def patch(module):
 # OS's speaker (ad5x_sound.py: its player thread, below) and the U1's RFID
 # reader (fm175xx_reader.py: its __bg_thread polls the chips, py/u1/host/
 # spidev.py, as a reactor greenlet); and Klipper's input shaper
-# calculation (shaper_calibrate.py: its work in a child process, below)
-PATCHED = ('extras.AFC', 'extras.ifs', 'extras.hub_lanes', 'extras.lanetag_hub',
+# calculation (shaper_calibrate.py: its work in a child process, below);
+# and the plugins' packages (py/kiln_lanetag.py, py/kiln_ffvds.py)
+PATCHED = ('lanetag', 'ffvds', 'extras.AFC', 'extras.ifs', 'extras.hub_lanes', 'extras.lanetag_hub',
            'extras.ad5x_sound', 'extras.fm175xx_reader', 'extras.shaper_calibrate')
 
 
@@ -388,14 +538,17 @@ def _wanted(name):
 class _Loader(importlib.abc.Loader):
     def __init__(self, loader):
         self._loader = loader
+    def __getattr__(self, name):
+        return getattr(self._loader, name)
     def create_module(self, spec):
         return self._loader.create_module(spec)
     def exec_module(self, module):
+        module.__builtins__ = _BUILTINS
         self._loader.exec_module(module)
-        patch(module)
         _special(module)
-        logging.info('kiln-sim: %s runs with the simulator\'s threads and clock',
-                     module.__name__)
+        if module.__name__ in PATCHED:
+            logging.info('kiln-sim: %s runs with the simulator\'s threads and clock',
+                         module.__name__)
 
 
 class _Finder(importlib.abc.MetaPathFinder):
@@ -407,7 +560,7 @@ class _Finder(importlib.abc.MetaPathFinder):
                 continue
             spec = finder.find_spec(name, path, target)
             if spec is not None:
-                if spec.loader is not None and hasattr(spec.loader, 'exec_module'):
+                if hasattr(spec.loader, 'exec_module'):
                     spec.loader = _Loader(spec.loader)
                 return spec
         return None
@@ -415,8 +568,10 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 def install():
     """Once, before klippy loads its extras"""
+    if any(isinstance(f, _Finder) for f in sys.meta_path):
+        return
     # termios/fcntl may be missing in Pyodide: imports find these
     for name in ('termios', 'fcntl'):
         sys.modules.setdefault(name, SHIMS[name])
-    if not any(isinstance(f, _Finder) for f in sys.meta_path):
-        sys.meta_path.insert(0, _Finder())
+    urllib.request.urlopen = urlopen
+    sys.meta_path.insert(0, _Finder())
