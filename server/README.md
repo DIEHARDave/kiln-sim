@@ -251,5 +251,5 @@ containers only (by compose project).
   a `.local` or `.lan` name. For another name set `KS_HOSTS` (comma-separated)
   for both `docker compose` and `npm run dev`.
 
-`python3 -m unittest discover server` tests `limits.py`, `bridge.py` and
+`npm run test:py` (`python3 -m unittest discover server`) tests `limits.py`, `bridge.py` and
 `origins.py` (the bridge's need `tornado`).

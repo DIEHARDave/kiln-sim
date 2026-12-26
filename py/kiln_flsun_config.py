@@ -17,7 +17,8 @@
 #    [t1_box_light] (a Linux GPIO; F106 is a macro here) and the host's
 #    temperature sensor;
 #  - t1_power_loss.py (older trees) and ad5x_resume.py write their
-#    state in place, not in a thread;
+#    state in place, not in a thread, and ad5x_sound.py starts none
+#    (kiln_threads.py);
 #  - a real printer's own saved sections, when there is a file of them:
 #    $KILN_SIM_LOCAL/<t1|v400>-autosave.cfg (default ~/workspace/kiln-sim-
 #    local), its "#*# [section]" lines as that printer's printer.cfg has
@@ -39,6 +40,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+import kiln_threads
 
 KILN, OUT = sys.argv[1], sys.argv[2]
 K = os.path.join(KILN, 'klipper')
@@ -158,27 +161,9 @@ for src in (glob.glob(os.path.join(K, 'common', 'extras', '*.py'))
         old = 'threading.Thread(target=write_out, daemon=True).start()'
         assert text.count(old) == 1, 't1_power_loss: its write changed'
         text = text.replace(old, 'write_out()  # simulator: no threads')
-    if os.path.basename(src) == 'ad5x_resume.py':
-        # Kiln's resume state (the FLSuns' power-loss recovery): written
-        # by a thread of its own on the printer (StateWriter); here, at
-        # once, the same temporary file and rename
-        old = '''            if self.thread is None:
-                self.thread = threading.Thread(
-                    target=self._run, name="ad5x_resume-writer")
-                self.thread.daemon = True
-                self.thread.start()
-            self.cond.notify_all()
-'''
-        assert text.count(old) == 1, 'ad5x_resume: its writer changed'
-        text = text.replace(old, '''            self.waiting = None
-            epoch = self.epoch
-        # simulator: no threads, the write here and now
-        try:
-            self._write_one(epoch, st)
-        except Exception as e:
-            self._report(logging.ERROR, "writer: %s: %s",
-                         type(e).__name__, e)
-''')
+    # Kiln's resume state (the FLSuns' power-loss recovery) is written, and
+    # removed, by a thread of its own on the printer; here at once
+    text = kiln_threads.without(os.path.basename(src), text)
     open(os.path.join(D, 'extras', os.path.basename(src)), 'w').write(text)
 
 for short, p in PRINTERS.items():
