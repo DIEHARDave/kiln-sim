@@ -54,6 +54,11 @@ else
     put "$T" /sim/moonraker
     rm -f "$T"
     put "$HERE/oem/sim/moonraker-bridge.py" /sim/moonraker-bridge.py
+    # an update clears the overlay and the flag that turns it on
+    put /dev/null /.debug
+    for d in /overlay /overlay/upper /overlay/work /overlay/upper/etc /overlay/upper/etc/init.d; do
+        debugfs -w -R "mkdir $d" "$OEM" >/dev/null 2>&1 || true
+    done
     SITE=/overlay/upper/usr/lib/python3.11/site-packages
     if [ -n "$U1S_KLIPPY" ]; then
         put "$HERE/klippy/S60klipper" /overlay/upper/etc/init.d/S60klipper
