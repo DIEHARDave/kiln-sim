@@ -5,7 +5,8 @@
 # and passes touches to it (/screen/touch: QMP input-send-event). Snapmaker's
 # gui reads the touch values as pixels (the real panel's chsc6x reports
 # pixels), so touches go in as pixels, not the 0-32767 QEMU scales to.
-# usage: screen.py <qmp socket> [port]
+# HelixScreen (Kiln OS) goes by the panel's own range: --scale.
+# usage: screen.py <qmp socket> [port] [--scale]
 import json
 import os
 import socket
@@ -15,6 +16,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+SCALE = '--scale' in sys.argv
+if SCALE:
+    sys.argv.remove('--scale')
 QMP = sys.argv[1]
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 7480
 W, H = 480, 320
@@ -150,6 +154,8 @@ pressed = {'t': 0.0}
 def touch(kind, x, y):
     x = max(0, min(W - 1, int(x)))
     y = max(0, min(H - 1, int(y)))
+    if SCALE:
+        x, y = x * 32767 // (W - 1), y * 32767 // (H - 1)
     if kind == 'down':
         pressed['t'] = time.monotonic()
     else:

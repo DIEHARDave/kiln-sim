@@ -69,6 +69,13 @@ else
         put "$HERE/klippy/sitecustomize.py" $SITE/sitecustomize.py
         put "$HERE/../../py/u1/host/spidev.py" /sim/py/spidev.py
         put "$HERE/../../py/u1/host/gpiod.py" /sim/py/gpiod.py
+        # the spools' tags, from the Peripherals card's controls on the host
+        put "$HERE/klippy/js.py" /sim/py/js.py
+        T="$(mktemp)"
+        [ -z "$CONTROL_PORT" ] || echo "http://10.0.2.2:$CONTROL_PORT" > "$T"
+        chmod 644 "$T"      # Kiln's klippy is not root
+        put "$T" /sim/controls
+        rm -f "$T"
     else
         put "$HERE/S60klipper" /overlay/upper/etc/init.d/S60klipper
         put "$HERE/S61moonraker" /overlay/upper/etc/init.d/S61moonraker
@@ -92,6 +99,19 @@ APPEND="$APPEND video=Virtual-1:480x320 net.ifnames=0 initcall_blacklist=rockchi
 rm -f qmp.sock screen-qmp.sock serial.sock
 FWD=hostfwd=tcp:127.0.0.1:${U1S_SSH:-7422}-:22
 EXTRA=()
+# a USB stick in the printer's port: an image file
+[ -z "$U1S_USB$U1S_BOARDS" ] || EXTRA+=(-device qemu-xhci,id=usb)
+[ -z "$U1S_USB" ] || EXTRA+=(-drive "if=none,id=stick,file=$U1S_USB,format=raw"
+    -device usb-storage,bus=usb.0,port=3,drive=stick)
+# U1S_BOARDS=<dir of mcu/usbboards.py>: the MCU boards on USB, the heads on a
+# hub's ports 1-4 as in the printer (needs QEMU's usb-redir)
+if [ -n "$U1S_BOARDS" ]; then
+    EXTRA+=(-device usb-hub,bus=usb.0,port=1)
+    for b in main:2 e0:1.3 e1:1.4 e2:1.2 e3:1.1; do
+        EXTRA+=(-chardev "socket,id=usb-${b%:*},path=$U1S_BOARDS/usb-${b%:*}.sock,reconnect-ms=1000"
+                -device "usb-redir,bus=usb.0,port=${b#*:},chardev=usb-${b%:*}")
+    done
+fi
 SMP=${U1S_SMP:-2}
 if [ -n "$U1S_KLIPPY" ]; then
     # klippy's turn too: the RK3562's four cores

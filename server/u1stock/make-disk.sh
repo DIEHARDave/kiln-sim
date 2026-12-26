@@ -24,7 +24,8 @@ if [ -n "$U1S_KLIPPY" ]; then
     install -m 755 "$HERE/klippy/S60klipper" "$T/oem/overlay/upper/etc/init.d/"
     mkdir -p "$T/oem/overlay/upper/$SITE" "$T/oem/sim/py"
     cp "$HERE/klippy/sitecustomize.py" "$T/oem/overlay/upper/$SITE/"
-    cp "$HERE/../../py/u1/host/spidev.py" "$HERE/../../py/u1/host/gpiod.py" "$T/oem/sim/py/"
+    cp "$HERE/../../py/u1/host/spidev.py" "$HERE/../../py/u1/host/gpiod.py" "$HERE/klippy/js.py" "$T/oem/sim/py/"
+    [ -z "$CONTROL_PORT" ] || echo "http://10.0.2.2:$CONTROL_PORT" > "$T/oem/sim/controls"
 else
     install -m 755 "$HERE/S60klipper" "$HERE/S61moonraker" "$T/oem/overlay/upper/etc/init.d/"
 fi

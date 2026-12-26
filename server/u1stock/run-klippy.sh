@@ -29,7 +29,7 @@ FW=${FW:-$SIM/public/fw}
 export U1S_DIR=${U1S_DIR:-/data/dev/u1-vmk}
 export U1S_MR_PORT=${U1S_MR_PORT:-7525}
 export U1S_SSH=${U1S_SSH:-7423}
-export U1S_KLIPPY=1
+export U1S_KLIPPY=1 CONTROL_PORT
 # Emulated, the SoC is about 5 times slower than the RK3562: the whole
 # printer runs at 1/5 of wall time (run.sh, U1S_TIMESCALE), and so the
 # host is as fast as the real one for klippy.  1 = wall time.
@@ -55,10 +55,15 @@ board() {   # name machine kernel [env...]
     local n=$1 m=$2 k=$3
     shift 3
     env "$@" KILN_BRIDGE="$R/$n.kb" "$Q" -M "$m" -kernel "$k" "${QA[@]}" \
-        -chardev "socket,id=kiln,path=$R/$n.kiln,server=on,wait=off" -D "$R/$n.log" \
+        -chardev "socket,id=kiln,path=$R/$n.kiln,server=on,wait=on" -D "$R/$n.log" \
         </dev/null >"$R/$n.out" 2>&1 &
     PIDS+=($!)
 }
+# the relay first, and each board waits for it: the main board says where
+# the filament is as it starts (peripherals.json), and says it once
+python3 "$SIM/server/u1/relay.py" --lava-io "$R/lava_io.sock" "$R/main.kiln" \
+    "$R/e0.kiln" "$R/e1.kiln" "$R/e2.kiln" "$R/e3.kiln" </dev/null >"$R/relay.log" 2>&1 &
+PIDS+=($!)
 board main kiln-u1-main "$FW/u1-main.bin"
 for u in 0 1 2 3; do
     board "e$u" kiln-u1-head "$FW/u1-head.bin" KILN_U1_UNIT=$u
@@ -66,8 +71,5 @@ done
 for n in main e0 e1 e2 e3; do
     for i in $(seq 100); do [ -S "$R/$n.kiln" ] && break; sleep 0.05; done
 done
-python3 "$SIM/server/u1/relay.py" --lava-io "$R/lava_io.sock" "$R/main.kiln" \
-    "$R/e0.kiln" "$R/e1.kiln" "$R/e2.kiln" "$R/e3.kiln" </dev/null >"$R/relay.log" 2>&1 &
-PIDS+=($!)
 echo "boards, link, relay: ${PIDS[*]} ($R)"
 "$HERE/run.sh"

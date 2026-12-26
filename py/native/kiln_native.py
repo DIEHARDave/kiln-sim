@@ -410,6 +410,12 @@ class U1Controls:
         at = (16 if t.kind == 'm1' else 4) * block
         t.memory[at:at + len(data)] = list(data)
 
+    def tag_images(self):
+        # the tags whole, for the chip model of a klippy in a VM
+        with self.lock:
+            return [t and {'id': t.id, 'kind': t.kind, 'uid': list(t.uid),
+                           'memory': list(t.memory)} for t in self.tags]
+
     # the page's Peripherals card --------------------------------------
     def load(self):
         # the state the page last gave (kept in self.keep), before the
@@ -504,7 +510,9 @@ def _control_server(port, controls):
         def do_GET(self):
             if self.path.rstrip('/') in ('', '/state'):
                 return self._reply(200, controls.state())
-            self._reply(404, {'error': 'GET /state'})
+            if self.path == '/tags':
+                return self._reply(200, controls.tag_images())
+            self._reply(404, {'error': 'GET /state or /tags'})
 
         def do_POST(self):
             try:
@@ -514,8 +522,11 @@ def _control_server(port, controls):
                     controls.set(msg)
                 elif self.path == '/power':
                     controls.power(bool(msg.get('on')))
+                elif self.path == '/tag-write':
+                    # klippy in a VM (server/u1stock/klippy/js.py)
+                    controls.write(int(msg['lane']), int(msg['block']), msg['data'])
                 else:
-                    return self._reply(404, {'error': 'POST /peripherals or /power'})
+                    return self._reply(404, {'error': 'POST /peripherals, /power or /tag-write'})
             except (ValueError, KeyError, TypeError) as e:
                 return self._reply(400, {'error': str(e)})
             self._reply(200, controls.state())

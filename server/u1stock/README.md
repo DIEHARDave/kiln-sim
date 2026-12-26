@@ -184,6 +184,37 @@ takes a try of its own, what U-Boot does after a FIT that doesn't check
 QEMU). The eMMC is an MMC disk (mmcblk0) on a PCI SDHCI controller, so
 it needs build-kernel.sh's kernel.
 
+## USB: a stick, and the boards (mcu/usbboards.py)
+
+`U1S_USB=stick.img` puts a USB stick with that image into the printer.
+
+`U1S_BOARDS=<dir>` puts the five MCU boards on the VM's USB, the four heads on
+ports 1-4 of a hub as in the printer. They are USB devices to the guest
+(QEMU's usb-redir; it needs `libusbredirparser`), so its own kernel, sysfs,
+cdc_acm and dfu-util work on them: nothing in the guest is replaced, unlike
+`mcu/u1mcu.py`. A board runs its flash file, or its chip's ROM loader (ST's DFU
+protocol) when it gets power with its boot line down. Klipper keeps its virtio
+serial lines: these boards only answer who they are, and take a flash.
+
+```
+python3 mcu/usbboards.py $U1S_DIR/boards 7791 --main main.bin --head head.bin
+```
+
+The supplies and boot lines are GPIOs the virt board doesn't have. In the
+guest: `mcu/simgpio.c`, a module with 128 lines under the RK3562's numbers, and
+`mcu/pins.sh http://10.0.2.2:7791`, which tells the host about them. Build the
+module against the guest's kernel. The model also takes `POST /power off|on` (the
+printer's switch), `POST /slow MS` (per flash page, to cut the power in the
+middle of one) and `GET /state`.
+
+Run with Kiln OS (`u1-mcu`): all five flashed from another firmware, nothing to
+do at the next start, the power cut while a head is written (repaired at the
+next start), a head unplugged, `flash all`. The real chips' loaders may differ
+in detail; that needs the printer.
+
+The screen: `screen.py` sends touches as pixels, as the U1's panel does for
+Snapmaker's gui. Kiln OS's HelixScreen goes by the device's range: `--scale`.
+
 ## Installing a .bin (update-test.sh)
 
 `update-test.sh <file.bin>` installs a U1 firmware file in the running VM

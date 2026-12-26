@@ -41,10 +41,10 @@ def flash(b):
     return os.path.join(D, b)
 
 
-def product(b):
+def product(b, path=None):
     """the running firmware's USB product string, None if it can't run"""
     try:
-        with open(flash(b), 'rb') as f:
+        with open(path or flash(b), 'rb') as f:
             img = f.read()
         sp, reset = struct.unpack_from('<II', img)
     except (OSError, struct.error):
@@ -201,5 +201,6 @@ def dfu_util(argv):
     return 0
 
 
-sys.exit({'lava_io': lava_io, 'lsusb': lsusb, 'dfu-util': dfu_util}[
-    os.path.basename(sys.argv[0])](sys.argv[1:]))
+if __name__ == '__main__':
+    sys.exit({'lava_io': lava_io, 'lsusb': lsusb, 'dfu-util': dfu_util}[
+        os.path.basename(sys.argv[0])](sys.argv[1:]))
