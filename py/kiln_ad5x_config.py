@@ -13,8 +13,10 @@
 #  - [ad5x_weight] serial: the bed weighing board the page emulates
 #    (/dev/ad5x-weight, src/emu/ad5xweight.js);
 #  - [ifs] serial: the IFS the page emulates on Flashforge's firmware
-#    (/dev/ad5x-ifs, src/emu/ad5xifs.js; gone with its cable out);
-#  - ad5x_resume.py writes its state in place, not in a thread.
+#    (/dev/ad5x-ifs, src/emu/ad5xifs.js; silent with its cable out);
+#  - ad5x_resume.py writes its state in place, not in a thread, and
+#    ad5x_sound.py starts none (kiln_threads.py: Pyodide has no threads,
+#    and the simulator no speaker).
 #
 # Kiln's extras for the AD5X (klipper/common/extras and klipper/ad5x/
 # extras) go to config/kiln-ad5x/extras/: kiln_lockstep.py copies them
@@ -27,6 +29,8 @@ import glob
 import os
 import re
 import sys
+
+import kiln_threads
 
 KILN, OUT = sys.argv[1], sys.argv[2]
 K = os.path.join(KILN, 'klipper')
@@ -88,27 +92,8 @@ for name, src in files.items():
 for src in (glob.glob(os.path.join(K, 'common', 'extras', '*.py'))
             + glob.glob(os.path.join(K, 'ad5x', 'extras', '*.py'))):
     text = open(src).read()
-    if os.path.basename(src) == 'ad5x_resume.py':
-        # Kiln's resume state: written by a thread of its own on the
-        # printer (StateWriter); here, at once, the same temporary file
-        # and rename
-        old = '''            if self.thread is None:
-                self.thread = threading.Thread(
-                    target=self._run, name="ad5x_resume-writer")
-                self.thread.daemon = True
-                self.thread.start()
-            self.cond.notify_all()
-'''
-        if old in text:
-            text = text.replace(old, '''            self.waiting = None
-            epoch = self.epoch
-        # simulator: no threads, the write here and now
-        try:
-            self._write_one(epoch, st)
-        except Exception as e:
-            self._report(logging.ERROR, "writer: %s: %s",
-                         type(e).__name__, e)
-''')
+    # no threads for Kiln's resume state and its sound player
+    text = kiln_threads.without(os.path.basename(src), text)
     open(os.path.join(D, 'extras', os.path.basename(src)), 'w').write(text)
 
 text = open(os.path.join(K, 'ad5x', 'printer.cfg')).read()
