@@ -127,6 +127,11 @@ export class EmulatedDelta {
     this.layE = this.filament;
   }
 
+  /** Take the printed lines off the bed (the view's part) */
+  clearBed(): void {
+    this.deposits = [];
+  }
+
   /** Klippy's objects (temperatures for the view) */
   applyStatus(st: Status): void {
     const temp = (o?: Record<string, unknown>) => Number(o?.temperature ?? 0);

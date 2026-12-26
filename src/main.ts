@@ -204,8 +204,7 @@ const panel = new Panel(screenHost, transport, {
 
 // the bed cleared: the printer's lines, and the view's part
 document.getElementById('clear-bed')?.addEventListener('click', () => {
-  if (emu) emu.clearBed();
-  else printer.clearBed();
+  (delta ?? emu ?? printer).clearBed();
   scene.resetPart();
 });
 
