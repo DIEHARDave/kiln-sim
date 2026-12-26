@@ -91,12 +91,14 @@ localhost); where neither works the sim's own touchscreen takes its place.
   `docs/protocol.md`, protocol 2: BridgeInfo, Get/SetConfig, and an HX711
   scale's ScaleStatus and ScaleControl), and the weight on the scale set
   live from the card; the plugin finds the bridge and its scale itself.
-  A USB camera has a card of its own, Camera (live, its switch in the
-  header): the chamber from the 3D view, served as Kiln
-  serves a camera (`server/camera.py`: ustreamer's `/webcam/stream` and
-  `/webcam/snapshot`, in Moonraker's network) and in Moonraker's webcams
-  as Kiln registers it ("Chamber/Bed"), so HelixScreen and slicers show
-  it; Kiln's `camera` feature follows it (`/run/kiln/device-features.json`).
+  The camera has a card of its own, Camera, on every printer (live, its
+  switch in the header): the chamber from the 3D view. On Kiln OS with
+  `server/` it is served as Kiln serves one (`server/camera.py`: ustreamer's
+  `/webcam/stream` and `/webcam/snapshot`, in Moonraker's network) and in
+  Moonraker's webcams as Kiln registers it ("Chamber/Bed"), so HelixScreen
+  and slicers show it; Kiln's `camera` feature follows it
+  (`/run/kiln/device-features.json`). Elsewhere (no `server/`, a maker's own
+  system, the M1D) the picture is on the page only.
   And a LaneTag Hub (lanetag-hub) on `/dev/ttyACM0` with two Flashforge
   IFS units behind it: the hub is its firmware's own multiplexer
   (`src/mux.cpp`, built to `public/hub/lanetag-hub.wasm` by

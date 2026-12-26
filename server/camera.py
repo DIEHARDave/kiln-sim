@@ -6,7 +6,7 @@
 # Moonraker as Kiln registers it (stream_url /webcam/stream, relative)
 # opens from HelixScreen as on the printer: http://moonraker/webcam/....
 #
-# The picture is the page's: the Peripherals card's camera renders the
+# The picture is the page's: the Camera card's camera renders the
 # printer's chamber from the 3D view and POSTs each frame here (/frame,
 # a JPEG up to MAX_FRAME; the answer, {"watched": bool, "on": bool|null}, says
 # whether anyone is looking: a stream open or a snapshot in the last WATCH_S

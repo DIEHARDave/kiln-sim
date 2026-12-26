@@ -143,6 +143,10 @@ interface Drawn { head: boolean; x: number; y: number; h: number }
 
 export class M1dModel {
   root = new THREE.Group();
+  /** The USB camera (the Camera card): at the front, over the bed, clear of the
+   *  parked heads.
+   *  Model coordinates (x, height, -Y) */
+  chamberCam = { pos: [128, 380, 60], look: [128, 30, -128], fov: 70 };
   bed = new THREE.Group();
   beam = new THREE.Group();
   head = new THREE.Group();       // the left head (T0)

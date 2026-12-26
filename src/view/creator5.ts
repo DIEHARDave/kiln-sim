@@ -283,6 +283,10 @@ function toothTexture(): THREE.Texture {
 
 export class Creator5Model {
   root = new THREE.Group();
+  /** The USB camera (the Camera card): at the front, under the gantry, so the
+   *  bed, the head and the docks show with the bed up or down.
+   *  Model coordinates (x, height, -Y) */
+  chamberCam = { pos: [128, 430, 60], look: [128, 300, -140], fov: 75 };
   bed = new THREE.Group();
   beam = new THREE.Group();
   head = new THREE.Group();

@@ -36,7 +36,7 @@ import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
 import * as adxl from './adxlflash';
-import { addonsCard, adxlSetup, ADXL_SERIAL, bleSetup, cameraCard, hubSetup, ifsSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, USB_PRINTERS, PURGE_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import { addonsCard, adxlSetup, ADXL_SERIAL, bleSetup, cameraCard, hubSetup, ifsSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerSetup, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, PURGE_PRINTERS, type CameraPlace, type PeripheralState, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { store, stored } from './storage';
@@ -491,6 +491,7 @@ function switchProfile(id: string): void {
   panel.printerChanged();
   panel.setSystem(systemName());
   updateTitle();
+  showCamera(profile.id, periphState(profile.id));
 }
 
 // Another engine, or another emulated printer: each boots its own boards
@@ -1084,13 +1085,22 @@ requestAnimationFrame(frame);
 // for the console and tests
 Object.assign(window as unknown as Record<string, unknown>, { sim: { get printer() { return printer; }, moon, scene, panel, emu, delta, klippy, get session() { return session; } } });
 
+// what is plugged into a printer: one state for all its cards (each saves
+// the whole of it)
+const periphStates = new Map<string, PeripheralState>();
+function periphState(id: string): PeripheralState {
+  let s = periphStates.get(id);
+  if (!s) periphStates.set(id, s = loadPeripherals(id));
+  return s;
+}
+
 // The Peripherals card (Kiln OS's config on an emulated delta: the card
 // reader's plugin is Kiln's lanetag_klipper, the hub's AFC is set up as on
 // the deltas' and the AD5X's (Kiln config), and the Creator 5's on Kiln OS's config (its VDS, a LaneTag reader)
 // the deltas' (Kiln config), and the Creator 5's on Kiln OS's config (its VDS)
 const periph = (delta && kilnConfig && boardProfile?.board) || (!delta && emulated && !klipperEngine && kilnConfig)
   || HAT_PRINTERS.includes(profile.id)
-  ? loadPeripherals(profile.id) : null;
+  ? periphState(profile.id) : null;
 // the V400's accelerometer board, emulated: the flash it kept (null: none plugged in, or no image
 // of FLSun's firmware here: the board in WebAssembly then)
 const adxlReady = periph && delta && !powerOff && !serverBoards && adxlSetup(periph, profile.id) ? adxl.board() : Promise.resolve(null);
@@ -1113,6 +1123,18 @@ if (periph?.sleigh && SLEIGH_PRINTERS.includes(profile.id)) {
     });
   });
 }
+// The Camera card, on every printer. Kiln OS with server/ serves the camera;
+// a maker's own system does it its own way (the U1's through Snapmaker's
+// unisrv, MQTT), not modeled: there, and without server/, only the page has it
+const cameraPlace: Promise<CameraPlace> = powerOff ? Promise.resolve('off')
+  : serverReady.then((on) => (on && kilnOs ? 'server' : 'page'));
+const showCamera = cameraCard(cards.add('camera', 'Camera', ICONS.camera), {
+  setCamera: (on) => { session?.setCamera(on); cameraFeed(on); },
+  draw: drawCamera,
+  place: cameraPlace,
+});
+showCamera(profile.id, periphState(profile.id));
+void cameraPlace.then((p) => { if (p === 'server') cameraFeed(periphState(profile.id).camera); });
 // a Peripherals or Add-ons change restarts the printer: not mid-print unless asked
 function periphCanRestart(): boolean {
   const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
@@ -1120,15 +1142,6 @@ function periphCanRestart(): boolean {
     || confirm('A print is running. This restarts the printer and ends it. Go on?');
 }
 if (periph) {
-  // Kiln OS serves the U1's case camera; stock's goes through Snapmaker's
-  // unisrv (MQTT), not modeled
-  if (USB_PRINTERS.includes(profile.id) || (HAT_PRINTERS.includes(profile.id) && kilnOs)) {
-    cameraCard(cards.add('camera', 'Camera', ICONS.camera), periph, {
-      printer: profile.id,
-      setCamera: (on) => { session?.setCamera(on); cameraFeed(on && !powerOff); },
-      server: serverReady,
-    });
-  }
   // two cards: the maker's own parts, and LaneTag's devices (third party)
   periphCard = cards.add('peripherals', 'Official peripherals', ICONS.peripherals);
   const thirdCard = cards.add('peripherals-3p', 'Third-party peripherals', ICONS.peripherals);
@@ -1162,7 +1175,6 @@ if (periph) {
     rollbackAdxl: () => session?.agentRequest('adxl-rollback'),
     renewAdxl: () => adxl.forget(),
   }, thirdCard);
-  void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera && cameraHere); });
   // the boards on the server: its world follows this card (kiln_native.py
   // U1Controls), and the card the world (the filament at the switches,
   // the top cover's fans)
@@ -1187,7 +1199,7 @@ if (periph) {
 // simulated engine): the Third-party card with the model's rows only (the
 // Creator 5's purge bin)
 if (!periph && PURGE_PRINTERS.includes(profile.id)) {
-  const viewPeriph = loadPeripherals(profile.id);
+  const viewPeriph = periphState(profile.id);
   const noop = () => {};
   peripheralsCard(cards.add('peripherals-3p', 'Third-party peripherals', ICONS.peripherals), viewPeriph, {
     printer: profile.id, canRestart: () => true, viewOnly: true,
@@ -1209,14 +1221,25 @@ if (profile.stock) {
   });
 }
 
-// The USB camera's picture: the chamber from the 3D view, 640x480 JPEG
+// The camera's picture: the chamber from the 3D view, 640x480, the U1's case
+// camera 960x540
+function drawCamera(canvas: HTMLCanvasElement): void {
+  const caseCam = HAT_PRINTERS.includes(profile.id);
+  const [W, H] = caseCam ? [960, 540] : [640, 480];
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  const px = scene.chamberFrame(W, H);
+  // the case camera exposes for the dark chamber (the model's black walls)
+  if (caseCam) for (let i = 0; i < px.length; i += 4) { px[i] *= 1.8; px[i + 1] *= 1.8; px[i + 2] *= 1.8; }
+  canvas.getContext('2d')!.putImageData(new ImageData(px, W, H), 0, 0);
+}
+
+// Kiln OS's camera: that picture as JPEG
 // frames to server/'s camera (camera.py: ustreamer's /webcam/ in
 // Moonraker's network), at 5 a second while it is plugged in
 let cameraTimer = 0;
 let cameraGen = 0; // a frame in flight from an older feed starts no timer
-// the U1's camera is its case camera, on Kiln OS only, 16:9
+// the U1's camera is its case camera, 16:9
 const caseCam = HAT_PRINTERS.includes(profile.id);
-const cameraHere = !caseCam || kilnOs;
 const CASE_WEBCAM = { name: 'case', service: 'mjpegstreamer-adaptive', stream_url: '/webcam/stream',
   snapshot_url: '/webcam/snapshot.jpg', aspect_ratio: '16:9', target_fps: 15, target_fps_idle: 5 };
 function cameraFeed(on: boolean): void {
@@ -1226,10 +1249,7 @@ function cameraFeed(on: boolean): void {
   clearTimeout(cameraTimer);
   const gen = ++cameraGen;
   if (!on) return;
-  const [W, H] = caseCam ? [960, 540] : [640, 480];
   const canvas = document.createElement('canvas');
-  canvas.width = W; canvas.height = H;
-  const ctx = canvas.getContext('2d')!;
   // 5 frames a second while someone watches (camera.py's answer), else
   // one every 5 s: the chamber's render is the page's dearest work after
   // the boards
@@ -1237,10 +1257,7 @@ function cameraFeed(on: boolean): void {
   const next = () => { if (gen === cameraGen) cameraTimer = window.setTimeout(shoot, watched ? 200 : 5000); };
   const shoot = () => {
     if (document.hidden) return next();
-    const px = scene.chamberFrame(W, H);
-    // the case camera exposes for the dark chamber (the model's black walls)
-    if (caseCam) for (let i = 0; i < px.length; i += 4) { px[i] *= 1.8; px[i + 1] *= 1.8; px[i + 2] *= 1.8; }
-    ctx.putImageData(new ImageData(px, W, H), 0, 0);
+    drawCamera(canvas);
     canvas.toBlob((jpeg) => {
       if (!jpeg) return next();
       fetch('/kiln-camera/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg })
@@ -1489,6 +1506,7 @@ if (emulated && !klipperEngine && emu && klippy && !powerOff) {
       peripherals: periph ? {
         cfg: peripheralsConfig(periph, profile.id),
         reader: readerSetup(periph),
+        camera: periph.camera,
         vds: vdsSetup(periph, profile.id),
         adxl: adxlSetup(periph, profile.id) && profile.delta ? { delta: profile.delta } : undefined,
         hat: periph.hat,

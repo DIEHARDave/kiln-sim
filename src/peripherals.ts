@@ -102,10 +102,8 @@ function whileShown(img: HTMLImageElement, on: () => boolean): () => void {
   return refresh;
 }
 
-// the printers with a USB camera (the Camera card; Kiln's camera feature as the FLSun
-// images run it); the LaneTag card reader and Bridge are on every printer's
-// card (lanetag_klipper runs on all of them)
-export const USB_PRINTERS = ['flsunt1', 'flsunv400'];
+// the LaneTag card reader and Bridge are on every printer's card
+// (lanetag_klipper runs on all of them)
 // the Flashforge VDS dryer, on every printer: the Creator 5 has its socket
 // (/dev/ttyS3, the UART its stock screen drives it on); elsewhere a USB to
 // RS-485 adapter (a CH340: /dev/ttyUSB*, after the card reader's PN532 adapter)
@@ -520,57 +518,84 @@ export interface PeripheralsView {
   u1Lanes(atSwitch: boolean[]): void;
 }
 
+/** Where the camera's picture goes: Kiln OS's /webcam/ (server/'s camera.py),
+ * only this page (no server/, or a system that doesn't serve a camera here),
+ * or nowhere, the printer being off */
+export type CameraPlace = 'server' | 'page' | 'off';
+
 /**
- * The Camera card: the printer's camera (the deltas' USB camera, the U1's
- * case camera on Kiln OS) as Kiln serves it: the chamber from the 3D view,
- * through server/'s camera.py (ustreamer's /webcam/) and in Moonraker's
- * webcams. The picture is that stream, what HelixScreen gets. The switch in
- * the header turns the camera on or off, live, also while the card is folded.
+ * The Camera card, on every printer: a USB camera in the chamber, or the
+ * U1's case camera. Its picture is the chamber from the 3D view. On Kiln OS
+ * with server/ it is served as Kiln serves one (camera.py: ustreamer's
+ * /webcam/, and in Moonraker's webcams) and the card shows that stream, what
+ * HelixScreen gets; elsewhere the page draws it on the card. The switch in
+ * the header turns the camera on or off, live, also while the card is
+ * folded. Returns what shows another printer (the simulated engine changes
+ * printers without a reload).
  */
-export function cameraCard(card: Card, state: PeripheralState, h: {
-  printer: string;
-  setCamera(on: boolean): void;          // live
-  server: Promise<boolean>;              // server/ runs (its camera.py serves the stream)
-}): void {
-  const builtIn = HAT_PRINTERS.includes(h.printer);
+export function cameraCard(card: Card, h: {
+  setCamera(on: boolean): void;            // live, where it is served
+  draw(canvas: HTMLCanvasElement): void;   // the picture now
+  place: Promise<CameraPlace>;
+}): (printer: string, state: PeripheralState) => void {
+  let printer = '';
+  let state: PeripheralState | null = null;
+  let place: CameraPlace | null = null; // not known yet
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'set-button cam-switch';
   toggle.setAttribute('role', 'switch');
   toggle.setAttribute('aria-label', 'Camera');
-  toggle.title = builtIn ? 'Turn the case camera on or off' : 'Plug the USB camera in or out';
-  toggle.disabled = true;
   const img = document.createElement('img');
-  img.className = builtIn ? 'cam-view wide' : 'cam-view';
   img.alt = 'The camera\'s stream, as Moonraker\'s clients get it';
+  const canvas = document.createElement('canvas');
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'The camera\'s picture');
   const note = document.createElement('small');
   note.className = 'cam-note';
-  let server: boolean | null = null; // not known yet
-  const stream = whileShown(img, () => state.camera && !!server);
+  const live = (p: CameraPlace) => !!state?.camera && place === p;
+  const stream = whileShown(img, () => live('server'));
+  // the page's own picture, 5 a second while the card is on screen
+  let shown = false;
+  let timer = 0;
+  const frame = () => {
+    clearTimeout(timer);
+    if (!shown || !live('page')) return;
+    if (!document.hidden) h.draw(canvas);
+    timer = window.setTimeout(frame, 200);
+  };
+  new IntersectionObserver((es) => { shown = es[es.length - 1].isIntersecting; frame(); }).observe(canvas);
   const paint = () => {
-    const live = state.camera && !!server;
-    toggle.disabled = !server;
+    if (!state) return;
+    const builtIn = HAT_PRINTERS.includes(printer);
+    toggle.disabled = !place;
     toggle.textContent = state.camera ? 'On' : 'Off';
-    toggle.classList.toggle('on', live);
+    toggle.title = builtIn ? 'Turn the case camera on or off' : 'Plug the USB camera in or out';
+    toggle.classList.toggle('on', state.camera);
     toggle.setAttribute('aria-checked', String(state.camera));
-    img.hidden = !live;
-    note.textContent = server === false ? 'Needs server/ (its camera.py serves the stream): it isn\'t running'
-      : !state.camera ? 'The camera is off'
-      : builtIn ? 'The camera built into the chamber, "case" in Moonraker\'s webcams. The picture is the 3D view from the camera\'s place'
-      : 'A USB camera in the chamber, "Chamber/Bed" in Moonraker\'s webcams. The picture is the 3D view';
-    card.setStatus(server === false ? 'needs server/' : state.camera ? 'on' : 'off');
+    img.className = canvas.className = builtIn ? 'cam-view wide' : 'cam-view';
+    img.hidden = !live('server');
+    canvas.hidden = !live('page');
+    const what = builtIn ? 'The camera built into the chamber' : 'A USB camera in the chamber';
+    note.textContent = !state.camera ? 'The camera is off'
+      : place === 'off' ? 'The printer is off'
+      : place === 'page' ? `${what}, the picture the 3D view. On this page only: Moonraker doesn't have it here`
+      : `${what}, "${builtIn ? 'case' : 'Chamber/Bed'}" in Moonraker's webcams. The picture is the 3D view`;
+    card.setStatus(state.camera ? 'on' : 'off');
     stream();
+    frame();
   };
   toggle.addEventListener('click', () => {
+    if (!state) return;
     state.camera = !state.camera;
-    save(h.printer, state);
-    h.setCamera(state.camera);
+    save(printer, state);
+    if (place === 'server') h.setCamera(state.camera);
     paint();
   });
   card.tools.appendChild(toggle);
-  card.body.append(img, note);
-  paint();
-  void h.server.then((on) => { server = on; paint(); });
+  card.body.append(img, canvas, note);
+  void h.place.then((p) => { place = p; paint(); });
+  return (id, s) => { printer = id; state = s; paint(); };
 }
 
 /**
