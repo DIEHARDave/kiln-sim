@@ -97,6 +97,12 @@ U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-kl
   whose timer is named 5 times faster than it is, and u1link.py paces the
   boards at 0.2. Nothing in the guest changes. G28 homes x, y and z in
   421 s of wall time, 84 s of the printer's. U1S_TIMESCALE=1 is wall time.
+- When the machine under all this runs slow for a while (another VM on the
+  same hypervisor, a suspended host), the VM's clock runs on and klippy gets
+  less done per second: every process in the VM seems to need several times
+  its CPU, and a motor command with 0.1 s to spare (the feeders') can come
+  too late. `hostwatch.py` logs such spells to $U1S_DIR/hostwatch.log; look
+  there before believing a Timer too close.
 - Known: the VM's lava_io doesn't switch the boards'
   supplies yet; no RFID cards in the readers; the Peripherals card isn't
   wired (u1link.py has its controls; CONTROL_PORT).

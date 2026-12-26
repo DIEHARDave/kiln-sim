@@ -122,7 +122,10 @@ PY
     exit 0
 fi
 
-trap stop_boards EXIT
+# says when this machine itself ran slow: klippy's timing faults then are its
+python3 "$HERE/hostwatch.py" --log "$U1S_DIR/hostwatch.log" </dev/null >/dev/null 2>&1 &
+HOSTWATCH=$!
+trap 'kill $HOSTWATCH 2>/dev/null; stop_boards' EXIT
 stop_boards
 : > "$R/u1link.log"
 if [ -n "$RESET" ] || [ ! -f "$R/flash/main" ] || [ -z "$U1S_EMMC" ]; then
