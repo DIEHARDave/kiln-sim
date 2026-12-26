@@ -298,6 +298,9 @@ class LockstepReactor(reactor.PollReactor):
         return self._poll_now()
     def _sys_pause(self, waketime):
         self._pay()
+        # (what klippy just queued goes out now, not after the pause: a
+        # firmware restart sends "reset", pauses and closes the port)
+        self._pump()
         while self.monotonic() < waketime:
             self._advance(waketime)
             self._pump()
