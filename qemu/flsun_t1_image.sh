@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Make a flash image for the kiln-flsun-t1 machine from a T1 klipper.bin
-# (the application DeltaKit and Kiln OS flash at 0x08007000, after the MKS
+# (the application Kiln OS flashes at 0x08007000, after the MKS
 # boot loader): 28 KiB of erased flash, then the application.
 # usage: qemu/flsun_t1_image.sh <klipper.bin> <flash image out>
 set -euo pipefail

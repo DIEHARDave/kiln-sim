@@ -1,6 +1,6 @@
 /*
  * Kiln simulator: the STM32F103VE (Cortex-M3, 72 MHz) of FLSun's delta
- * mainboards, running the Klipper image DeltaKit and Kiln OS build for
+ * mainboards, running the Klipper image Kiln OS builds for
  * them (stm32f103xe target, 8 MHz crystal, serial on USART3 PB11/PB10 at
  * 250000 baud; the application at 0x08007000, after the MKS boot loader,
  * which isn't emulated: the core starts at the application). Two
@@ -32,8 +32,7 @@
  * moved (mm) in the bridge's motor_angle[0-3]; the switches' changes are
  * logged (-D) with the effector's position.
  *
- * Pins from FLSun's stock printer.cfg files (deltakit-klipper
- * config/t1_pro.cfg and config/v400.cfg); register layouts from Klipper's
+ * Pins from FLSun's stock printer.cfg files; register layouts from Klipper's
  * lib/stm32f1. Built on the Creator 5 N32G455 machine (kiln_n32g455.c).
  *
  * Copyright (C) 2026  Hunter Laux
@@ -1963,7 +1962,7 @@ static const Board board_t1 = {
 
 /*
  * The FLSun V400 (MKS Robin Nano V2), from FLSun's stock printer.cfg
- * (deltakit-klipper config/v400.cfg) and its nominal calibration
+ * and its nominal calibration
  * (delta_radius 161.75, arm_length 345, angles 210/330/90,
  * position_endstop 417, probe z_offset 16). stepper_a: step PE3, dir PE2,
  * enable !PE4; stepper_b: PE0, PB9, !PE1; stepper_c: PB5, PB4, !PB8;

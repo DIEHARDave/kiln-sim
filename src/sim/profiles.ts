@@ -238,9 +238,9 @@ export const PROFILES: PrinterProfile[] = [
   },
 ];
 
-// The FLSun T1 (a delta): FLSun's stock printer.cfg and factory
-// calibration, as the kiln-flsun-t1 machine builds it. Emulated on its
-// board, and simulated too (the simulated printer homes a delta's towers
+// The FLSun T1 (a delta): FLSun's stock printer.cfg (firmware 1.0.9.8) and
+// factory calibration, as the kiln-flsun-t1 machine builds it. Emulated on
+// its board, and simulated too (the simulated printer homes a delta's towers
 // together and keeps moves inside its print radius)
 export const FLSUN_T1: PrinterProfile = {
   id: 'flsunt1',
@@ -265,14 +265,14 @@ export const FLSUN_T1: PrinterProfile = {
   },
   homingSpeed: [40, 40, 40],
   endstop: [0, 0, 332],
-  extruder: nozzle(320, { kp: 20, ki: 2, kd: 80 }),
+  extruder: nozzle(320, { kp: 14.155, ki: 0.303, kd: 165.086 }),
   bed: {
     name: 'heater_bed',
     ambient: 25,
     heatRate: 0.9,
     lossRate: 0.006,
     maxTemp: 130,
-    pid: { kp: 60, ki: 1, kd: 700 },
+    pid: { kp: 18.24, ki: 0.558, kd: 149.109 },
   },
   // the towers (the "ab" the CoreXY readout uses is unused on a delta)
   rotationDistance: { ab: 60, z: 60 },
@@ -283,7 +283,9 @@ export const FLSUN_T1: PrinterProfile = {
   stock: 'FLSun 1.0.9.8',
 };
 
-// The FLSun V400, emulated (the V400's mainboard runs the T1's image) and simulated
+// The FLSun V400, emulated (the V400's mainboard runs the T1's image) and
+// simulated: FLSun's stock printer.cfg "Vol:1.4" (2023-06-21) and nominal
+// calibration
 export const FLSUN_V400: PrinterProfile = {
   id: 'flsunv400',
   name: 'FLSun V400',
