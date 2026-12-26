@@ -8,7 +8,7 @@ Type=forking
 Environment=BRIDGE=ws://127.0.0.1:7127/kiln-bridge/
 Environment=MOONRAKER=http://127.0.0.1:7125
 Environment=CONTROL_PORT=7183
-Environment=ROOT=/data/dev/kiln/u1native/root-u1-paxx
+Environment=ROOT=/data/dev/kiln/u1native/root-u1-kiln
 ExecStart=%h/src/kiln-sim-dev/server/native/u1run.sh /tmp/kiln-u1native
 ExecStop=%h/src/kiln-sim-dev/server/native/u1stop.sh /tmp/kiln-u1native
 PIDFile=/tmp/kiln-u1native/host.pid

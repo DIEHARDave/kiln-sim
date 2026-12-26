@@ -8,9 +8,10 @@ stock host's (`src/emu/stockprinter.ts`).
 
 It is the same software as the page's:
 
-- the same QEMU machines and firmware images (`public/fw/u1-main.bin`,
+- the same QEMU machines and firmware images (`public/fw/`: Kiln OS's
+  `u1-kiln-main.bin` and `u1-kiln-head.bin`, stock's `u1-main.bin` and
   `u1-head.bin`);
-- the same klippy bundle (`public/klippy/u1-paxx.zip`, `u1.zip`);
+- the same klippy bundle (`public/klippy/u1-kiln.zip`, `u1.zip`);
 - the same lockstep glue (`py/kiln_lockstep.py`) and chelper changes
   (`py/build_chelper.sh`), built with gcc by
   `py/native/build_chelper_native.sh`.
@@ -65,7 +66,7 @@ It runs at wall time by default (`PACE=1.0`), as a real printer does.
 ```
 cd ~/src/kiln-sim-dev
 bash qemu/setup.sh ~/workspace/qemu-kiln && ninja -C ~/workspace/qemu-kiln/build qemu-system-arm
-server/native/setup.sh            # venv + root-u1, root-u1-paxx in /data/dev/kiln/u1native
+server/native/setup.sh            # venv + root-u1-kiln, root-u1 in /data/dev/kiln/u1native
 cp server/native/kiln-sim-u1native.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user start kiln-sim-u1native
 ```
@@ -78,8 +79,8 @@ BRIDGE=ws://127.0.0.1:7227/kiln-bridge/ MOONRAKER=http://127.0.0.1:7225 CONTROL_
 server/native/u1stop.sh /tmp/kiln-u1native-test
 ```
 
-`ROOT=/data/dev/kiln/u1native/root-u1` runs Snapmaker's stock bundle instead
-of PAXX's. The page shows whichever one the server runs.
+`ROOT=/data/dev/kiln/u1native/root-u1` runs Snapmaker's stock bundle and
+board firmware instead of Kiln OS's. The page shows whichever one the server runs.
 
 ## Known
 

@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The Snapmaker U1's klippy for the page: public/klippy/u1.zip (git-
-# ignored), unpacked at / in place of klippy.zip when the U1 boots.
+# ignored), unpacked at / in place of klippy.zip when the U1 boots its
+# stock firmware (Kiln OS: stage_u1_kiln.sh, through this).
 #  - klippy: Snapmaker's u1-klipper at its release (2.1.0 here), with its
 #    chelper built for Pyodide (build_chelper.sh)
 #  - the lockstep glue (greenlet.py, kiln_lockstep.py) and the U1 host's
@@ -13,9 +14,9 @@
 #    filament_protocol) in public/pyodide/, if they aren't there yet
 #
 # usage: py/u1/stage_u1.sh [<u1-klipper checkout>]
-#        U1_ZIP=<name> (default u1.zip), EXTRA_CONFIG=<folder> copied into
-#        config/u1/ (stage_u1_paxx.sh: PAXX's extended/), EXTRA_ROOT=<folder>
-#        copied over / (stage_u1_paxx.sh: lanetag-klipper)
+#        For stage_u1_kiln.sh: U1_ZIP=<name> (default u1.zip), CONFIG=
+#        <folder> as config/u1/ in place of lava/'s files, EXTRA_ROOT=
+#        <folder> copied over /, MCU_CFG=<its file with the [mcu]s>
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SIM=$(cd "$HERE/../.." && pwd)
@@ -34,13 +35,17 @@ cp -r "$HERE/pyodide/paho" "$HERE/pyodide/pwd.py" "$HERE/pyodide/grp.py" "$HERE/
 # the main board on the page's device; the toolheads keep Snapmaker's
 # USB names (the page puts their boards at /dev/serial/by-path/..., the
 # head machine is a USB CDC device, src/emu/u1world.js U1_HEAD_PATHS)
-sed -e 's|^serial: /dev/ttyS6$|serial: /dev/kiln|' \
-    "$U1/lava/printer.cfg" > "$T/config/u1/printer.cfg"
+if [ -n "${CONFIG:-}" ]; then
+    cp -r "$CONFIG/." "$T/config/u1/"
+else
+    cp "$U1/lava/printer.cfg" "$U1/lava/fluidd.cfg" "$U1/lava/xyz_offset_calibration.cfg" "$T/config/u1/"
+fi
+MCU_CFG=${MCU_CFG:-$T/config/u1/printer.cfg}
+sed -i -e 's|^serial: /dev/ttyS6$|serial: /dev/kiln|' "$MCU_CFG"
 for d in kiln serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.3:1.0 serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.4:1.0 \
          serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.2:1.0 serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.1:1.0; do
-    grep -q "^serial: /dev/$d$" "$T/config/u1/printer.cfg" || { echo "no /dev/$d in printer.cfg" >&2; exit 1; }
+    grep -q "^serial: /dev/$d$" "$MCU_CFG" || { echo "no /dev/$d in $MCU_CFG" >&2; exit 1; }
 done
-cp "$U1/lava/fluidd.cfg" "$U1/lava/xyz_offset_calibration.cfg" "$T/config/u1/"
 # the factory's bed mesh, where Snapmaker's bed_mesh keeps it
 # (snapmaker/bed_mesh_default.json; without it klippy says "Failed to
 # decode JSON from profile [default]" and takes printer.cfg's placeholder,
@@ -54,7 +59,6 @@ mesh = {"version": 1, "profile": {"points": [[0.0] * 5 for _ in range(5)], "mesh
     "mesh_x_pps": 2, "mesh_y_pps": 2, "algo": "lagrange", "tension": 0.2}}}
 json.dump(mesh, open(sys.argv[1], "w"))
 PY
-[ -z "${EXTRA_CONFIG:-}" ] || cp -r "$EXTRA_CONFIG" "$T/config/u1/"
 [ -z "${EXTRA_ROOT:-}" ] || cp -r "$EXTRA_ROOT/." "$T/"
 U1_ZIP=${U1_ZIP:-u1.zip}
 (cd "$T" && zip -qr "$T.zip" .)

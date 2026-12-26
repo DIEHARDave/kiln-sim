@@ -6,14 +6,12 @@
 # and the page's Host load card sees each process.
 #
 # Each Kiln OS HelixScreen build is in the image (Dockerfile: /opt/helix/
-# <image>/, from server/helix-vendored.sh's images), and the U1's on PAXX's
-# Extended Firmware (its own HelixScreen: upstream's, the release PAXX
-# pins, from upstream's homeserver image); its settings are kept
+# <image>/, from server/helix-vendored.sh's images); its settings are kept
 # per printer in /data/helix/<printer>/ (this container's volume). It
 # serves its Screen Sharing page on :7130, the page frames it.
 #
 # GET  /screen   {"printer", "build", "running", "pid", "since"}
-# POST /screen   {"printer": "ad5x", "build": "release" | "dev" | "paxx" | "off",
+# POST /screen   {"printer": "ad5x", "build": "release" | "dev" | "off",
 #                 "tz": "America/Denver"}: that printer's HelixScreen, the
 #                 one running before stopped first; "off" stops it
 # GET  /procs    each process of the host: CPU (% of one of this server's
@@ -49,12 +47,10 @@ PRINTERS = {
                     'type': 'FlashForge Creator 5 Pro', 'name': 'Flashforge Creator 5 Pro (sim)'},
     'ad5x': {'image': 'kiln-ad5x', 'size': '800x480',
              'type': 'FlashForge Adventurer 5X', 'name': 'Flashforge AD5X (sim)'},
-    # no Kiln OS build: HelixScreen on PAXX's firmware ("paxx"), the screen
-    # PAXX's gui: helixscreen puts on the U1's 480x320 panel
-    'u1': {'image': 'paxx-u1', 'size': '480x320',
+    'u1': {'image': 'kiln-u1', 'size': '480x320',
            'type': 'Snapmaker U1', 'name': 'Snapmaker U1 (sim)'},
 }
-BUILDS = ('release', 'dev', 'paxx')
+BUILDS = ('release', 'dev')
 
 _lock = threading.Lock()
 _cur = {'printer': None, 'build': 'off', 'proc': None, 'since': None}
@@ -109,8 +105,7 @@ def start(printer, build, tz):
     p = PRINTERS[printer]
     root = os.path.join(IMAGES, p['image'])
     cfg = settings_for(printer, tz)
-    # each build is the image's, pinned: no update check (upstream's, the
-    # U1's on PAXX, offers its newer releases and would install them here)
+    # each build is the image's, pinned: no update check
     env = dict(os.environ, HELIX_DATA_DIR=root, HELIX_CONFIG_DIR=cfg, HOME=cfg,
                SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy', HELIX_DISABLE_AUTO_UPDATES='1')
     log = open(os.path.join(cfg, 'helix-screen.log'), 'ab')

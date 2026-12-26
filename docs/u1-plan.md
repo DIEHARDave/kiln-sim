@@ -5,8 +5,8 @@ both boards builds from source (step 1 below).
 
 ## What the U1 is
 
-The facts below come from the user's U1 (10.0.1.173, PAXX v2.1.2-paxx12)
-and from Snapmaker's published source.
+The facts below come from the user's U1 and from Snapmaker's published
+source.
 
 | Part | Real U1 | Source |
 |---|---|---|
@@ -55,22 +55,24 @@ port (`CONFIG_MACH_AT32F403A`, `CONFIG_MACH_AT32F415`).
 - `stepper_calibrate` is a compiled `.so` (aarch64, CPython 3.11): there
   is no source, so the sim needs a stub.
 
-## Stock or PAXX: a toggle
+## Stock firmware or Kiln OS
 
-The page gets a Firmware row: **Stock** (Snapmaker) or **PAXX extended**.
-The MCU firmware is the same on both. The host side differs:
+The page's OS build row picks **Kiln OS** (the default) or **Stock
+firmware**. Each brings its own firmware for the five boards.
 
-| | Stock | PAXX extended |
+| | Stock firmware | Kiln OS |
 |---|---|---|
-| klippy | u1-klipper at the release tag | the same, plus PAXX `11-patch-klipper` patches 01-08 |
-| Moonraker | u1-moonraker | the same, plus `12-patch-moonraker` and SpoolLink |
-| Config | `lava/printer.cfg` + Snapmaker's | the same, plus `firmware-config` (extended2.cfg, tweaks: AFC-Lite, spoollink, RFID choice, faulty-toolhead bypass) |
-| RFID | fm175xx (stock reader) | OpenRFID, or lanetag-klipper (`rfid: lanetag-klipper`) |
-| Screen | Snapmaker's `gui` (closed, aarch64) | HelixScreen (PAXX app) |
+| klippy | u1-klipper at the release tag (`py/u1/stage_u1.sh`) | the U1 image's (`py/u1/stage_u1_kiln.sh`) |
+| Config | `lava/printer.cfg` | the image's `/usr/share/kiln/klipper/snapmakeru1/`, its starting printer.cfg |
+| Board firmware | `public/fw/u1-main.bin`, `u1-head.bin` | the image's: `u1-kiln-main.bin`, `u1-kiln-head.bin` |
+| Spool tags | Snapmaker's reader | the same |
+| Screen | Snapmaker's `gui` (closed, aarch64; server/u1stock/) | Kiln OS's HelixScreen (`server/helix-vendored.sh <tree> u1`) |
 
-For versions, u1-klipper tags releases (1.3.0 ... 2.1.0, 2.2.0). The
-user's printer is 2.1.0.157. PAXX pins its base in its build scripts
-(to check).
+Parity with PAXX's Extended Firmware, the other modified firmware for this
+printer: it also reads OpenSpool NTAG215 tags, and lets another reader
+(LaneTag for Klipper) take over: a switch for the printer's own reader and
+an API to set a slot's spool (`filament_detect/set`). Kiln OS on the U1 has
+neither yet.
 
 ## Steps
 
@@ -184,10 +186,10 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      from the probe, so that number is only where the bed started;
 5. **Moonraker and the screen:**
    - u1-moonraker in server/ (its own compose services);
-   - PAXX: the HelixScreen homeserver with the snapmaker-u1 target;
+   - Kiln OS: its HelixScreen, built for x86 (`server/helix-vendored.sh`);
    - Stock: DONE 2026-12-24. Snapmaker's `gui` (stock 2.2.0) runs on
      Snapmaker's own root file system on a QEMU virt board (server/u1stock/,
-     PAXX's kernel and boot line). Its Moonraker socket is a bridge to the
+     an open virt kernel). Its Moonraker socket is a bridge to the
      sim's Moonraker, so it drives the emulated U1: the first-boot wizard's
      device calibration homes, probes and changes tools on it. The Stock
      pill shows it (screen.py: QMP screendump and multitouch, as pixels).
@@ -196,22 +198,21 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
    - the feeders and RFID: DONE 2026-12-23. The Peripherals card has a row
      per lane (T0-T3): the spool loaded to the head, at the port (the
      feeder takes it) or none, Run out, and the tag on the spool. Tags:
-     OpenSpool NTAG215 (PAXX's 13-patch-rfid reads them; stock 2.1.0
-     can't), a MIFARE Classic with factory keys (both fail auth with
+     OpenSpool NTAG215 (the printer's own reader can't read them), a MIFARE Classic with factory keys (fails auth with
      Snapmaker's derived keys, as on the printer), or a dump file of a real
      tag (1024 bytes MIFARE Classic 1K, 540 NTAG215). Snapmaker's own tags
      are RSA-signed: only a dump of a genuine one passes on stock. The
      model's spools follow the lanes and take their tag's color;
-   - lanetag-klipper on PAXX: DONE 2026-12-24. The Peripherals card's
-     Filament Detection row picks Snapmaker's reader or LaneTag for
-     Klipper, as PAXX's `[components] rfid` does (the page reloads).
-     `stage_u1_paxx.sh` puts lanetag-klipper (`LANETAG=`, default
-     ~/workspace/lanetag-klipper) in /oem/printer_data/lanetag-klipper,
+   - LaneTag for Klipper on Kiln OS: ready here, off (`U1_LANETAG`) until
+     Kiln OS lets another reader take over. The Peripherals card's Filament
+     Detection row picks the printer's reader or LaneTag for Klipper (the
+     page reloads). `stage_u1_kiln.sh` puts lanetag-klipper (`LANETAG=`,
+     default ~/workspace/lanetag-klipper) where Kiln OS keeps its plugins,
      its snapmaker_u1 entry point the simulator's (`py/kiln_lanetag.py`;
-     klippy's extras/ link to it comes at the first load, as install.sh
+     klippy's extras/ link to it comes at the first load, as an installer
      makes it). The card writes `[fm175xx_reader] enabled: False` and
-     `[lanetag_klipper]` to kiln-sim-peripherals.cfg, which
-     `extended/klipper/zz_kiln_sim.cfg` includes. LaneTag's
+     `[lanetag_klipper]` to kiln-sim-peripherals.cfg, which the bundle's
+     printer.cfg includes. LaneTag's
      SnapmakerU1Readers drive the same chip model; it reads the four
      OpenSpool heads at boot and on a lane swap, and hands each spool to
      `filament_detect`. The chip model checks and adds CRC_A as the
@@ -220,26 +221,15 @@ user's printer is 2.1.0.157. PAXX pins its base in its build scripts
      Snapmaker's own tags: the lane tag picker has four made in their
      layout (MIFARE Classic 1K, keys from the UID by HKDF; PLA Basic, PETG
      Basic, PLA Silk two-color, TPU 95A). LaneTag reads them all (it skips
-     the RSA signature); Snapmaker's reader, PAXX's or stock's, rejects
+     the RSA signature); Snapmaker's reader rejects
      them at the signature (SIGN_CHECK_ERR), as a real U1 would an
      unsigned tag. A card now falls back to IDLE after a wrong key, so a
      reader that tries several vendors' keys (LaneTag) can select it again;
-   - the camera: DONE 2026-12-24, on PAXX. The case camera is PAXX's
-     `[webcam case]` behind /webcam/ (server/camera.py, the page's frames:
-     the 3D view from the camera's place, 960x540, brightened as the
-     camera exposes for the dark chamber). PAXX streams it over WebRTC
-     (camera-streamer); here it is PAXX's MJPEG choice: /webcam/stream,
-     /webcam/snapshot.jpg, 16:9. The Peripherals card's Case camera row
+   - the camera, on Kiln OS. The case camera is behind /webcam/
+     (server/camera.py, the page's frames: the 3D view from the camera's
+     place, 960x540, brightened as the camera exposes for the dark
+     chamber): /webcam/stream, /webcam/snapshot.jpg, 16:9. The Peripherals card's Case camera row
      turns it on or off (Moonraker's entry enabled or disabled) and shows
      the stream. Its place (under the roof, front left, over the gantry)
      is a guess. Stock 2.2.0 serves its camera through Snapmaker's unisrv
      (MQTT `camera/request`), not modeled.
-
-## Help from PAXX
-
-PAXX's `41-feature-toolhead-mcu-simulator` builds `dummy_at32f403a`, a
-Linux-process Klipper MCU from u1-klipper with the toolhead's pin and bus
-names. GPIO, ADC and I2C answers come from `pins.conf`, and it runs on a
-pty. It is a quick way to get klippy up with four toolheads before the
-QEMU head model exists, and a reference for which commands each toolhead
-section needs (`inductance_coil`, `power_loss_check`).

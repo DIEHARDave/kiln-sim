@@ -185,7 +185,7 @@ const headFace = () => canvasTexture(128, 220, (c) => {
 
 export class U1Model {
   root = new THREE.Group();
-  /** The case camera (Snapmaker's internal camera, PAXX's [webcam case]):
+  /** The case camera (Snapmaker's internal camera):
    *  under the roof in the chamber's front left, over the gantry, aimed
    *  down at the bed and the docks; its
    *  place a guess, not from the photos (clear of the body's rounded

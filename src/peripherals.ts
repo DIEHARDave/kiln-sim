@@ -62,7 +62,7 @@ export interface PeripheralState {
   u1Lanes: string[];        // the U1's lanes (T0-T3): 'loaded' (to the head), 'in' (at the port), 'out'
   u1Tags: (string | null)[]; // the tag on each lane's spool: U1_TAGS' id, 'dump' (u1Dumps), null none
   u1Dumps: (string | null)[]; // a tag dump file per lane (base64: 1024 bytes MIFARE Classic 1K, 540 NTAG215)
-  u1Detect: string;         // the U1's Filament Detection (PAXX's Firmware Config): 'snapmaker' its reader, 'lanetag' LaneTag for Klipper
+  u1Detect: string;         // who reads the U1's spool tags on Kiln OS: 'snapmaker' the printer's own reader, 'lanetag' LaneTag for Klipper
 }
 /** A tag on a U1 spool, as the reader chips' model takes it (py/u1/host/spidev.py) */
 export interface U1Tag { id: string; kind: 'm1' | 'ntag'; uid: number[]; memory: Uint8Array }
@@ -152,9 +152,15 @@ export const TAGS: { id: string; label: string; spool?: Record<string, string | 
   { id: 'blank', label: 'Blank NTAG215 (for NFC_WRITE)' },
 ];
 
+// LaneTag for Klipper as the U1's tag reader on Kiln OS: it needs Kiln OS to
+// let another reader take over (fm175xx_reader off, filament_detect/set),
+// which the U1's Kiln OS doesn't have yet. stage_u1_kiln.sh stages the
+// plugin only into an image that has both
+export const U1_LANETAG = false;
+
 // The U1's spools: its RFID reader reads MIFARE Classic 1K tags (Snapmaker's
 // own, signed with Snapmaker's key: no tag made here passes that check, only
-// a dump of a real one) and, on PAXX, NTAG215 with OpenSpool
+// a dump of a real one); LaneTag for Klipper also NTAG215 with OpenSpool
 // Snapmaker's own spool tags, as their layout goes (MIFARE Classic 1K, keys
 // from the UID by HKDF: the trailers left blank, py/u1/host/spidev.py fills
 // them in). Made here, so not RSA-signed as Snapmaker's are: LaneTag decodes
@@ -184,8 +190,8 @@ function smTagMemory(t: (typeof SM_TAGS)[number], uid: number[]): Uint8Array {
 }
 
 export const U1_TAGS: { id: string; label: string }[] = [
-  ...TAGS.filter((t) => t.spool).map((t) => ({ id: t.id, label: `${t.label.split(' (')[0]} (OpenSpool NTAG215, PAXX reads it)` })),
-  ...SM_TAGS.map((t) => ({ id: t.id, label: `${t.label} (Snapmaker MIFARE, unsigned: LaneTag reads it)` })),
+  ...TAGS.filter((t) => t.spool).map((t) => ({ id: t.id, label: `${t.label.split(' (')[0]} (OpenSpool NTAG215)` })),
+  ...SM_TAGS.map((t) => ({ id: t.id, label: `${t.label} (Snapmaker MIFARE, unsigned)` })),
   { id: 'm1-other', label: 'MIFARE Classic, not Snapmaker\'s (factory keys)' },
   { id: 'dump', label: 'Tag dump file (.bin)' },
 ];
@@ -273,17 +279,16 @@ function save(printer: string, s: PeripheralState): void {
 export function peripheralsConfig(s: PeripheralState, printer: string): string {
   const out: string[] = [];
   // the maker's own klippy: its printer.cfg has the cover's [purifier]
-  // already. On PAXX (extended/klipper/zz_kiln_sim.cfg includes this file),
-  // Filament Detection "LaneTag for Klipper" as PAXX's Firmware Config and
-  // lanetag-klipper's snapmaker_u1/install.sh leave it
-  if (HAT_PRINTERS.includes(printer)) return s.u1Detect !== 'lanetag' ? '' : [
+  // already. On Kiln OS (its printer.cfg includes this file,
+  // py/u1/stage_u1_kiln.sh), Filament Detection "LaneTag for Klipper"
+  if (HAT_PRINTERS.includes(printer)) return !U1_LANETAG || s.u1Detect !== 'lanetag' ? '' : [
     '# The page\'s Peripherals card: Filament Detection "LaneTag for Klipper"',
-    '# the stock reader off (PAXX\'s disable-rfid-reader.cfg)',
+    '# the printer\'s own reader off',
     '[fm175xx_reader]',
     'enabled: False',
     '',
     '# LaneTag for Klipper reads the heads\' slots (its snapmaker_u1 platform,',
-    '# py/u1/stage_u1_paxx.sh); no Spoolman here',
+    '# py/u1/stage_u1_kiln.sh); no Spoolman here',
     '[lanetag_klipper]',
     'spoolman: False',
     '',
@@ -399,8 +404,8 @@ export interface PeripheralsHooks {
   setU1Lane(lane: number, state: string): void;   // live: a U1 lane's spool in, out, run out
   setU1Tag(lane: number, tag: U1Tag | null): void; // live: the tag on a U1 lane's spool
   u1Spools(colors: (number | null)[]): void;      // the model's spools
-  u1Lanetag?: boolean;                   // the U1 on PAXX with lanetag-klipper: its Filament Detection row
-  u1Camera?: boolean;                    // the U1 on PAXX: its case camera served at /webcam/ (the Case camera row)
+  u1Lanetag?: boolean;                   // the U1 on Kiln OS, with lanetag-klipper: its Filament Detection row
+  u1Camera?: boolean;                    // the U1 on Kiln OS: its case camera served at /webcam/ (the Case camera row)
   server: Promise<boolean>;              // server/ runs (the camera needs its camera.py)
 }
 
@@ -674,8 +679,7 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
   // The U1's four lanes (T0-T3): the spool in each, put in at the feeder's
   // port, loaded to the head or taken out, run out mid-print; and the tag on
   // it, which the RFID coil by the spool holder reads (FILAMENT_DT_QUERY)
-  // Who reads the U1's spool tags, as PAXX's Firmware Config picks it
-  // (Snapmaker Components, Filament Detection)
+  // Who reads the U1's spool tags on Kiln OS
   function detectRow() {
     row('Filament Detection', seg([['snapmaker', 'Snapmaker'], ['lanetag', 'LaneTag for Klipper']],
       () => state.u1Detect, (v) => {
@@ -684,8 +688,8 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
         save(h.printer, state);
         location.reload();
       }, 'Filament Detection'),
-      "Who reads the heads' tags, as PAXX's Firmware Config sets it: Snapmaker's own reader, or LaneTag for "
-      + 'Klipper (lanetag-klipper, its snapmaker_u1 platform) with the stock reader off. Changing it restarts the printer');
+      "Who reads the spools' tags: the printer's own reader (Snapmaker's signed tags), or the plugin LaneTag for "
+      + 'Klipper (Snapmaker\'s and OpenSpool tags) with that reader off. Changing it restarts the printer');
   }
 
   function feederRows() {
@@ -744,12 +748,12 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       box.append(spool, pick, file, runOut, at);
       row(`Lane ${i + 1} (T${i})`, box, i ? '' : 'Each lane\'s spool and the tag on it. Loaded: through the feeder to the head; At port: put in at the feeder, '
         + 'for the feeder to take (it loads on its own); None: taken out. Run out ends the spool mid-print. The RFID reader (two FM175xx '
-        + 'chips, a coil per spool) reads the tag: stock firmware MIFARE Classic (Snapmaker\'s signed tags only), PAXX also OpenSpool NTAG215');
+        + 'chips, a coil per spool) reads the tag: only MIFARE Classic tags signed by Snapmaker. An unsigned or OpenSpool tag shows as no spool, as on the printer');
     }
     api.u1Lanes = (lanes) => lanes.forEach((on, i) => { if (sw[i]) sw[i].textContent = on ? 'at the head' : 'clear of the head'; });
   }
 
-  // The U1's case camera on PAXX: on or off, and its picture
+  // The U1's case camera on Kiln OS: on or off, and its picture
   function caseCamRow() {
     const camLine = row('Case camera', seg([['off', 'Off'], ['on', 'On']], () => (state.camera ? 'on' : 'off'), (v) => {
       if ((v === 'on') === state.camera) return;
@@ -759,9 +763,8 @@ export function peripheralsCard(card: Card, state: PeripheralState, h: Periphera
       paint();
       status();
     }, 'Case camera'),
-    'The camera built into the chamber, as PAXX serves it: at /webcam/ and in Moonraker\'s webcams as "case" '
-      + '(Mainsail, Fluidd, HelixScreen). PAXX streams it over WebRTC; here it is PAXX\'s MJPEG choice (/webcam/stream, '
-      + '/webcam/snapshot.jpg), 16:9. The picture is the 3D view from the camera\'s place');
+    'The camera built into the chamber: at /webcam/ and in Moonraker\'s webcams as "case" (Mainsail, Fluidd, '
+      + 'HelixScreen), 16:9. The picture is the 3D view from the camera\'s place');
     const img = document.createElement('img');
     img.className = 'periph-cam';
     img.alt = 'The case camera\'s stream, as Moonraker\'s clients get it';

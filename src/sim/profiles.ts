@@ -81,9 +81,11 @@ export interface EmulatedBoard {
   // klippy's tree for this printer, a zip in public/klippy/ (default
   // klippy.zip, Kiln's): the U1's is Snapmaker's (py/u1/stage_u1.sh)
   bundle?: string;
-  // the same on PAXX's Extended Firmware (OS build "PAXX", the U1's
-  // default): Snapmaker's klippy with PAXX's patches (py/u1/stage_u1_paxx.sh)
-  paxxBundle?: string;
+  // the same on Kiln OS, where the printer has a bundle of its own (the
+  // U1's default): Kiln OS's klippy and config from its image, its builds'
+  // names (public/klippy/) and its firmware for the boards, main board
+  // first (py/u1/stage_u1_kiln.sh)
+  kiln?: { bundle: string; builds: string; images: string[] };
   // Pyodide packages its klippy imports beyond cffi and jinja2
   packages?: string[];
 }
@@ -181,10 +183,13 @@ export const PROFILES: PrinterProfile[] = [
     // Snapmaker U1: Snapmaker's lava/printer.cfg (u1-klipper 2.1.0)
     id: 'u1',
     // emulated (?engine=emulated&printer=u1): the main board and the four
-    // toolhead boards (qemu/hw/arm/kiln_u1.c) under Snapmaker's klippy
+    // toolhead boards (qemu/hw/arm/kiln_u1.c) under Kiln OS or
+    // Snapmaker's stock firmware
     board: {
       machine: 'kiln-u1-main', image: '/fw/u1-main.bin', config: '/config/u1/printer.cfg', hostname: 'lava',
-      bundle: 'u1.zip', paxxBundle: 'u1-paxx.zip', packages: ['numpy', 'cryptography'],
+      bundle: 'u1.zip', packages: ['numpy', 'cryptography'],
+      kiln: { bundle: 'u1-kiln.zip', builds: 'u1-builds.json',
+              images: ['/fw/u1-kiln-main.bin', ...U1_HEAD_PATHS.map(() => '/fw/u1-kiln-head.bin')] },
       // the toolheads over USB (Snapmaker's own build), at their by-path names
       boards: U1_HEAD_PATHS.map((path, i) => ({ machine: 'kiln-u1-head', image: '/fw/u1-head.bin', path, name: `e${i}` })),
     },

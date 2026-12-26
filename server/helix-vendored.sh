@@ -13,12 +13,14 @@
 #                                               shared, then creator5)
 #   kiln-sim/helixscreen-homeserver:kiln-ad5x   the AD5X's (patches/shared,
 #                                               then ad5x)
+#   kiln-sim/helixscreen-homeserver:kiln-u1     the Snapmaker U1's (patches/
+#                                               shared, then snapmakeru1)
 #
 # The build runs in HelixScreen's own x86 toolchain image (docker/
 # Dockerfile.x86, built once); about an hour on 4 cores the first time.
 #
-# usage: server/helix-vendored.sh <Kiln OS tree> [flsun|c5|ad5x]...
-#        (default: both)   WORK=<folder> (default ~/.cache/kiln-sim-helix)
+# usage: server/helix-vendored.sh <Kiln OS tree> [flsun|c5|ad5x|u1]...
+#        (default: all but u1, whose patches are in the U1 port's tree)   WORK=<folder> (default ~/.cache/kiln-sim-helix)
 #        CPUS=<n> (default 4)
 set -euo pipefail
 KILN=$(cd "$1" && pwd); shift
@@ -69,7 +71,8 @@ for TAG in $TAGS; do
         flsun) DIRS="$PATCHES/shared/helixscreen" ;;
         c5) DIRS="$PATCHES/shared/helixscreen $PATCHES/creator5/helixscreen" ;;
         ad5x) DIRS="$PATCHES/shared/helixscreen $PATCHES/ad5x/helixscreen" ;;
-        *) echo "unknown: $TAG (flsun, c5 or ad5x)" >&2; exit 1 ;;
+        u1) DIRS="$PATCHES/shared/helixscreen $PATCHES/snapmakeru1/helixscreen" ;;
+        *) echo "unknown: $TAG (flsun, c5, ad5x or u1)" >&2; exit 1 ;;
     esac
     SRC=src-$TAG
     rm -rf "$SRC"

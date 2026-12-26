@@ -13,7 +13,7 @@
 # renders often only then). POST /plug {"on": true|false}: the camera plugged in or out;
 # Kiln's webcam "Chamber/Bed" enabled or disabled in Moonraker's list.
 # {"webcam": {...}} with it registers another printer's entry instead
-# (the Snapmaker U1 on PAXX: its case camera, "case").
+# (the Snapmaker U1: its case camera, "case").
 #
 #   GET /webcam/stream, /webcam/?action=stream     MJPEG (multipart)
 #   GET /webcam/snapshot, /webcam/snapshot.jpg,

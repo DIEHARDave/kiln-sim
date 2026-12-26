@@ -32,7 +32,7 @@ import { ensureIsolated, isolationReloadPending } from './coi';
 import { Cards, ICONS, consoleCard, type Card } from './cards';
 import { stockMediaReady, stockMediaRows } from './stockmedia';
 import { testsCard } from './tests';
-import { addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
+import { U1_LANETAG, addonsCard, bleSetup, hubSetup, loadPeripherals, peripheralsCard, peripheralsConfig, readerPath, tagImage, vdsSetup, u1Setup, u1SpoolColors, SLEIGH_PRINTERS, HAT_PRINTERS, type PeripheralsView, type U1Tag } from './peripherals';
 import { sleighScreen } from './sleighscreen';
 import * as power from './power';
 import { getLimits, setHost, hostLoadCard } from './hostload';
@@ -237,13 +237,11 @@ if (!boardProfile) new MotorLab(cards.add('motor', 'Motor model', ICONS.motor).b
 // Kiln OS, where the sim has it (profile.stock: the T1's stock host,
 // server/stock/; stockprinter.ts). ?config=stock is stock's old name
 type KilnBuild = 'release' | 'dev';
-// 'paxx': the U1 on PAXX's Extended Firmware (Snapmaker's with PAXX's
-// klippy patches, its config includes and its HelixScreen)
-type OsBuild = KilnBuild | 'stock' | 'paxx';
-const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'], ad5x: ['release', 'dev'] };
-const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev', ad5x: 'release' };
-// the maker's firmware emulated (the others' isn't here)
-// the board runs its maker's own klippy (the U1: Snapmaker's), no Kiln OS build
+type OsBuild = KilnBuild | 'stock';
+const BUILDS_OF: Record<string, KilnBuild[]> = { creator5pro: ['release', 'dev'], flsunt1: ['dev'], flsunv400: ['dev'], ad5x: ['release', 'dev'], u1: ['dev'] };
+const DEFAULT_BUILD: Record<string, KilnBuild> = { creator5pro: 'release', flsunt1: 'dev', flsunv400: 'dev', ad5x: 'release', u1: 'dev' };
+// the board runs its maker's own klippy too (the U1: Snapmaker's), the
+// stock firmware emulated (the others' isn't here)
 const makerKlippy = !!boardProfile?.board?.bundle;
 // ?boards=server: the maker's emulated printer (the U1) with its boards and
 // klippy on the server (server/native/: native QEMU in lockstep with
@@ -277,28 +275,26 @@ function nativeSync(): void {
 const hasStock = !!profile.stock || makerKlippy;
 // the maker's system, by name (its screen's, where only that runs here)
 const stockName = profile.stock ?? profile.stockScreen?.name ?? 'stock';
-// the maker's firmware with PAXX's Extended Firmware over it (the U1)
-const hasPaxx = !!boardProfile?.board?.paxxBundle;
 const osBuild: OsBuild = (() => {
   const has = BUILDS_OF[profile.id] ?? ['release'];
   const dflt = DEFAULT_BUILD[profile.id] ?? has[0];
   const want = params.get('build') ?? (params.get('config') === 'stock' ? 'stock' : null);
-  // the maker's: PAXX's where it's here, unless ?build=stock
-  if (makerKlippy) return hasPaxx && want !== 'stock' ? 'paxx' : 'stock';
+  // simulated, the U1 has its maker's screen only
+  if (profile.id === 'u1' && !boardProfile) return 'release';
   if (want === 'stock') return hasStock ? 'stock' : dflt;
   return want && has.includes(want as KilnBuild) ? (want as KilnBuild) : dflt;
 })();
-// the screen bar names the system: the maker on its own firmware (the U1
-// has no Kiln OS build, simulated or emulated)
-const systemName = (): string => (osBuild === 'paxx' ? 'PAXX'
-  : osBuild === 'stock' || profile.id === 'u1' ? profile.name.split(' ')[0] : 'Kiln OS');
+// the screen bar names the system: the maker on its own firmware (the
+// simulated U1 too)
+const systemName = (): string => (osBuild === 'stock' || (profile.id === 'u1' && !boardProfile)
+  ? profile.name.split(' ')[0] : 'Kiln OS');
 panel.setSystem(systemName());
 // Kiln OS's own config (PRINT_START, macros, extras), or the stock one
 const kilnOs = osBuild === 'release' || osBuild === 'dev';
 const kilnConfig = kilnOs && (!boardProfile || !!boardProfile.board?.kilnConfig);
 const kilnBuild: KilnBuild = kilnOs ? osBuild : DEFAULT_BUILD[profile.id] ?? 'release';
 
-// The real HelixScreen (server/) on an emulated printer: Kiln OS's (the U1: PAXX's), for
+// The real HelixScreen (server/) on an emulated printer: Kiln OS's, for
 // this printer and its build, running on the printer's host beside
 // Moonraker (server/screend.py starts it, one at a time, as the printer
 // boots into it), so showing it or the page's panel never touches it
@@ -354,7 +350,7 @@ function showScreen(): void {
   if (helix) {
     const src = '/helixscreen/';
     helixFrame = frame(helixFrame, 'HelixScreen', src);
-    screenNote.textContent = `The real HelixScreen, ${osBuild === 'paxx' ? "the release PAXX's Extended Firmware pins" : "Kiln OS's"}, `
+    screenNote.textContent = "The real HelixScreen, Kiln OS's, "
       + "running on the printer's host beside a real Moonraker serving this printer's klippy (server/). ";
     screenNote.append(openLink(src), '.');
   } else if (stock && !remoteUp) {
@@ -374,7 +370,7 @@ function showScreen(): void {
   }
   bezel.style.width = `${panelSize.w + 32}px`;
   bezel.style.height = `${panelSize.h + 32}px`;
-  screenCard.setStatus(helix ? (osBuild === 'paxx' ? 'HelixScreen, PAXX' : `HelixScreen, Kiln OS ${kilnBuild === 'dev' ? 'Dev' : 'Release'}`)
+  screenCard.setStatus(helix ? `HelixScreen, Kiln OS ${kilnBuild === 'dev' ? 'Dev' : 'Release'}`
     : stock ? `${stockName} (stock)` : "The sim's screen");
 }
 const screenSeg = (() => {
@@ -578,8 +574,7 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
     screenSeg.hidden = false;
     paceListeners.forEach((f) => f());
     void hostLimits();
-    // Kiln OS's build, or PAXX's HelixScreen (the U1)
-    const build = osBuild === 'paxx' ? 'paxx' : kilnOs ? kilnBuild : 'off';
+    const build = kilnOs ? kilnBuild : 'off';
     try {
       const r = await fetch('/kiln-screen/screen', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -604,32 +599,11 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
     showScreen();
     layout();
   });
-  if (emulated && !klipperEngine && makerKlippy) {
-    // the maker's own firmware: as Snapmaker ships it, or PAXX's Extended
-    // Firmware over it (the default: its klippy patches, config includes
-    // and HelixScreen)
-    settingRow('OS build', segment([['stock', 'Stock firmware'], ['paxx', 'PAXX Extended']] as const,
-      () => osBuild, (v) => {
-        if (v === osBuild || (v === 'paxx' && !hasPaxx)) return;
-        const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
-        if ((state === 'printing' || state === 'paused')
-            && !confirm('A print is running. Changing the OS build restarts the printer and ends it. Change it?')) return;
-        params.delete('config');
-        if (v === 'paxx' || (v === 'stock' && !hasPaxx)) params.delete('build'); else params.set('build', v);
-        location.search = params.toString();
-      }, 'OS build'),
-      `No Kiln OS build has the ${profile.name}: Snapmaker's own firmware, or PAXX's Extended Firmware over it`
-      + ' (its klippy patches, config includes and HelixScreen). Changing it restarts the printer');
-    settingRow('Boards', segment([['tab', 'In this tab'], ['server', 'On the server']] as const,
-      () => (serverBoards ? 'server' : 'tab'), (v) => {
-        if ((v === 'server') === serverBoards) return;
-        if (v === 'server') params.set('boards', 'server'); else params.delete('boards');
-        location.search = params.toString();
-      }, 'Boards'),
-      'Where the boards and klippy run: emulated in this tab (WebAssembly), or natively on the server'
-      + ' (server/native/: faster; the OS build is the one the server runs, and the tab follows its Moonraker)');
-  } else if (emulated && !klipperEngine) {
-    const row = settingRow('OS build', segment([['release', 'Kiln OS Release'], ['dev', 'Dev'], ['stock', 'Stock firmware']] as const,
+  if (emulated && !klipperEngine) {
+    // a printer with only the development build: one Kiln OS
+    const oneKiln = (BUILDS_OF[profile.id] ?? []).length === 1 && !!boardProfile?.board?.kiln;
+    const row = settingRow('OS build', segment(oneKiln ? [['dev', 'Kiln OS'], ['stock', 'Stock firmware']]
+      : [['release', 'Kiln OS Release'], ['dev', 'Dev'], ['stock', 'Stock firmware']],
       () => osBuild, (v) => {
         if (v === osBuild || (v === 'stock' ? !hasStock : !(BUILDS_OF[profile.id] ?? []).includes(v as KilnBuild))) return;
         const state = String((klippy as KlippyTransport).statusOf('print_stats')?.state ?? '');
@@ -641,7 +615,7 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
       }, 'OS build'), '');
     const note = row.querySelector('small') ?? row.appendChild(document.createElement('small'));
     const seg = row.querySelector('.card-seg') as HTMLElement;
-    void fetch(`${import.meta.env.BASE_URL}klippy/builds.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    void fetch(`${import.meta.env.BASE_URL}klippy/${boardProfile?.board?.kiln?.builds ?? 'builds.json'}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
       .then((b: Record<string, { name: string; commit: string }> | null) => {
         const name = (v: KilnBuild) => b?.[v]?.name ?? v;
         for (const btn of seg.querySelectorAll<HTMLButtonElement>('button')) {
@@ -654,7 +628,7 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
           }
           const ok = (BUILDS_OF[profile.id] ?? []).includes(v);
           btn.disabled = !ok;
-          if (b?.[v]) btn.textContent = `${v === 'dev' ? 'Dev' : 'Kiln OS Release'} (${b[v].name})`;
+          if (b?.[v]) btn.textContent = `${oneKiln ? 'Kiln OS' : v === 'dev' ? 'Dev' : 'Kiln OS Release'} (${b[v].name})`;
           btn.title = ok ? (b?.[v]?.commit ? `Kiln OS ${b[v].name}, ${b[v].commit}` : '')
             : `No Kiln OS release has the ${profile.name} yet`;
         }
@@ -664,6 +638,16 @@ function settingRow(label: string, control: HTMLElement, note = ''): HTMLElement
           + (hasStock ? `, or the maker's own firmware (${stockName}) with its screen` : '')
           + '. Changing it restarts the printer');
       });
+    if (makerKlippy) {
+      settingRow('Boards', segment([['tab', 'In this tab'], ['server', 'On the server']] as const,
+        () => (serverBoards ? 'server' : 'tab'), (v) => {
+          if ((v === 'server') === serverBoards) return;
+          if (v === 'server') params.set('boards', 'server'); else params.delete('boards');
+          location.search = params.toString();
+        }, 'Boards'),
+        'Where the boards and klippy run: emulated in this tab (WebAssembly), or natively on the server'
+        + ' (server/native/: faster; the OS build is the one the server runs, and the tab follows its Moonraker)');
+    }
   }
   settingsCard.setStatus(`${speed}×`);
 }
@@ -1110,11 +1094,10 @@ if (periph) {
     setU1Lane: (lane, st) => { session?.setU1Lane(lane, st); void nativeSet({ lane, state: st }); },
     setU1Tag: (lane, tag) => { session?.setU1Tag(lane, tag); void nativeSet({ tagLane: lane, tag: nativeTag(tag) }); },
     u1Spools: (colors) => scene.setSpools(colors),
-    // the PAXX bundle stages lanetag-klipper (py/u1/stage_u1_paxx.sh)
-    u1Lanetag: osBuild === 'paxx',
-    // PAXX serves the U1's case camera; stock's goes through Snapmaker's
+    u1Lanetag: kilnOs && U1_LANETAG,
+    // Kiln OS serves the U1's case camera; stock's goes through Snapmaker's
     // unisrv (MQTT), not modeled
-    u1Camera: osBuild === 'paxx',
+    u1Camera: kilnOs,
     server: serverReady,
   });
   void serverReady.then((on) => { if (on && !powerOff) cameraFeed(periph.camera && cameraHere); });
@@ -1154,10 +1137,9 @@ if (profile.stock) {
 // Moonraker's network), at 5 a second while it is plugged in
 let cameraTimer = 0;
 let cameraGen = 0; // a frame in flight from an older feed starts no timer
-// the U1's camera is its case camera, on PAXX only: PAXX's [webcam case]
-// (its MJPEG choice; PAXX streams WebRTC), 16:9
+// the U1's camera is its case camera, on Kiln OS only, 16:9
 const caseCam = HAT_PRINTERS.includes(profile.id);
-const cameraHere = !caseCam || osBuild === 'paxx';
+const cameraHere = !caseCam || kilnOs;
 const CASE_WEBCAM = { name: 'case', service: 'mjpegstreamer-adaptive', stream_url: '/webcam/stream',
   snapshot_url: '/webcam/snapshot.jpg', aspect_ratio: '16:9', target_fps: 15, target_fps_idle: 5 };
 function cameraFeed(on: boolean): void {
@@ -1202,7 +1184,9 @@ if (delta && klippy && boardProfile?.board && !powerOff && !serverBoards && (osB
     const [disk, bridge] = await Promise.all([diskReady, serverReady]);
     startSession({
       ...board,
-      bundle: osBuild === 'paxx' ? board.paxxBundle : board.bundle,
+      // a printer with a bundle of its own: Kiln OS's, with its firmware on the boards
+      ...(kilnOs && board.kiln ? { bundle: board.kiln.bundle, image: board.kiln.images[0], hostname: 'snapmakeru1',
+        boards: board.boards?.map((b, i) => ({ ...b, image: board.kiln!.images[i + 1] })) } : {}),
       // Kiln OS's own config (its PRINT_START and macros), unless ?config=stock
       config: !kilnConfig || !board.kilnConfig ? board.config
         : kilnBuild === 'release' && board.releaseConfig ? board.releaseConfig : board.kilnConfig,

@@ -8,9 +8,8 @@
 #
 # extras/lanetag_klipper.py (this simulator's, staged by py/stage.sh)
 # calls load_config() here in place of the plugin's own entry point. On
-# the Snapmaker U1 (py/u1/stage_u1_paxx.sh) the same, with the plugin's
-# snapmaker_u1 platform from where its installer puts it
-# (/oem/printer_data/lanetag-klipper) and no Bluetooth.
+# the Snapmaker U1 (py/u1/stage_u1_kiln.sh) the same, with the plugin's
+# snapmaker_u1 platform and no Bluetooth.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import importlib, logging, os, pkgutil, sys
@@ -24,7 +23,7 @@ def link_entry(plugin, entry):
     """klippy's extras/lanetag_klipper.py as a link to the plugin's entry
     point, as its installer leaves it (snapmaker_u1/install.sh; its name
     migration wants a link there). The entry point in the plugin's folder is
-    this simulator's (py/u1/stage_u1_paxx.sh)"""
+    this simulator's (py/u1/stage_u1_kiln.sh)"""
     import extras
     path = os.path.join(os.path.dirname(extras.__file__), 'lanetag_klipper.py')
     target = os.path.join(plugin, entry, 'lanetag_klipper.py')
