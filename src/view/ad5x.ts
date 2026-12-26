@@ -43,8 +43,8 @@ const Z_FRONT = [-26, 246], Z_ROD_DX = 15, Z_FRONT_Y = 2, Z_BACK_Y = 266; // eac
 // the IFS on the right side: spools 190 across, 66 wide, two rows
 const SPOOL_R = 95, SPOOL_W = 66;
 const SPOOL_IN = 18;      // the spool's inner flange, out from the side panel
-const SPOOLS = [          // channels 1-4: front top, back top, front bottom, back bottom
-  { Y: 12, H: 296 }, { Y: 212, H: 296 }, { Y: 12, H: 100 }, { Y: 212, H: 100 },
+export const SPOOLS = [   // channels 1-4: front top, front bottom, back top, back bottom
+  { Y: 12, H: 296 }, { Y: 12, H: 100 }, { Y: 212, H: 296 }, { Y: 212, H: 100 },
 ];
 const SPOOL_COLORS = [0x2c96dc, 0xbfc2c7, 0xef8a2c, 0x2b2c30];
 const BOX = { x0: X1 + 4, x1: X1 + 92, y0: 60, y1: 164, h0: 398, h1: 468 };
@@ -509,7 +509,7 @@ export class Ad5xModel {
     const ports = [0, 1, 2, 3].map((i) => BOX.y0 + 22 + i * 20);
     for (const y of ports) this.cylV(r, M.holder, 4, X1 + 60, y, BOX.h0 - 8, BOX.h0);
     // a tube from each port down to its spool, outside the spools
-    const portOf = [0, 3, 1, 2]; // front spools from the front ports
+    const portOf = [0, 1, 3, 2]; // front spools from the front ports
     SPOOLS.forEach((p, i) => {
       const y = ports[portOf[i]];
       const pts = [
