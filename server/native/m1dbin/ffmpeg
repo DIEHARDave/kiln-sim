@@ -1,0 +1,27 @@
+#!/bin/bash
+# ffmpeg on the emulated M1D: a capture from the nozzle camera (-f v4l2 -i
+# /dev/video0) gets its frames from nozzlecam.py; the rest, and any other
+# use, is the real one's.
+FF=/usr/bin/ffmpeg
+args=() v4l2= dev=
+while [ $# -gt 0 ]; do
+    if [ -z "$dev" ]; then      # the input's options
+        case "$1 ${2:-}" in
+            "-f v4l2" | "-f video4linux2") v4l2=1; shift 2; continue ;;
+            "-input_format "* | "-video_size "* | "-framerate "*) skipped+=("$1" "$2"); shift 2; continue ;;
+            "-i "*)
+                dev=$2
+                if [ -n "$v4l2" ]; then args+=(-f mjpeg -framerate 30 -i pipe:0)
+                else args+=("${skipped[@]}" -i "$2"); fi
+                shift 2; continue ;;
+        esac
+    fi
+    args+=("$1"); shift
+done
+[ -n "$v4l2" ] || exec "$FF" "${args[@]}"
+if [ ! -e "$dev" ]; then
+    echo "[video4linux2,v4l2] Cannot open video device $dev: No such file or directory" >&2
+    exit 1
+fi
+curl -sfN "http://127.0.0.1:${KILN_M1D_CAMERA:-7186}/nozzle.mjpeg" | "$FF" "${args[@]}"
+exit "${PIPESTATUS[1]}"

@@ -131,14 +131,27 @@ and nozzles in and takes them out.
   `{"tag": {"text": "SPOOL:12"}}` (an `"openspool"` object, a dump as
   `"memory"` in hex, `{}` for a blank tag, `null` to take it off) and
   `{"weight": 850}`. `GET /reader` shows them, and a tag the printer wrote.
+- **Nozzle calibration** (`_TOOL_LOCATE`): the camera that looks up at a
+  nozzle (`nozzlecam.py`, USB 05a3:9230) and the switch a nozzle presses
+  (main board, `PE9`). The picture is the photo the printer took of that
+  nozzle, from the backup (`<run dir>/photos/printer`), moved to where the
+  emulated nozzle is. Sovol's own scripts and neural net find it there.
+  `POST /peripherals` moves a nozzle in its holder
+  (`{"nozzle": 3, "offset": [-0.7, 0.4, -0.2]}`, in mm from T0's). On port
+  7186, `GET /nozzle.jpg` is the camera's picture now, and `POST /camera`
+  takes `{"plugged": false}` or `{"photos": "NAME"}`, another folder of
+  photos: another printer's, or a calibration's that failed.
+- **Programs**: klippy starts the printer's own (`gcode_shell_command`), as
+  on the printer. In the tab it can't.
 - **Add-ons**: `m1drun.sh sh` is a shell on the emulated printer. `~` is
   `/home/sovol`, and `sudo` and `systemctl restart klipper` or `moonraker`
   work, so an add-on's own installer runs as on the printer.
 
 Tested on 2026-12-25: G28 with Sovol's Z calibration, `QUAD_GANTRY_LEVEL`,
 every tool change, a feeder load, and a three-head print with
-`START_PRINT` (about 11 minutes). It runs at about real time, and at about
+`START_PRINT` (about 11 minutes). `_TOOL_LOCATE` takes 13 minutes and finds
+all six nozzles within 0.03 mm of where they were put. It runs at about real time, and at about
 0.8x while it probes the bed.
 
-Not modeled: the bootloaders, the cameras, Sovol's touchscreen, the tool
-offset sensor (`tools_calibrate`) and the optional heated chamber board.
+Not modeled: the bootloaders, the other cameras (the webcam, the two of the
+X rotation check), Sovol's touchscreen and the optional heated chamber board.

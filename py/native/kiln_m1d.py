@@ -219,6 +219,18 @@ FEED_GEAR = 30.0        # from the switch to the feed gear
 TUBE_MM = (1250.0, 1150.0, 1100.0, 1050.0, 1000.0, 950.0)
 HEAD_GEAR = 25.0        # from the toolhead's switch to its extruder gear
 
+# The nozzle calibration's hardware, past the bed: a camera looking up
+# (nozzlecam.py has its picture) and a switch a nozzle presses. Where T0 is
+# over the camera's middle, and what the other nozzles are off from it, as a
+# real M1D measured them (its [tool T1-6] gcode offsets: X and Y where the
+# head has to go, Z how much lower to touch)
+CAMERA_AT = (301.80, 341.89)
+CAMERA_SEES = (8.0, 5.0)        # to its picture's edge and a bit
+NOZZLE_OFF = ((0.0, 0.0, 0.0), (-0.891, 0.224, -0.064), (-0.840, 0.448, -0.124),
+              (-0.827, 0.240, -0.085), (-0.815, 0.360, -0.058),
+              (-0.845, 0.258, -0.042), (-0.778, 0.130, -0.096))
+SENSOR_AT, SENSOR_R, SENSOR_H = (295.0, 308.7), 4.0, 0.45
+
 # The trail of where the motors were (GET /path, the page's 3D view): a
 # sample every PATH_S of the printer's time while something moves
 PATH_S = 0.004
@@ -246,6 +258,7 @@ class M1dWorld:
         self.lanes = [FEED_GEAR + 1.0] * 6
         self.spool0 = True
         self.wheel = [0.0] * 6
+        self.nozzles = [list(o) for o in NOZZLE_OFF]
         self.dirty = True
         self.unsaved, self.saved_at = False, 0.0
         self.trail = collections.deque(maxlen=PATH_KEEP)
@@ -264,13 +277,15 @@ class M1dWorld:
         self.docked = [bool(d) for d in kept['docked']]
         self.head, self.turn = kept['head'], kept['turn']
         self.lanes, self.spool0 = kept['lanes'], kept['spool0']
+        self.nozzles = kept.get('nozzles', self.nozzles)
 
     def save(self):
         if not self.keep:
             return
         with open(self.keep + '.tmp', 'w') as f:
             json.dump({'docked': self.docked, 'head': self.head, 'turn': self.turn,
-                       'lanes': self.lanes, 'spool0': self.spool0}, f)
+                       'lanes': self.lanes, 'spool0': self.spool0,
+                       'nozzles': self.nozzles}, f)
         os.replace(self.keep + '.tmp', self.keep)
 
     def save_soon(self):
@@ -281,7 +296,8 @@ class M1dWorld:
 
     def set(self, msg):
         # {"lane": 0 (T0's spool) or 1-6, "in": bool}: filament put in or
-        # pulled out; {"dock": 1-6, "in": bool}: a nozzle put in or taken out
+        # pulled out; {"dock": 1-6, "in": bool}: a nozzle put in or taken
+        # out; {"nozzle": 0-6, "offset": [x, y, z]}: how it sits (NOZZLE_OFF)
         with self.lock:
             on = bool(msg.get('in', True))
             if 'lane' in msg:
@@ -292,6 +308,11 @@ class M1dWorld:
                     self.lanes[n - 1] = FEED_GEAR + 1.0 if on else None
             if 'dock' in msg and 1 <= int(msg['dock']) <= 6:
                 self.docked[int(msg['dock']) - 1] = on
+            if 'nozzle' in msg:
+                x, y, z = (float(v) for v in msg['offset'])
+                if not 0 <= int(msg['nozzle']) <= 6:
+                    raise ValueError("nozzle: 0 to 6")
+                self.nozzles[int(msg['nozzle'])] = [x, y, z]
             self.dirty = True
             self.save()
 
@@ -299,7 +320,34 @@ class M1dWorld:
         return {'pos': {k: round(v, 4) for k, v in self.pos.items()},
                 'docked': self.docked, 'head': None if self.head is None else self.head + 1,
                 'locked': self.turn >= LOCK_AT, 'lanes': self.lanes, 'spool0': self.spool0,
-                'eddy_hz': self.hz}
+                'eddy_hz': self.hz, 'nozzles': self.nozzles, 'camera': self._in_view(),
+                'sensor': self.levels.get(('main', 'E9'), False)}
+
+    def _tips(self):
+        # each head's nozzle: (tool, x, y, how high its tip is), where T0
+        # would have to be to put its tip there
+        p = self.pos
+        out = []
+        if len(p) < 13:
+            return out
+        for tool, x, h in ((0, p['x'], p['lift'] - self.lift_work),
+                           (None if self.head is None else self.head + 1, p['x1'], 0.0)):
+            if tool is not None:
+                ox, oy, oz = self.nozzles[tool]
+                out.append((tool, x - ox, p['y'] - oy, self._z(x, p['y']) + h - oz))
+        return out
+
+    def _in_view(self):
+        for tool, x, y, _ in self._tips():
+            dx, dy = x - CAMERA_AT[0], y - CAMERA_AT[1]
+            if abs(dx) < CAMERA_SEES[0] and abs(dy) < CAMERA_SEES[1]:
+                return {'tool': tool, 'dx': round(dx, 4), 'dy': round(dy, 4)}
+        return None
+
+    def _sensor(self):
+        self.level('main', 'E9', any(
+            math.hypot(x - SENSOR_AT[0], y - SENSOR_AT[1]) < SENSOR_R and h <= SENSOR_H
+            for _, x, y, h in self._tips()))
 
     def path(self, since=None):
         # the samples after the first `since` ([time, x, x1, y, z, lift, e0,
@@ -371,6 +419,7 @@ class M1dWorld:
         self.level('t0', 'A10', p['lift'] >= 0.0)
         self.level('feed', 'B12', p['selector'] <= 0.0)
         self._eddy()
+        self._sensor()
         self._changer(moved.get('e1', 0.0))
         self._filament(moved.get('e1', 0.0), moved.get('feed', 0.0))
 
