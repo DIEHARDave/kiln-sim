@@ -158,7 +158,11 @@ and nozzles in and takes them out.
   `m1drun.sh sh systemctl restart sovol_ui` restarts it.
   Moonraker is the only network it has: `sovol_app` would register the
   printer at Sovol's servers and look for updates there. So its Wi-Fi page
-  finds nothing, and it sees no USB sticks.
+  finds nothing, and it sees no USB sticks. With `m1drun.sh system` it does.
+- **The rest of the printer** (`m1drun.sh system`,
+  [`server/m1dstock/`](../m1dstock/README.md)): its whole Debian in a VM, with
+  USB (an Ethernet adapter, sticks, the webcam), Wi-Fi and Bluetooth (the
+  toolhead cameras, a scale).
 - **Programs**: klippy starts the printer's own (`gcode_shell_command`), as
   on the printer. In the tab it can't.
 - **Add-ons**: `m1drun.sh sh` is a shell on the emulated printer. `~` is
@@ -171,5 +175,4 @@ every tool change, a feeder load, and a three-head print with
 all six nozzles within 0.03 mm of where they were put. It runs at about real time, and at about
 0.8x while it probes the bed.
 
-Not modeled: the bootloaders, the other cameras (the webcam, the two of the
-X rotation check), Wi-Fi, Bluetooth and USB sticks.
+Not modeled: the bootloaders.

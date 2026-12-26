@@ -1,0 +1,7 @@
+[Unit]
+Description=Kiln simulator: the touchscreen's hardware
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /run/kiln/sim/screen.sh

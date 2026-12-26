@@ -1,0 +1,32 @@
+#!/bin/busybox sh
+# The first program of the emulated M1D's VM (make-disk.sh): the printer's
+# root file system from the disk, /home/sovol from the host (the files the
+# emulated klippy and Moonraker have open there), and the VM's units in /run.
+B=/bin/busybox
+$B mkdir -p /proc /sys /dev /mnt
+$B mount -t proc proc /proc
+$B mount -t devtmpfs dev /dev
+for a in $($B cat /proc/cmdline); do
+    case $a in kiln.time=*) $B date -s "@${a#*=}" >/dev/null ;; esac
+done
+$B mount -t ext4 -o noatime /dev/vda /mnt || exec $B sh
+$B mount -t tmpfs -o mode=755 run /mnt/run
+$B mkdir -p /mnt/run/kiln/home /mnt/run/kiln/sim /mnt/run/systemd/system /mnt/run/udev/rules.d
+$B mount --bind /mnt/home/sovol /mnt/run/kiln/home
+O=trans=virtio,version=9p2000.L,msize=262144
+$B mount -t 9p -o $O,cache=mmap home /mnt/home/sovol || exec $B sh
+$B mount -t 9p -o $O,ro kiln /mnt/run/kiln/sim || exec $B sh
+# what the shared home doesn't have, and the arm64 Pythons
+for d in /mnt/run/kiln/home/*/; do
+    n=$($B basename "$d")
+    [ -n "$($B ls -A "/mnt/home/sovol/$n" 2>/dev/null)" ] && [ "$n" != klippy-env ] && [ "$n" != moonraker-env ] && continue
+    $B mkdir -p "/mnt/home/sovol/$n"
+    $B mount --bind "$d" "/mnt/home/sovol/$n"
+done
+[ -e /mnt/home/sovol/printer_data/systemd ] || $B cp -r /mnt/run/kiln/home/printer_data/systemd /mnt/home/sovol/printer_data/
+[ -d /mnt/run/kiln/sim/network ] && $B cp -r /mnt/run/kiln/sim/network /mnt/run/systemd/
+$B cp -r /mnt/run/kiln/sim/system/. /mnt/run/systemd/system/
+$B cp /mnt/run/kiln/sim/*.rules /mnt/run/udev/rules.d/ 2>/dev/null
+$B umount /proc
+$B mount --move /dev /mnt/dev
+exec $B switch_root /mnt /sbin/init

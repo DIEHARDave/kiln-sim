@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -32,6 +33,22 @@ struct shown { unsigned int yoffset, frames, porth, blank; };
  * sets it through the register driver, /sys/class/sunxi_dump) */
 #define PORTH 0x0300B10C
 
+/* (mapped, not read and written: in the VM /dev/fb0 is a PCI device's memory) */
+static struct shown *shown(void)
+{
+    static struct shown *at;
+    static struct shown none;
+    if (!at) {
+        int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+        char *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, MEM & ~4095);
+        close(fd);
+        if (m == MAP_FAILED)
+            return &none;
+        at = (struct shown *)(m + (MEM & 4095));
+    }
+    return at;
+}
+
 static int real(int fd, unsigned long req, void *arg)
 {
     return syscall(SYS_ioctl, fd, req, arg);
@@ -39,8 +56,7 @@ static int real(int fd, unsigned long req, void *arg)
 
 static int fb_ioctl(int fd, unsigned long req, void *arg)
 {
-    struct shown s = { 0 };
-    pread(fd, &s, sizeof(s), MEM);
+    struct shown *s = shown();
     switch (req) {
     case FBIOGET_VSCREENINFO: {
         struct fb_var_screeninfo *v = arg;
@@ -48,7 +64,7 @@ static int fb_ioctl(int fd, unsigned long req, void *arg)
         v->xres = v->xres_virtual = W;
         v->yres = H;
         v->yres_virtual = H * PAGES;
-        v->yoffset = s.yoffset;
+        v->yoffset = s->yoffset;
         v->bits_per_pixel = 32;
         v->blue = (struct fb_bitfield){ 0, 8, 0 };
         v->green = (struct fb_bitfield){ 8, 8, 0 };
@@ -75,14 +91,12 @@ static int fb_ioctl(int fd, unsigned long req, void *arg)
             errno = EINVAL;
             return -1;
         }
-        s.yoffset = v->yoffset;
-        s.frames++;
-        pwrite(fd, &s, 8, MEM);
+        s->yoffset = v->yoffset;
+        s->frames++;
         return 0;
     }
     case FBIOBLANK:
-        s.blank = (unsigned long)arg != 0;
-        pwrite(fd, &s.blank, 4, MEM + 12);
+        s->blank = (unsigned long)arg != 0;
         return 0;
     }
     errno = ENOTTY;
@@ -182,12 +196,8 @@ static ssize_t reg_write(void *write, const char *buf, size_t n)
     unsigned long addr = strtoul(line, &value, 16);
     if (!write)
         selected = addr;
-    else if (addr == PORTH) {
-        unsigned int v = strtoul(value, NULL, 16);
-        int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
-        pwrite(fd, &v, 4, MEM + 8);
-        close(fd);
-    }
+    else if (addr == PORTH)
+        shown()->porth = strtoul(value, NULL, 16);
     return n;
 }
 
@@ -197,11 +207,8 @@ static ssize_t reg_read(void *write, char *buf, size_t n)
     char line[16];
     if (write || !selected)
         return 0;
-    if (selected == PORTH) {
-        int fd = open("/dev/fb0", O_RDONLY | O_CLOEXEC);
-        pread(fd, &v, 4, MEM + 8);
-        close(fd);
-    }
+    if (selected == PORTH)
+        v = shown()->porth;
     selected = 0;
     int len = snprintf(line, sizeof(line), "0x%08x\n", v);
     if ((size_t)len > n)
@@ -209,6 +216,28 @@ static ssize_t reg_read(void *write, char *buf, size_t n)
     memcpy(buf, line, len);
     return len;
 }
+
+/* the VM's kernel has no place for the SoC's id file: it is in KILN_SYS_INFO */
+static const char *moved(const char *path)
+{
+    const char *info = getenv("KILN_SYS_INFO");
+    return info && !strcmp(path, "/sys/class/sunxi_info/sys_info") ? info : path;
+}
+
+#define OPEN(name)                                                      \
+int name(const char *path, int flags, ...)                              \
+{                                                                       \
+    static int (*next)(const char *, int, ...);                         \
+    va_list ap;                                                         \
+    va_start(ap, flags);                                                \
+    int mode = flags & (O_CREAT | __O_TMPFILE) ? va_arg(ap, int) : 0;   \
+    va_end(ap);                                                         \
+    if (!next)                                                          \
+        next = dlsym(RTLD_NEXT, #name);                                 \
+    return next(moved(path), flags, mode);                              \
+}
+OPEN(open)
+OPEN(open64)
 
 FILE *fopen(const char *path, const char *mode)
 {
@@ -222,5 +251,10 @@ FILE *fopen(const char *path, const char *mode)
     }
     if (!next)
         next = dlsym(RTLD_NEXT, "fopen");
-    return next(path, mode);
+    return next(moved(path), mode);
+}
+
+FILE *fopen64(const char *path, const char *mode)
+{
+    return fopen(path, mode);
 }
