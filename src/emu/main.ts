@@ -2,6 +2,7 @@
 // The Creator 5 Pro mainboard firmware on QEMU (kiln-c5-mainboard)
 // compiled to wasm, alone or with klippy (Pyodide) in lockstep on its
 // clock. See kilnboard.js (the board) and klippyhost.js (klippy's side).
+import { loadFirmware } from './firmware';
 import { KilnBoard, FREE_RUN, LOCKSTEP } from './kilnboard.js';
 import { setupKlippyHost } from './klippyhost.js';
 
@@ -42,7 +43,7 @@ async function boot(image: string, mode: string) {
   const lockstep = mode === 'klippy';
   const free = $('freerun') as HTMLInputElement;
   status('Loading the emulator…');
-  const firmware = new Uint8Array(await (await fetch(image)).arrayBuffer());
+  const firmware = await loadFirmware(image);
   const qemuUrl = new URL(QEMU_JS, location.href);
   const factory = (await import(/* @vite-ignore */ qemuUrl.href)).default;
   const board: KilnBoard = await KilnBoard.boot({
