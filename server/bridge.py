@@ -37,8 +37,14 @@ def drop_moonraker():
 
 
 class PageSocket(tornado.websocket.WebSocketHandler):
+    def prepare(self):
+        # only the sim's page: this socket is the printer's klippy. Here and
+        # not only in check_origin, which Tornado 6.6 doesn't call when Origin
+        # and Host name the same site (DNS rebinding)
+        if not origins.allowed(self.request.headers.get('Origin'), self.request.host):
+            raise tornado.web.HTTPError(403)
+
     def check_origin(self, origin):
-        # only the sim's page: this socket is the printer's klippy
         return origins.allowed(origin, self.request.host)
 
     def open(self):

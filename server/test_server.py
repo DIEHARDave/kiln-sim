@@ -205,16 +205,26 @@ if bridge:
         def get_app(self):
             return tornado.web.Application([(r"/kiln-bridge/?", bridge.PageSocket)])
 
-        def tab(self, origin=None):
+        def tab(self, origin=None, host=None):
             request = tornado.httpclient.HTTPRequest(
                 "ws://127.0.0.1:%d/kiln-bridge/" % self.get_http_port(),
-                headers={"Origin": origin or "http://127.0.0.1:%d" % self.get_http_port()})
+                headers={"Origin": origin or "http://127.0.0.1:%d" % self.get_http_port(),
+                         **({"Host": host} if host else {})})
             return tornado.websocket.websocket_connect(request)
 
         @tornado.testing.gen_test
         async def test_other_sites_are_refused(self):
             with self.assertRaises(tornado.httpclient.HTTPClientError) as e:
                 await self.tab("https://example.com")
+            self.assertEqual(e.exception.code, 403)
+            self.assertIsNone(bridge.bridge.page)
+
+        @tornado.testing.gen_test
+        async def test_a_site_that_points_its_name_here_is_refused(self):
+            # DNS rebinding: Origin and Host agree, and Tornado 6.6 then
+            # doesn't ask check_origin
+            with self.assertRaises(tornado.httpclient.HTTPClientError) as e:
+                await self.tab("http://evil.example", host="evil.example")
             self.assertEqual(e.exception.code, 403)
             self.assertIsNone(bridge.bridge.page)
 
