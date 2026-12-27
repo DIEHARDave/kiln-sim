@@ -88,7 +88,10 @@ board() {   # name machine [env...]
 # What the last run of the VM flashed, on the boards before the next
 # (u1boot.py runs this between boots): an updater writes the boards' stand-in
 # flash (mcu/u1mcu.py: /oem/sim/mcu; or mcu/usbboards.py, U1S_BOARDS), and
-# the boards klippy talks to are other processes.
+# the boards klippy talks to are other processes. They start again at every
+# boot, flashed or not: a system switches their supplies off and on as it
+# starts (lava_io, which doesn't reach them here), and a board that had shut
+# down would stay so.
 if [ "$1" = --between-boots ]; then
     new=
     for n in main e0 e1 e2 e3; do
@@ -115,8 +118,7 @@ PY
     # Snapmaker's system next: its overlay, with the sim's files
     [ "$U1S_NEXT" != snapmaker ] ||
         CLEAR=1 "$HERE/oem-files.sh" "$U1S_DIR/emmc.img" $((0x156000 * 512))
-    [ -n "$new" ] || exit 0
-    echo "boards flashed by the last run:$new: started again on it"
+    [ -z "$new" ] || echo "boards flashed by the last run:$new"
     stop_boards
     start_boards
     exit 0

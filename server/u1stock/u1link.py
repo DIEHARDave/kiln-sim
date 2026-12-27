@@ -40,8 +40,53 @@ KEEP = 16384
 SNDBUF = 4096
 FINE = 0.00025     # s: the boards' step while the VM talks (its bytes' latency)
 ACTIVE = 0.004     # s: how long after the VM's bytes the steps stay that short
-CATCH_UP = 0.02    # s: lag the boards make up (klippy's timing windows are 25 ms+)
+CATCH_UP = 0.02    # s: lag the boards make up at once (klippy's timing windows are 25 ms+)
+REPAY = 0.02       # longer lag is made up slowly: this much faster than the wall
+MAX_DEBT = 2.0     # s: more than this is not made up (this machine stood still)
 NAMES = ('main', 'e0', 'e1', 'e2', 'e3')
+
+
+class Pace:
+    """When the boards' clock may reach a time: at the wall's rate, `pace`.
+
+    A lag over CATCH_UP (the boards took longer than the wall for a while) is
+    neither made up at once nor dropped. A real MCU's clock never jumps
+    ahead: klippy predicts it, and a clock that catches up a lot lands its
+    scheduled events in the past (Timer too close). Dropped, lag after lag on
+    a busy machine made the boards' clocks 0.5 % slow for minutes: klippy's
+    commands came 84 ms late, the same fault. So the clock runs REPAY faster
+    until it is back at the wall's."""
+
+    def __init__(self, virt, wall, pace):
+        self.pace, self.fast = pace, pace * (1. + REPAY)
+        self.virt0, self.wall0 = virt, wall     # the wall's line
+        self.virt1, self.wall1 = virt, wall     # the line back to it
+        self.late = 0.      # wall time made up slowly since the last report
+        self.lost = 0.      # and given up
+
+    def due(self, wall):
+        """The boards' time at the wall's `wall`"""
+        return min(self.virt0 + (wall - self.wall0) * self.pace,
+                   self.virt1 + (wall - self.wall1) * self.fast)
+
+    def lead(self, virt, wall):
+        """Wall time until the boards may be at `virt` (negative: late)"""
+        return max((virt - self.virt0) / self.pace + self.wall0,
+                   (virt - self.virt1) / self.fast + self.wall1) - wall
+
+    def check(self, now, step, wall):
+        """The lead of `step`, the boards being at `now`: 0 when they were
+        too far behind, and go on from here"""
+        lead = self.lead(step, wall)
+        if lead >= -CATCH_UP:
+            return lead
+        self.late += -lead
+        self.virt1, self.wall1 = now, wall
+        debt = (self.virt0 - now) / self.pace + wall - self.wall0
+        if debt > MAX_DEBT:
+            self.lost += debt
+            self.virt0, self.wall0 = now, wall
+        return 0.
 
 
 class VmPort:
@@ -139,28 +184,16 @@ def main():
         kn._control_server(a.control_port, world)
     logging.info("u1link: boards ready, pace %.2f", a.pace)
     listens = {p.listen: p for p in ports}
-    virt0 = min(b.park_time() for b in boards) / 1e9
-    wall0 = time.monotonic()
-    last = wall0
-    emu_last = virt0
+    emu_last = min(b.park_time() for b in boards) / 1e9
+    last = time.monotonic()
+    pace = Pace(emu_last, last, a.pace)
     active_until = 0.0
-    behind = 0.0       # wall time the boards lost since the last report
     while True:
         now = min(b.park_time() for b in boards) / 1e9
         step = now + (FINE if now < active_until else kn.QUANTUM)
         # hold the boards to the wall; the VM's bytes (or a new port) end
         # the wait: the boards take them now
-        lead = (step - virt0) / a.pace - (time.monotonic() - wall0)
-        if lead < -CATCH_UP:
-            # far behind (the boards took longer than the wall for a while):
-            # don't run fast to catch up. A real MCU's clock never jumps
-            # ahead; klippy predicts it, and a clock that catches up a lot
-            # lands its scheduled events in the past (Timer too close).
-            # Within CATCH_UP (a wait that overslept, a slow step) the next
-            # steps run at once: the clock keeps the wall's rate
-            behind += -lead
-            virt0, wall0 = now, time.monotonic()
-            lead = 0
+        lead = pace.check(now, step, time.monotonic())
         socks = [p.sock for p in ports if p.sock is not None]
         writes = [p.sock for p in ports if p.sock is not None and p.out]
         r, w, _ = select.select(list(listens) + socks, writes, [], max(lead, 0))
@@ -177,7 +210,7 @@ def main():
         # quantum on every byte ran the boards ahead through a burst and
         # stalled them after it; klippy's clock prediction reset, and a
         # head shut down in config with Timer too close.)
-        due = virt0 + (time.monotonic() - wall0) * a.pace
+        due = pace.due(time.monotonic())
         if due < step:
             if now >= active_until or due - now < 20e-6:
                 for b, p in zip(boards, ports):
@@ -199,10 +232,10 @@ def main():
         t = time.monotonic()
         if t - last > 60:
             emu = min(b.park_time() for b in boards) / 1e9
-            logging.info("u1link: %.3fx of wall (%.2f s behind) the last %.0f s;"
-                         " dropped (no reader) %s", (emu - emu_last) / (t - last), behind,
-                         t - last, ' '.join('%d:%d' % (p.n, p.dropped) for p in ports))
-            last, emu_last, behind = t, emu, 0.0
+            logging.info("u1link: %.3fx of wall (%.2f s late, %.2f s lost) the last %.0f s;"
+                         " dropped (no reader) %s", (emu - emu_last) / (t - last), pace.late,
+                         pace.lost, t - last, ' '.join('%d:%d' % (p.n, p.dropped) for p in ports))
+            last, emu_last, pace.late, pace.lost = t, emu, 0.0, 0.0
 
 
 if __name__ == '__main__':

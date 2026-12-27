@@ -81,8 +81,8 @@ U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-kl
   head build from u1-klipper (ec74215d, Snapmaker's at32f415.config,
   `CONFIG_WANT_SC7A20=y`) works too.
 - Pacing: the boards never run free (a busy board's clock would outrun the
-  wall); u1link.py makes up lags under 20 ms and drops anything longer
-  rather than jumping the boards' clocks ahead. The VM's bytes go to the
+  wall); u1link.py makes up lags under 20 ms at once and longer ones slowly
+  (2% faster than the wall) rather than jumping the boards' clocks ahead. The VM's bytes go to the
   boards at the wall's time and never move their clocks (0.25 ms steps
   while the VM talks): a whole step per byte ran the clocks ahead through
   a burst, and the stock heads shut down in config with Timer too close.
@@ -103,6 +103,14 @@ U1S_DIR=/data/dev/u1-vmk FW=<dir with u1-main.bin, u1-head.bin> RESET=1 ./run-kl
   its CPU, and a motor command with 0.1 s to spare (the feeders') can come
   too late. `hostwatch.py` logs such spells to $U1S_DIR/hostwatch.log; look
   there before believing a Timer too close.
+- Writes to the eMMC stop the whole guest, not only the program that
+  writes: QEMU's SD card model moves the data with every other vCPU
+  waiting. 1 MB stops it for about 0.15 s of the printer's time, 16 MB for
+  about 2 s; the boards run on meanwhile, and a homing move then ends in
+  `Communication timeout during homing`. The kernel writes a start's logs
+  out some seconds after klippy is ready, so a test that homes right then
+  should `sync` in the guest first. A printer's eMMC doesn't stop its CPU:
+  such a fault says nothing about the firmware.
 - Known: the VM's lava_io doesn't switch the boards'
   supplies yet; no RFID cards in the readers; the Peripherals card isn't
   wired (u1link.py has its controls; CONTROL_PORT).
